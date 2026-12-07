@@ -155,19 +155,3 @@ export class MockAdapter implements HermesAdapter, HermesDemoActions {
     if (request) request.status = 'done';
   }
 }
-
-export class DesktopAdapter implements HermesAdapter {
-  private notImplemented(): never {
-    throw new Error('DesktopAdapter is not implemented. Use MockAdapter for the local demo.');
-  }
-  async connect(): Promise<void> { this.notImplemented(); }
-  async disconnect(): Promise<void> { this.notImplemented(); }
-  async getEnvironment(): Promise<HermesEnvironment> { return this.notImplemented(); }
-  async getCapabilities(): Promise<HermesCapabilities> { return this.notImplemented(); }
-  async getHealth(): Promise<HermesHealth> { return this.notImplemented(); }
-  async listRequests(): Promise<HermesRequest[]> { return this.notImplemented(); }
-  async getRequest(_id: string): Promise<HermesRequest | null> { return this.notImplemented(); }
-  async listAgents(): Promise<HermesAgent[]> { return this.notImplemented(); }
-  async listRuns(_requestId: string): Promise<HermesRun[]> { return this.notImplemented(); }
-  async listOutputs(): Promise<HermesOutput[]> { return this.notImplemented(); }
-}

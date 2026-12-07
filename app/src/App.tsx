@@ -3,26 +3,35 @@ import { Link, Route, Switch, Router as WouterRouter, useLocation } from 'wouter
 import {
   Activity, AlertCircle, Archive, ArrowLeft, ArrowUpRight, Bot, Check, CheckCircle2,
   ChevronRight, CircleDot, Clock3, FileText, Filter, Gauge, LayoutDashboard, ListTodo,
-  MessageSquare, Plus, Search, ShieldAlert, X,
+  MessageSquare, Plus, RefreshCw, Search, Settings, ShieldAlert, X,
 } from 'lucide-react';
 import { MockAdapter } from './lib/mock-adapter';
+import {
+  clearDesktopBoardCache, DesktopAdapter, loadDesktopConnectionConfig,
+  saveDesktopConnectionConfig, type DesktopConnectionConfig,
+} from './lib/desktop-adapter';
 import type {
   HermesAdapter, HermesAgent, HermesCapabilities, HermesDemoActions, HermesEnvironment,
   HermesHealth, HermesOutput, HermesRequest, HermesRequestStatus, HermesRun,
 } from './lib/hermes-types';
 
-const adapter: HermesAdapter = new MockAdapter();
-const demoActions = adapter as HermesAdapter & HermesDemoActions;
+const mockAdapter = new MockAdapter();
+const demoActions: HermesDemoActions = mockAdapter;
+const DATA_SOURCE_KEY = 'hermes.data-source.v1';
 const requestStatuses: HermesRequestStatus[] = ['triage', 'todo', 'ready', 'running', 'blocked', 'review', 'done', 'archived'];
+type DataSource = 'demo' | 'desktop';
 const navItems = [
   { href: '/', label: 'Requests', icon: ListTodo },
   { href: '/board', label: 'Board', icon: LayoutDashboard },
   { href: '/agents', label: 'Agents', icon: Bot },
   { href: '/outputs', label: 'Outputs', icon: FileText },
   { href: '/office', label: 'Office', icon: Gauge },
+  { href: '/settings', label: 'Settings', icon: Settings },
 ];
 
 type WorkspaceData = {
+  adapter: HermesAdapter;
+  source: DataSource;
   requests: HermesRequest[];
   agents: HermesAgent[];
   outputs: HermesOutput[];
@@ -31,7 +40,15 @@ type WorkspaceData = {
   health: HermesHealth;
 };
 
-function useWorkspace() {
+function readDataSource(): DataSource {
+  try {
+    return window.localStorage.getItem(DATA_SOURCE_KEY) === 'desktop' ? 'desktop' : 'demo';
+  } catch {
+    return 'demo';
+  }
+}
+
+function useWorkspace(adapter: HermesAdapter, source: DataSource) {
   const [data, setData] = useState<WorkspaceData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -43,11 +60,13 @@ function useWorkspace() {
       setLoading(true);
       setError('');
       try {
-        const [requests, agents, outputs, capabilities, environment, health] = await Promise.all([
-          adapter.listRequests(), adapter.listAgents(), adapter.listOutputs(),
-          adapter.getCapabilities(), adapter.getEnvironment(), adapter.getHealth(),
+        await adapter.connect();
+        const [requests, health] = await Promise.all([adapter.listRequests(), adapter.getHealth()]);
+        const [agents, outputs, capabilities] = await Promise.all([
+          adapter.listAgents(), adapter.listOutputs(), adapter.getCapabilities(),
         ]);
-        if (active) setData({ requests, agents, outputs, capabilities, environment, health });
+        const environment = await adapter.getEnvironment();
+        if (active) setData({ adapter, source, requests, agents, outputs, capabilities, environment, health });
       } catch (reason) {
         if (active) setError(reason instanceof Error ? reason.message : 'Unable to load the adapter data.');
       } finally {
@@ -56,57 +75,96 @@ function useWorkspace() {
     };
     void load();
     return () => { active = false; };
-  }, [revision]);
-  return { data, loading, error, refresh };
+  }, [adapter, revision, source]);
+  const visibleData = data?.adapter === adapter && data.source === source ? data : null;
+  return { data: visibleData, loading: loading || !visibleData, error, refresh, adapter, source };
 }
 
 function App() {
-  const workspace = useWorkspace();
+  const [source, setSourceState] = useState<DataSource>(readDataSource);
+  const [connectionConfig, setConnectionConfig] = useState<DesktopConnectionConfig>(loadDesktopConnectionConfig);
+  const adapter = useMemo<HermesAdapter>(() => source === 'desktop'
+    ? new DesktopAdapter(connectionConfig)
+    : mockAdapter, [source, connectionConfig.bridgeUrl, connectionConfig.token]);
+  const workspace = useWorkspace(adapter, source);
   const [toast, setToast] = useState('');
   const showToast = useCallback((message: string) => {
     setToast(message);
     window.setTimeout(() => setToast(''), 2600);
   }, []);
 
-  useEffect(() => { void adapter.connect().then(workspace.refresh); }, [workspace.refresh]);
+  const setSource = useCallback((next: DataSource) => {
+    setSourceState(next);
+    try { window.localStorage.setItem(DATA_SOURCE_KEY, next); } catch { /* Mode remains available for this session. */ }
+  }, []);
+
+  const saveConnectionConfig = useCallback((next: DesktopConnectionConfig) => {
+    const changed = next.bridgeUrl !== connectionConfig.bridgeUrl || next.token !== connectionConfig.token;
+    saveDesktopConnectionConfig(next);
+    if (changed) clearDesktopBoardCache();
+    setConnectionConfig(next);
+  }, [connectionConfig]);
+
+  useEffect(() => {
+    if (source !== 'desktop') return undefined;
+    const timer = window.setInterval(workspace.refresh, 30_000);
+    return () => window.clearInterval(timer);
+  }, [source, workspace.refresh]);
 
   const runAction = useCallback(async (action: () => Promise<unknown>, message: string) => {
+    if (source !== 'demo') {
+      showToast('Desktop mode is read-only.');
+      return;
+    }
     try {
       await action();
       workspace.refresh();
       showToast(message);
     } catch (reason) {
-      showToast(reason instanceof Error ? reason.message : 'Demo action failed.');
+      showToast(reason instanceof Error ? reason.message : 'Action failed.');
     }
-  }, [workspace.refresh, showToast]);
+  }, [source, workspace.refresh, showToast]);
 
   return (
     <WouterRouter base={import.meta.env.BASE_URL.replace(/\/$/, '')}>
       <div className="app-shell noise">
-        <Shell data={workspace.data}>
+        <Shell data={workspace.data} source={source} loading={workspace.loading} onSourceChange={setSource}>
           {workspace.error ? (
             <ErrorState message={workspace.error} onRetry={workspace.refresh} />
           ) : workspace.loading && !workspace.data ? (
-            <LoadingState />
+            <LoadingState source={source} />
           ) : workspace.data ? (
             <Switch>
               <Route path="/">
-                <RequestsPage data={workspace.data} refresh={workspace.refresh} runAction={runAction} />
+                <RequestsPage data={workspace.data} source={source} refresh={workspace.refresh} runAction={runAction} />
               </Route>
               <Route path="/board">
-                <BoardPage requests={workspace.data.requests} />
+                <BoardPage requests={workspace.data.requests} source={source} />
               </Route>
               <Route path="/agents">
-                <AgentsPage agents={workspace.data.agents} requests={workspace.data.requests} capabilities={workspace.data.capabilities} />
+                <AgentsPage agents={workspace.data.agents} requests={workspace.data.requests} capabilities={workspace.data.capabilities} source={source} />
               </Route>
               <Route path="/outputs">
-                <OutputsPage outputs={workspace.data.outputs} requests={workspace.data.requests} capabilities={workspace.data.capabilities} />
+                <OutputsPage outputs={workspace.data.outputs} requests={workspace.data.requests} capabilities={workspace.data.capabilities} source={source} />
               </Route>
-              <Route path="/office"><OfficePage /></Route>
+              <Route path="/office"><OfficePage source={source} /></Route>
+              <Route path="/settings">
+                <SettingsPage
+                  source={source}
+                  onSourceChange={setSource}
+                  config={connectionConfig}
+                  onSave={saveConnectionConfig}
+                  environment={workspace.data.environment}
+                  health={workspace.data.health}
+                  refresh={workspace.refresh}
+                />
+              </Route>
               <Route path="/requests/:id">
                 {(params) => (
                   <RequestDetailPage
                     id={params.id}
+                    adapter={workspace.adapter}
+                    source={source}
                     agents={workspace.data!.agents}
                     outputs={workspace.data!.outputs}
                     capabilities={workspace.data!.capabilities}
@@ -118,7 +176,7 @@ function App() {
               </Route>
               <Route><NotFoundPage /></Route>
             </Switch>
-          ) : <LoadingState />}
+          ) : <LoadingState source={source} />}
         </Shell>
         {toast && <div className="toast-note" role="status" data-testid="status-toast">{toast}</div>}
       </div>
@@ -126,7 +184,13 @@ function App() {
   );
 }
 
-function Shell({ children, data }: { children: ReactNode; data: WorkspaceData | null }) {
+function Shell({ children, data, source, loading, onSourceChange }: {
+  children: ReactNode;
+  data: WorkspaceData | null;
+  source: DataSource;
+  loading: boolean;
+  onSourceChange: (source: DataSource) => void;
+}) {
   const [location] = useLocation();
   const requestCount = data?.requests.filter((request) => !['done', 'archived'].includes(request.status)).length ?? 0;
   const section = location.startsWith('/requests/') ? 'Request detail' : navItems.find((item) => item.href === location)?.label ?? 'Mission control';
@@ -147,10 +211,13 @@ function Shell({ children, data }: { children: ReactNode; data: WorkspaceData | 
           ))}
         </nav>
         <div className="sidebar-spacer" />
-        <div className="demo-card" data-testid="status-demo-mode">
+        {source === 'demo' ? <div className="demo-card" data-testid="status-demo-mode">
           <div className="demo-tag"><CircleDot size={12} /> Demo environment</div>
           <p>Local sample state only. No Hermes service is connected and no agent work is running.</p>
-        </div>
+        </div> : <div className="demo-card desktop-card" data-testid="status-desktop-mode">
+          <div className="demo-tag"><CircleDot size={12} /> Desktop bridge</div>
+          <p>Read-only board data from the configured bridge. Unsupported data is not simulated.</p>
+        </div>}
         <div className="user-strip">
           <div className="avatar">MC</div>
           <div><div className="user-name">Mara Chen</div><div className="user-role">Workspace owner</div></div>
@@ -159,25 +226,37 @@ function Shell({ children, data }: { children: ReactNode; data: WorkspaceData | 
       <div className="main-area">
         <header className="topbar">
           <div className="crumb">HERMES <span style={{ color: '#46505a' }}>/</span> <strong>{section}</strong></div>
-          <div className="top-meta" aria-label="Connection transparency">
-            <span className="env-pill" data-testid="status-live-connection"><span className="env-dot" style={{ background: '#d99a67', boxShadow: 'none' }} />LIVE · NOT CONNECTED</span>
-            <span className="cache-pill" data-testid="status-cached-demo">CACHED · DEMO</span>
-          <span className="cache-pill" data-testid="status-offline">OFFLINE · NO SERVICE</span>
-          </div>
+          <Link href="/settings" className="settings-shortcut" data-testid="link-settings"><Settings size={14} /> Settings</Link>
         </header>
-        <div className="runtime-ribbon demo-banner" role="status" data-testid="status-demo-banner">
-          <strong>DEMO DATA</strong><span>NOT CONNECTED TO A LIVE HERMES ENVIRONMENT</span>
+        <div className="source-control" aria-label="Data source selector">
+          <span className="source-label">DATA SOURCE</span>
+          <div className="source-switcher">
+            <button type="button" className={source === 'demo' ? 'selected' : ''} onClick={() => onSourceChange('demo')} aria-pressed={source === 'demo'} data-testid="source-demo">Demo</button>
+            <button type="button" className={source === 'desktop' ? 'selected' : ''} onClick={() => onSourceChange('desktop')} aria-pressed={source === 'desktop'} data-testid="source-desktop">Desktop</button>
+          </div>
+          {source === 'desktop' && <span className={`connection-state state-${data?.environment.connection ?? (loading ? 'connecting' : 'offline')}`} data-testid="status-desktop-connection">
+            {data?.environment.connection === 'live' ? `LIVE · ${formatTime(data.environment.fetchedAt)}` : data?.environment.connection === 'cached' ? `CACHED · ${formatTime(data.environment.fetchedAt)}` : data?.environment.connection === 'offline' ? 'OFFLINE · NO DATA' : loading ? 'CONNECTING' : 'OFFLINE · NO DATA'}
+          </span>}
         </div>
-        {data?.environment && <section className="runtime-ribbon environment-card" aria-label="Simulated environment health" data-testid="status-simulated-environment">
+        {source === 'demo' && <div className="runtime-ribbon demo-banner" role="status" data-testid="status-demo-banner">
+          <strong>DEMO DATA</strong><span>NOT CONNECTED TO A LIVE HERMES ENVIRONMENT</span>
+        </div>}
+        {data?.environment && (source === 'demo' ? <section className="runtime-ribbon environment-card" aria-label="Simulated environment health" data-testid="status-simulated-environment">
           <span>SIMULATED ENVIRONMENT</span>
           <span>DEPLOYMENT {data.environment.deployment.toUpperCase()}</span>
           <span>GATEWAY {data.environment.gateway.toUpperCase()} · MOCK</span>
           <span>DISPATCHER {data.environment.dispatcher.toUpperCase()} · MOCK</span>
-          <span className={`environment-connection connection-${data.environment.connection}`} data-testid="status-environment-connection">
-            {data.environment.connection === 'cached' ? 'CACHED · DEMO' : data.environment.connection === 'offline' ? 'OFFLINE · NO SERVICE' : 'SIMULATED · NO LIVE CONNECTION'}
-          </span>
+          <span className={`environment-connection connection-${data.environment.connection}`} data-testid="status-environment-connection">CACHED · DEMO</span>
           <span className="runtime-health">HEALTH {data.health.state.toUpperCase()} · SIMULATED</span>
-        </section>}
+        </section> : <section className="runtime-ribbon environment-card desktop-environment" aria-label="Desktop bridge health" data-testid="status-desktop-environment">
+          <span>DESKTOP BRIDGE</span>
+          <span>GATEWAY {data.environment.gateway.toUpperCase()}</span>
+          <span>HEALTH {data.health.state.toUpperCase()}</span>
+          <span className={`environment-connection connection-${data.environment.connection}`} data-testid="status-environment-connection">
+            {data.environment.connection === 'live' ? 'LIVE' : data.environment.connection === 'cached' ? 'CACHED' : 'OFFLINE'}
+          </span>
+          <span className="runtime-health">{data.environment.fetchedAt ? `FETCHED ${formatDate(data.environment.fetchedAt)}` : 'NO BOARD FETCH'}</span>
+        </section>)}
         <main>{children}</main>
       </div>
       <nav className="mobile-tabs" aria-label="Mobile navigation">
@@ -221,7 +300,12 @@ function RequestCard({ request }: { request: HermesRequest }) {
   );
 }
 
-function RequestsPage({ data, refresh, runAction }: { data: WorkspaceData; refresh: () => void; runAction: (action: () => Promise<unknown>, message: string) => Promise<void> }) {
+function RequestsPage({ data, source, refresh, runAction }: {
+  data: WorkspaceData;
+  source: DataSource;
+  refresh: () => void;
+  runAction: (action: () => Promise<unknown>, message: string) => Promise<void>;
+}) {
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState<HermesRequestStatus | 'all'>('all');
   const [agent, setAgent] = useState('all');
@@ -243,8 +327,14 @@ function RequestsPage({ data, refresh, runAction }: { data: WorkspaceData; refre
   };
   return (
     <div className="content">
-      <PageHead eyebrow="Work inventory · demo data" title="Requests" description="Every assignment, visible from intake through completion. All records below are local sample data." >
-        <button className="btn btn-primary" onClick={() => setDialog(true)} disabled={!canCreate} data-testid="button-create-request"><Plus size={15} /> New request</button>
+      <PageHead
+        eyebrow={source === 'demo' ? 'Work inventory · demo data' : 'Work inventory · desktop bridge'}
+        title="Requests"
+        description={source === 'demo'
+          ? 'Every assignment, visible from intake through completion. All records below are local sample data.'
+          : 'Read-only tasks from the connected Desktop bridge. Refreshes run automatically while Desktop mode is active.'}
+      >
+        <button className="btn btn-primary" onClick={() => setDialog(true)} disabled={!canCreate} data-testid="button-create-request"><Plus size={15} /> {source === 'demo' ? 'New request' : 'Read only'}</button>
       </PageHead>
       <div className="toolbar">
         <div className="searchbox"><Search size={15} /><input className="input" type="search" placeholder="Search requests…" value={search} onChange={(event) => setSearch(event.target.value)} aria-label="Search requests" data-testid="input-search-requests" /></div>
@@ -274,7 +364,7 @@ function RequestsPage({ data, refresh, runAction }: { data: WorkspaceData; refre
   );
 }
 
-function BoardPage({ requests }: { requests: HermesRequest[] }) {
+function BoardPage({ requests, source }: { requests: HermesRequest[]; source: DataSource }) {
   const groupedRunning = useMemo(() => {
     const groups = new Map<string, HermesRequest[]>();
     requests.filter((request) => request.status === 'running').forEach((request) => {
@@ -285,8 +375,8 @@ function BoardPage({ requests }: { requests: HermesRequest[] }) {
   }, [requests]);
   return (
     <div className="content">
-      <PageHead eyebrow="Flow state · demo data" title="Board" description="The whole queue, including quiet work and blocked work. Running assignments are grouped by agent." />
-      <div className="toolbar"><span className="env-pill"><span className="env-dot" style={{ background: '#d99a67', boxShadow: 'none' }} /> LOCAL SAMPLE BOARD</span><span className="metric">{requests.length} REQUESTS ACROSS {requestStatuses.length} STATES</span></div>
+      <PageHead eyebrow={source === 'demo' ? 'Flow state · demo data' : 'Flow state · desktop bridge'} title="Board" description="The whole queue, including quiet work and blocked work. Running assignments are grouped by agent." />
+      <div className="toolbar"><span className="env-pill"><span className="env-dot" style={{ background: source === 'demo' ? '#d99a67' : '#72c29d', boxShadow: 'none' }} /> {source === 'demo' ? 'LOCAL SAMPLE BOARD' : 'BRIDGE BOARD · READ ONLY'}</span><span className="metric">{requests.length} REQUESTS ACROSS {requestStatuses.length} STATES</span></div>
       <div className="board" data-testid="board-kanban">
         {requestStatuses.map((status) => {
           const items = requests.filter((request) => request.status === status);
@@ -311,11 +401,22 @@ function BoardCard({ request }: { request: HermesRequest }) {
   </Link>;
 }
 
-function AgentsPage({ agents, requests, capabilities }: { agents: HermesAgent[]; requests: HermesRequest[]; capabilities: HermesCapabilities }) {
+function AgentsPage({ agents, requests, capabilities, source }: {
+  agents: HermesAgent[];
+  requests: HermesRequest[];
+  capabilities: HermesCapabilities;
+  source: DataSource;
+}) {
   return (
     <div className="content">
-      <PageHead eyebrow="Local team · demo data" title="Agents" description="A readable roster of the local agent team. Availability and activity are sample state, not a live signal." />
-      <div className="toolbar"><span className="cache-pill" data-testid="status-agent-data">STATUS · {capabilities.agents.status ? 'SUPPORTED IN DEMO' : 'UNAVAILABLE'}</span><span className="metric">{agents.length} TEAM PROFILES</span></div>
+      <PageHead
+        eyebrow={source === 'demo' ? 'Local team · demo data' : 'Assignees · desktop bridge'}
+        title="Agents"
+        description={source === 'demo'
+          ? 'A readable roster of the local agent team. Availability and activity are sample state, not a live signal.'
+          : 'Profiles are derived from board assignees. Busy status means at least one assigned task is running.'}
+      />
+      <div className="toolbar"><span className="cache-pill" data-testid="status-agent-data">STATUS · {capabilities.agents.status ? source === 'demo' ? 'SUPPORTED IN DEMO' : 'DERIVED FROM BOARD' : 'UNAVAILABLE'}</span><span className="metric">{agents.length} TEAM PROFILES</span></div>
       <div className="agent-grid">
         {agents.map((agent) => {
           const assignment = agent.currentRequestId ? requests.find((request) => request.id === agent.currentRequestId) : null;
@@ -323,7 +424,7 @@ function AgentsPage({ agents, requests, capabilities }: { agents: HermesAgent[];
           return <article className="agent-card" key={agent.name} data-testid={`agent-card-${agent.name}`}>
             <div className="agent-card-head"><div className="agent-icon"><Bot size={17} /></div><div><h3>{agent.name}</h3><div className="agent-role">{agent.role}</div></div></div>
             <p className="agent-desc">{agent.description}</p>
-            <div className={`availability ${agent.availability === 'busy' ? 'busy' : ''}`} data-testid={`agent-availability-${agent.name}`}><span className="status-dot" />{agent.availability.toUpperCase()} · DEMO</div>
+            <div className={`availability ${agent.availability === 'busy' ? 'busy' : ''}`} data-testid={`agent-availability-${agent.name}`}><span className="status-dot" />{agent.availability.toUpperCase()} · {source === 'demo' ? 'DEMO' : 'BOARD-DERIVED'}</div>
             <div style={{ marginTop: 15 }}>
               <div className="key-value"><span>Current assignment</span><span>{assignment ? <Link href={`/requests/${assignment.id}`} style={{ color: '#e8b66f', textDecoration: 'none' }} data-testid={`agent-assignment-${agent.name}`}>{assignment.title}</Link> : 'None'}</span></div>
               <div className="key-value"><span>Visible activity</span><span data-testid={`agent-activity-${agent.name}`}>{capabilities.agents.activity ? `${activity.length} request${activity.length === 1 ? '' : 's'}` : 'Unavailable'}</span></div>
@@ -336,11 +437,22 @@ function AgentsPage({ agents, requests, capabilities }: { agents: HermesAgent[];
   );
 }
 
-function OutputsPage({ outputs, requests, capabilities }: { outputs: HermesOutput[]; requests: HermesRequest[]; capabilities: HermesCapabilities }) {
+function OutputsPage({ outputs, requests, capabilities, source }: {
+  outputs: HermesOutput[];
+  requests: HermesRequest[];
+  capabilities: HermesCapabilities;
+  source: DataSource;
+}) {
   return (
     <div className="content">
-      <PageHead eyebrow="Work products · demo data" title="Outputs" description="Drafts produced by the local mock team. Previews are illustrative sample copy; nothing is published from this console." />
-      <div className="toolbar"><span className="env-pill"><FileText size={12} /> {outputs.length} LOCAL DRAFTS</span><span className="cache-pill" data-testid="status-publish-disabled">PUBLISHING · NOT AVAILABLE</span></div>
+      <PageHead
+        eyebrow={source === 'demo' ? 'Work products · demo data' : 'Work products · desktop bridge'}
+        title="Outputs"
+        description={source === 'demo'
+          ? 'Drafts produced by the local mock team. Previews are illustrative sample copy; nothing is published from this console.'
+          : 'The Phase 0 board endpoint does not provide outputs. Nothing is inferred or published from this view.'}
+      />
+      <div className="toolbar"><span className="env-pill"><FileText size={12} /> {outputs.length} {source === 'demo' ? 'LOCAL DRAFTS' : 'BRIDGE OUTPUTS'}</span><span className="cache-pill" data-testid="status-publish-disabled">PUBLISHING · DISABLED</span></div>
       <div className="output-grid">
         {outputs.map((output) => {
           const request = requests.find((item) => item.id === output.requestId);
@@ -362,15 +474,17 @@ function OutputsPage({ outputs, requests, capabilities }: { outputs: HermesOutpu
           </article>;
         })}
       </div>
+      {source === 'desktop' && !outputs.length && <div className="empty-state" data-testid="outputs-unavailable"><FileText size={19} /><strong>No outputs from this bridge</strong><p>The current bridge contract exposes board tasks only.</p></div>}
       {!capabilities.outputs.approve && <p className="tiny muted" style={{ marginTop: 16 }}>Approval is not supported by this adapter. No publish action is available.</p>}
     </div>
   );
 }
 
 function RequestDetailPage({
-  id, agents, outputs, capabilities, refreshKey, refresh, runAction,
+  id, adapter, source, agents, outputs, capabilities, refreshKey, refresh, runAction,
 }: {
-  id?: string; agents: HermesAgent[]; outputs: HermesOutput[]; capabilities: HermesCapabilities; refreshKey: string; refresh: () => void;
+  id?: string; adapter: HermesAdapter; source: DataSource; agents: HermesAgent[]; outputs: HermesOutput[];
+  capabilities: HermesCapabilities; refreshKey: string; refresh: () => void;
   runAction: (action: () => Promise<unknown>, message: string) => Promise<void>;
 }) {
   const [request, setRequest] = useState<HermesRequest | null>(null);
@@ -385,10 +499,10 @@ function RequestDetailPage({
       if (active) { setRequest(nextRequest); setRuns(nextRuns); setAssignee(nextRequest?.assignee ?? 'default'); }
     }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [id, refreshKey]);
+  }, [adapter, id, refreshKey]);
   const relatedOutputs = outputs.filter((output) => output.requestId === id);
-  if (loading) return <div className="content"><LoadingState /></div>;
-  if (!request) return <div className="content"><EmptyPanel icon={<AlertCircle size={20} />} title="Request not found" copy="This record is not present in the local demo dataset." /><Link href="/" className="btn" style={{ marginTop: 16 }}><ArrowLeft size={14} /> Back to requests</Link></div>;
+  if (loading) return <div className="content"><LoadingState source={source} /></div>;
+  if (!request) return <div className="content"><EmptyPanel icon={<AlertCircle size={20} />} title="Request not found" copy={source === 'demo' ? 'This record is not present in the local demo dataset.' : 'This task is not present in the current bridge board.'} /><Link href="/" className="btn" style={{ marginTop: 16 }}><ArrowLeft size={14} /> Back to requests</Link></div>;
   const submitComment = async (event: FormEvent) => {
     event.preventDefault();
     if (!comment.trim() || !capabilities.requests.comment) return;
@@ -407,7 +521,7 @@ function RequestDetailPage({
   return (
     <div className="content">
       <Link href="/" className="btn btn-quiet btn-sm" style={{ marginBottom: 17 }} data-testid="link-back-requests"><ArrowLeft size={13} /> All requests</Link>
-      <PageHead eyebrow={`Request ${request.id} · ${request.tenant}`} title={request.title} description={`Created ${formatDate(request.createdAt)} · Local demo record`}>
+      <PageHead eyebrow={`Request ${request.id} · ${request.tenant}`} title={request.title} description={`Created ${formatDate(request.createdAt)} · ${source === 'demo' ? 'Local demo record' : 'Read-only Desktop bridge task'}`}>
         <StatusBadge status={request.status} />
       </PageHead>
       <div className="grid-2">
@@ -422,11 +536,11 @@ function RequestDetailPage({
               {request.comments.length ? request.comments.map((item) => <div className="comment" key={item.id} data-testid={`comment-${item.id}`}>
                 <div className="comment-avatar">{item.author.split(' ').map((part) => part[0]).join('').slice(0, 2).toUpperCase()}</div>
                 <div><div className="comment-by">{item.author} <span className="muted mono" style={{ fontWeight: 400, marginLeft: 7 }}>{formatDate(item.createdAt)}</span></div><div className="comment-copy">{item.body}</div></div>
-              </div>) : <div className="tiny muted" style={{ padding: '2px 0 14px' }}>No comments yet. Add context for the next person.</div>}
+              </div>) : <div className="tiny muted" style={{ padding: '2px 0 14px' }}>{capabilities.requests.comment ? 'No comments yet. Add context for the next person.' : 'Comments are not exposed by the current bridge endpoint.'}</div>}
               <form onSubmit={submitComment} style={{ borderTop: '1px solid #2a3138', paddingTop: 13 }}>
                 <label htmlFor="comment-input" className="section-label" style={{ display: 'block' }}>Add a note</label>
                 <textarea id="comment-input" className="textarea" value={comment} onChange={(event) => setComment(event.target.value)} placeholder="Leave a useful update…" disabled={!capabilities.requests.comment} data-testid="input-comment" />
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 9 }}><span className="tiny muted">{capabilities.requests.comment ? 'Local demo comment' : 'Commenting unsupported'}</span><button className="btn btn-sm btn-primary" type="submit" disabled={!capabilities.requests.comment || !comment.trim()} data-testid="button-submit-comment"><MessageSquare size={12} /> Add comment</button></div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 9 }}><span className="tiny muted">{capabilities.requests.comment ? 'Local demo comment' : 'Commenting unsupported by this read-only adapter'}</span><button className="btn btn-sm btn-primary" type="submit" disabled={!capabilities.requests.comment || !comment.trim()} data-testid="button-submit-comment"><MessageSquare size={12} /> Add comment</button></div>
               </form>
             </div>
           </section>
@@ -434,7 +548,7 @@ function RequestDetailPage({
             <div className="panel-heading"><div className="panel-title">Execution history</div><span className="tiny mono muted">{capabilities.execution.history ? `${runs.length} RUNS` : 'UNAVAILABLE'}</span></div>
             <div className="panel-content">
               {!capabilities.execution.history ? <div className="tiny muted">Execution history is not supported by the active adapter.</div> : runs.length ? runs.map((run) => <RunRow key={run.id} run={run} />) : <div className="tiny muted">No execution runs recorded for this request.</div>}
-              {!capabilities.execution.cancel && <div className="tiny muted" style={{ marginTop: 9 }}>Run cancellation is unsupported in this demo.</div>}
+              {!capabilities.execution.cancel && <div className="tiny muted" style={{ marginTop: 9 }}>Run cancellation is unsupported by this adapter.</div>}
             </div>
           </section>
         </div>
@@ -467,7 +581,7 @@ function RequestDetailPage({
           <section className="panel">
             <div className="panel-heading"><div className="panel-title">Attachments</div><span className="metric">{request.attachments.length}</span></div>
             <div className="panel-content">
-              {request.attachments.length ? request.attachments.map((item) => <div className="run-row" key={item.id} data-testid={`attachment-${item.id}`}><div style={{ display: 'flex', alignItems: 'center', gap: 9 }}><FileText size={14} color="#92aaa2" /><div><div className="run-title">{item.name}</div><div className="run-time">{item.kind.toUpperCase()} {item.sizeLabel ? `· ${item.sizeLabel}` : ''}</div></div></div><Archive size={13} color="#687580" /></div>) : <div className="tiny muted">No attachments on this request.</div>}
+              {request.attachments.length ? request.attachments.map((item) => <div className="run-row" key={item.id} data-testid={`attachment-${item.id}`}><div style={{ display: 'flex', alignItems: 'center', gap: 9 }}><FileText size={14} color="#92aaa2" /><div><div className="run-title">{item.name}</div><div className="run-time">{item.kind.toUpperCase()} {item.sizeLabel ? `· ${item.sizeLabel}` : ''}</div></div></div><Archive size={13} color="#687580" /></div>) : <div className="tiny muted">{source === 'demo' ? 'No attachments on this request.' : 'Attachments are not exposed by the current bridge endpoint.'}</div>}
             </div>
           </section>
           <section className="panel">
@@ -490,17 +604,105 @@ function RunRow({ run }: { run: HermesRun }) {
   </div>;
 }
 
-function OfficePage() {
+function SettingsPage({
+  source, onSourceChange, config, onSave, environment, health, refresh,
+}: {
+  source: DataSource;
+  onSourceChange: (source: DataSource) => void;
+  config: DesktopConnectionConfig;
+  onSave: (config: DesktopConnectionConfig) => void;
+  environment: HermesEnvironment;
+  health: HermesHealth;
+  refresh: () => void;
+}) {
+  const [bridgeUrl, setBridgeUrl] = useState(config.bridgeUrl);
+  const [token, setToken] = useState(config.token);
+  const [error, setError] = useState('');
+  const [saved, setSaved] = useState(false);
+
+  useEffect(() => {
+    setBridgeUrl(config.bridgeUrl);
+    setToken(config.token);
+  }, [config]);
+
+  const save = (event: FormEvent) => {
+    event.preventDefault();
+    setError('');
+    setSaved(false);
+    try {
+      const parsed = new URL(bridgeUrl.trim());
+      if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('Use an http or https bridge URL.');
+      if (parsed.username || parsed.password) throw new Error('Do not include credentials in the Bridge URL.');
+      if (parsed.searchParams.has('token')) throw new Error('Do not put the token in the URL. Use the token field.');
+      if (parsed.search) throw new Error('Remove query parameters from the Bridge URL.');
+      parsed.hash = '';
+      onSave({ bridgeUrl: parsed.toString().replace(/\/+$/, ''), token });
+      onSourceChange('desktop');
+      setSaved(true);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Unable to save connection settings.');
+    }
+  };
+
+  const state = source === 'desktop' ? environment.connection : 'offline';
+  return (
+    <div className="content">
+      <PageHead eyebrow="Device configuration" title="Settings" description="Choose the data source and configure this device’s read-only Desktop bridge connection." />
+      <div className="settings-grid">
+        <section className="panel">
+          <div className="panel-heading"><div className="panel-title">Data source</div><span className="tiny mono muted">LOCAL SETTING</span></div>
+          <div className="panel-content">
+            <div className="source-switcher source-switcher-large" role="group" aria-label="Choose data source">
+              <button type="button" className={source === 'demo' ? 'selected' : ''} onClick={() => onSourceChange('demo')} aria-pressed={source === 'demo'} data-testid="settings-source-demo">Demo</button>
+              <button type="button" className={source === 'desktop' ? 'selected' : ''} onClick={() => onSourceChange('desktop')} aria-pressed={source === 'desktop'} data-testid="settings-source-desktop">Desktop</button>
+            </div>
+            <p className="settings-copy">{source === 'demo'
+              ? 'The local sample dataset is active. No live Hermes environment is connected.'
+              : 'Desktop mode reads the bridge board only. Create, comment, reassign, block, complete, execution, approval, and publishing actions are disabled.'}</p>
+            <div className={`connection-summary state-${state}`} data-testid="settings-connection-state">
+              <span className="status-dot" />
+              <strong>{source === 'desktop' ? state.toUpperCase() : 'DEMO MODE'}</strong>
+              {source === 'desktop' && environment.fetchedAt && <span>Board fetched {formatDate(environment.fetchedAt)} UTC</span>}
+              {source === 'desktop' && !environment.fetchedAt && <span>No successful board fetch yet</span>}
+            </div>
+            {source === 'desktop' && <p className="tiny muted settings-health" data-testid="settings-health-detail">{health.detail} {environment.detail}</p>}
+            {source === 'desktop' && <button className="btn" type="button" onClick={refresh} data-testid="button-refresh-bridge"><RefreshCw size={13} /> Refresh bridge now</button>}
+          </div>
+        </section>
+        <section className="panel">
+          <div className="panel-heading"><div className="panel-title">Desktop connection</div><span className="tiny mono muted">SAVED ON THIS DEVICE</span></div>
+          <form className="panel-content" onSubmit={save}>
+            <div className="field">
+              <label htmlFor="desktop-bridge-url">Bridge URL</label>
+              <input id="desktop-bridge-url" className="input" type="url" required value={bridgeUrl} onChange={(event) => setBridgeUrl(event.target.value)} autoComplete="url" data-testid="input-bridge-url" />
+            </div>
+            <div className="field">
+              <label htmlFor="desktop-bridge-token">Bridge token</label>
+              <input id="desktop-bridge-token" className="input" type="password" value={token} onChange={(event) => setToken(event.target.value)} autoComplete="off" placeholder="Enter the bridge token" data-testid="input-bridge-token" />
+            </div>
+            <p className="settings-copy">The URL and token are stored only in this device’s local storage. The token is sent in the <span className="mono">X-Bridge-Token</span> header, never in the URL.</p>
+            <p className="settings-warning">Browser access also requires the bridge to allow this app’s origin. If this app is opened over HTTPS, the browser may block an HTTP bridge URL; configure HTTPS on the bridge or use a secure tunnel.</p>
+            {error && <div className="settings-error" role="alert" data-testid="settings-save-error">{error}</div>}
+            {saved && <div className="settings-success" role="status" data-testid="settings-save-success">Settings saved to this device. Desktop mode is active.</div>}
+            <div className="dialog-actions"><button type="submit" className="btn btn-primary" data-testid="button-save-desktop-settings">Save and use Desktop</button></div>
+          </form>
+        </section>
+      </div>
+    </div>
+  );
+}
+
+function OfficePage({ source }: { source: DataSource }) {
   return <div className="content">
-    <PageHead eyebrow="Future workspace · demo" title="Office" description="A deliberate placeholder, not a simulated live agent floor." />
+    <PageHead eyebrow={source === 'demo' ? 'Future workspace · demo' : 'Future workspace · desktop bridge'} title="Office" description="A deliberate placeholder, not a simulated live agent floor." />
     <section className="office-card" data-testid="office-phase-placeholder">
       <span className="phase">Phase 06 · Not implemented</span>
       <h2 className="office-title">The office is still a floor plan.</h2>
-      <p className="office-copy">This view will eventually make agent activity spatial and glanceable. For now, the real source of truth in this demo is the Requests board and the explicit local agent roster.</p>
+      <p className="office-copy">{source === 'demo' ? 'This view will eventually make agent activity spatial and glanceable. For now, the real source of truth in this demo is the Requests board and the explicit local agent roster.' : 'This view needs event-stream and presence capabilities. The current bridge integration exposes read-only board tasks only.'}</p>
       <div className="placeholder-grid">
         <div className="placeholder-block"><span>Next up</span><strong>Presence model</strong></div>
         <div className="placeholder-block"><span>Needs</span><strong>Event stream capability</strong></div>
-        <div className="placeholder-block"><span>Today</span><strong>No live connection</strong></div>
+        <div className="placeholder-block"><span>Today</span><strong>{source === 'demo' ? 'No live connection' : 'Board data only'}</strong></div>
       </div>
     </section>
   </div>;
@@ -510,8 +712,8 @@ function EmptyPanel({ icon, title, copy }: { icon: ReactNode; title: string; cop
   return <div className="empty-state">{icon}<strong>{title}</strong><p>{copy}</p></div>;
 }
 
-function LoadingState() {
-  return <div className="content" aria-label="Loading demo data"><div className="eyebrow">LOCAL ADAPTER</div><div style={{ height: 20 }} /><div className="loading-skeleton" /><div style={{ height: 9 }} /><div className="loading-skeleton" /><div style={{ height: 9 }} /><div className="loading-skeleton" /></div>;
+function LoadingState({ source = 'demo' }: { source?: DataSource }) {
+  return <div className="content" aria-label="Loading adapter data"><div className="eyebrow">{source === 'demo' ? 'LOCAL ADAPTER' : 'DESKTOP BRIDGE'}</div><div style={{ height: 20 }} /><div className="loading-skeleton" /><div style={{ height: 9 }} /><div className="loading-skeleton" /><div style={{ height: 9 }} /><div className="loading-skeleton" /></div>;
 }
 
 function ErrorState({ message, onRetry }: { message: string; onRetry: () => void }) {
@@ -524,8 +726,13 @@ function NotFoundPage() {
 
 function formatDate(value: string) {
   const date = new Date(value);
+  if (!value) return 'Time unavailable';
   if (Number.isNaN(date.getTime())) return value;
   return new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: 'UTC' }).format(date);
+}
+
+function formatTime(value?: string | null) {
+  return value ? formatDate(value) : 'NO FETCH';
 }
 
 export default App;

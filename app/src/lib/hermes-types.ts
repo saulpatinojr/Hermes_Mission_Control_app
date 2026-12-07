@@ -90,15 +90,17 @@ export type HermesEnvironment = {
   deployment: string;
   gateway: 'running' | 'stopped' | 'unknown';
   dispatcher: 'active' | 'idle' | 'unknown';
-  connection: 'simulated' | 'cached' | 'offline';
-  isLive: false;
+  connection: 'simulated' | 'live' | 'cached' | 'offline';
+  isLive: boolean;
+  fetchedAt?: string | null;
+  detail?: string;
 };
 
 export type HermesHealth = {
   state: 'healthy' | 'degraded' | 'offline';
   checkedAt: string;
   detail: string;
-  simulated: true;
+  simulated: boolean;
 };
 
 export interface HermesAdapter {
