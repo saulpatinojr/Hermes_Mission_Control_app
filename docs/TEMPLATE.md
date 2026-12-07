@@ -70,7 +70,7 @@ comment on, **Skip merge commits in pull request check runs** on.
 setup as enabled, the workflow fails with "CodeQL analyses from advanced
 configurations cannot be processed when the default setup is enabled". Turn
 default setup off at
-`https://github.com/{{REPO_SLUG}}/settings/security_analysis` under
+`https://github.com/saulpatinojr/Hermes_Mission_Control_App/settings/security_analysis` under
 **Code scanning > CodeQL analysis**, then re-run the workflow. Discussions
 must be enabled on the same settings page's General tab for the
 `config.yml` contact link to resolve; otherwise remove that link.

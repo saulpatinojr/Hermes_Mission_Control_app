@@ -14,6 +14,8 @@ once, merge one before rebasing the next.
 ### Added
 
 - Repository created from the template.
+- Mission Control seed: universal architecture (v0.3), technical discovery checklist, and Phase -1 discovery report in `docs/`; monorepo structure (`app/`, `bridge/`, `shared/contracts/`).
+- Template instantiated for the node-typescript stack: project README, CODEOWNERS, Dependabot pruned to existing manifests, CodeQL covers JavaScript/TypeScript, Qlty stack plugins appended.
 
 ### Changed
 
