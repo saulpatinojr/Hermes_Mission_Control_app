@@ -37,7 +37,10 @@ Maintainers will acknowledge and triage reports as soon as practical. Timelines 
 
 ## Supported versions
 
-Replace this section with the repository's actual support policy.
+Hermes Mission Control is pre-1.0 software under active development. Only the
+current `main` branch and the live deployment built from it are supported.
+Security fixes are applied to `main` and redeployed; there are no maintained
+release branches and no backports.
 
 | Version or branch | Supported |
 | --- | --- |
