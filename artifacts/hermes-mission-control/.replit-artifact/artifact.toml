@@ -1,0 +1,28 @@
+kind = "web"
+previewPath = "/"
+title = "Hermes Mission Control"
+description = "A mobile-first installable PWA for monitoring and managing Hermes AI agent work through a transparent, demo-only adapter."
+version = "1.0.0"
+id = "artifacts/hermes-mission-control"
+router = "path"
+
+[[services]]
+name = "web"
+paths = [ "/" ]
+localPort = 21320
+
+[services.development]
+run = "pnpm --filter @workspace/hermes-mission-control run dev"
+
+[services.production]
+build = [ "pnpm", "--filter", "@workspace/hermes-mission-control", "run", "build" ]
+serve = "static"
+publicDir = "artifacts/hermes-mission-control/dist/public"
+
+[[services.production.rewrites]]
+from = "/*"
+to = "/index.html"
+
+[services.env]
+PORT = "21320"
+BASE_PATH = "/"
