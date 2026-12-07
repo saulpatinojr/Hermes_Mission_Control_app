@@ -23,17 +23,26 @@ updates:
         patterns:
           - "*"
 
-# Optional additional directories. Copy and adapt only when the paths exist.
-#
-#  - package-ecosystem: "npm"
-#    directory: "/apps/example"
-#    schedule:
-#      interval: "weekly"
-#    open-pull-requests-limit: 5
-#
-#  - package-ecosystem: "terraform"
-#    directory: "/infra/example"
-#    schedule:
-#      interval: "weekly"
-#    open-pull-requests-limit: 5
+  # npm — pnpm workspace root (package.json, landed with the Replit link-up).
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "Etc/UTC"
+    open-pull-requests-limit: 5
+    labels:
+      - "dependencies"
 
+  # npm — the Mission Control app (app/package.json).
+  - package-ecosystem: "npm"
+    directory: "/app"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "Etc/UTC"
+    open-pull-requests-limit: 5
+    labels:
+      - "dependencies"
