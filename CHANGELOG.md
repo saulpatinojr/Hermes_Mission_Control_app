@@ -1,0 +1,24 @@
+# Changelog
+
+All notable changes to this repository are recorded here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html) where it versions
+anything.
+
+Add an entry under **Unreleased** in the same pull request as the change.
+Several open pull requests collide on this section, so when two are open at
+once, merge one before rebasing the next.
+
+## [Unreleased]
+
+### Added
+
+- Repository created from the template.
+- Mission Control seed: universal architecture (v0.3), technical discovery checklist, and Phase -1 discovery report in `docs/`; monorepo structure (`app/`, `bridge/`, `shared/contracts/`).
+- Template instantiated for the node-typescript stack: project README, CODEOWNERS, Dependabot pruned to existing manifests, CodeQL covers JavaScript/TypeScript, Qlty stack plugins appended.
+
+### Changed
+
+### Fixed
+
+### Security

@@ -17,7 +17,7 @@ run = "pnpm --filter @workspace/hermes-mission-control run dev"
 [services.production]
 build = [ "pnpm", "--filter", "@workspace/hermes-mission-control", "run", "build" ]
 serve = "static"
-publicDir = "artifacts/hermes-mission-control/dist/public"
+publicDir = "app/dist/public"
 
 [[services.production.rewrites]]
 from = "/*"
