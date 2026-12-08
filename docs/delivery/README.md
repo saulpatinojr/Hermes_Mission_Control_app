@@ -17,6 +17,7 @@
 | 07 | [125% Improvement Proposals](07-125-improvement-proposals.md) | G |
 | 08 | [Decision Register](08-decision-register.md) | H |
 | 09 | [Sprint 1 Plan](09-sprint-1-plan.md) | I |
+| 10 | [Phase 1 Acceptance Pack](10-phase-1-acceptance-pack.md) | S2-01 (Sprint 2) — D-03 signed off Dec 8, 2026 |
 
 ## Project health: AMBER
 

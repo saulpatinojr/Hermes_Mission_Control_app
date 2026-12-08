@@ -19,12 +19,10 @@ Per Saul's operating rule, this register holds **only** items where advancement 
 - **Impact:** The only authentication boundary between the tailnet and Saul's agent ecosystem (G-S1, G-S2). Implementation is a Level 3 security-boundary change — design proceeds in Sprint 1; **implementation does not start without this decision.**
 - **Urgency:** Medium — must be settled before Phase 2 adds write controls.
 
-### D-03 — Phase 1 acceptance
-- **Question:** After the acceptance pack (S2-01) is assembled: does Phase 1 pass?
-- **Recommendation:** Accept, if the pack shows the in-app test green and every other criterion evidenced.
-- **Alternatives:** Accept with exceptions (named rows carried into Phase 2); reject with named defects.
-- **Impact:** Opens the Phase 2 gate (a separate approval follows for Phase 2 scope itself).
-- **Urgency:** When Saul is back — the pack will be waiting. The prerequisite validation is V-01 below.
+### D-03 — Phase 1 acceptance — ✅ DECIDED Dec 8, 2026 ~2:00 AM CT
+- **Decision:** Saul signed off Phase 1 ("i want to provide sign off of phase 1 to avoid the gate for phase 2"). Phase 1 is **accepted**, with the named exceptions carried in the acceptance pack (deliverable 10): the R-09 offline leg and V-03/R-10 PWA install remain UNVERIFIED, and S1-02 reboot-proofing stays deferred at Saul's word.
+- **Impact:** The Phase 2 gate is LIFTED — Phase 2 design and supported-API verification (S2-04) may begin as soon as Sprint 1 closes. Phase 2 scope items that cross the autonomy gates (notably D-02, the bridge credential model, before any write controls) still require Saul's explicit approval; this sign-off does not pre-approve them.
+- **Evidence:** Acceptance pack = deliverable 10 (S2-01 / issue #25), assembled Dec 8, 2026 with a fresh green contract probe and fresh stack check.
 
 ### D-04 — Repository settings only Saul can set
 - **Question:** (a) Enable branch protection on `main` (require a PR; add the typecheck check once S1-05c lands)? (b) Create the labels from `.github/labels.json` and enable Discussions (the open TEMPLATE.md checklist)? (c) What contact + response target goes into SECURITY.md?
@@ -42,6 +40,6 @@ Per Saul's operating rule, this register holds **only** items where advancement 
 
 | ID | Validation | Unlocks | State |
 |---|---|---|---|
-| V-01 | Mission Control in-app Desktop-mode test (Settings → Desktop → `https://ltsurulta.taila0f99b.ts.net` + bridge token; confirm LIVE, then offline behavior) | R-04/R-05/R-08/R-09 verification; D-03 | Pending — implementation proceeds as IMPLEMENTED BUT UNVERIFIED |
+| V-01 | Mission Control in-app Desktop-mode test (Settings → Desktop → `https://ltsurulta.taila0f99b.ts.net` + bridge token; confirm LIVE, then offline behavior) | R-04/R-05/R-08/R-09 verification; D-03 | ✅ VERIFIED Dec 8, 2026 ~1:58 AM CT — Saul viewed the live board in-app (Desktop mode); LIVE leg verified. The offline-behavior leg was not exercised and stays UNVERIFIED (acceptance-pack exception 1) |
 | V-02 | HA plugin test: ask Hermes **in the desktop app** to list lights/entities | R-29 verdict (retire the custom skill or keep digging) | Pending — S1-06 diagnosis proceeds meanwhile |
 | V-03 | PWA install check on iPhone (Add to Home Screen; standalone launch) | R-10 verification | Pending — can be done in the same sitting as V-01 |
