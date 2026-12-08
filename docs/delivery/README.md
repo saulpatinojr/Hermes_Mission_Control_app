@@ -1,32 +1,35 @@
-# Project Hermes — Sprint 0 Deliverables
+# Project Hermes — Delivery Documents
 
-**Sprint:** Sprint 0 — Assessment & Baseline (Master Execution Directive §17, §18)
-**Date:** December 8, 2026 · **Lead orchestrator:** Koda · **Owner:** Saul Patino
-**Method:** Three parallel read-only audit tracks (GitHub repo, Replit app, Surface Hermes environment), executed Dec 8, 2026 ~01:19–01:27 CT. Every status below traces to evidence gathered in those audits; the Dec 8 status report was used as a historical baseline only, per directive §3.
+**Project Hermes · December 2026**
+
+Project Hermes has two products: the **Hermes Architect Team** — a team of specialist AI agent profiles, installed from the Agent Packs catalog and served by local models — and **Hermes Mission Control**, a progressive web app that gives the project owner a live, honest window into the agent ecosystem. These documents record the products' requirements, architecture, design decisions, and delivery status at product level.
 
 ## Contents
 
-| # | Deliverable | Directive §18 |
-|---|---|---|
-| 01 | [Executive Assessment](01-executive-assessment.md) | A |
-| 02 | [Requirements Traceability Matrix](02-requirements-traceability-matrix.md) | B |
-| 03 | [Architecture Assessment](03-architecture-assessment.md) | C |
-| 04 | [Technical Gap Analysis](04-technical-gap-analysis.md) | D |
-| 05 | [Recovery Backlog](05-recovery-backlog.md) | E |
-| 06 | [Critical Path to Phase 1 Acceptance](06-critical-path.md) | F |
-| 07 | [125% Improvement Proposals](07-125-improvement-proposals.md) | G |
-| 08 | [Decision Register](08-decision-register.md) | H |
-| 09 | [Sprint 1 Plan](09-sprint-1-plan.md) | I |
-| 10 | [Phase 1 Acceptance Pack](10-phase-1-acceptance-pack.md) | S2-01 (Sprint 2) — D-03 signed off Dec 8, 2026 |
+| # | Document |
+|---|---|
+| 01 | [Executive Assessment](01-executive-assessment.md) |
+| 02 | [Requirements Traceability Matrix](02-requirements-traceability-matrix.md) |
+| 03 | [Architecture Assessment](03-architecture-assessment.md) |
+| 04 | [Technical Gap Analysis](04-technical-gap-analysis.md) |
+| 05 | [Recovery Backlog](05-recovery-backlog.md) |
+| 06 | [Critical Path to Phase 1 Acceptance](06-critical-path.md) |
+| 07 | [125% Improvement Proposals](07-125-improvement-proposals.md) |
+| 08 | [Decision Register](08-decision-register.md) |
+| 09 | [Sprint 1 Plan](09-sprint-1-plan.md) |
+| 10 | [Phase 1 Acceptance Pack](10-phase-1-acceptance-pack.md) |
+| 11 | [Desktop-Mode Data Design](11-desktop-mode-data-design.md) |
+| 12 | [Smart-Home Plugin Findings](12-s1-06-ha-plugin-findings.md) |
+| 13 | [Manifest Reconciliation](13-s1-09-manifest-reconciliation.md) |
+| 14 | [Dual-Model Reliability Policy](14-s1-11-dual-model-policy.md) |
 
 ## Project health: AMBER
 
-Verified progress with material risks (directive §15). The foundations are proven — local inference, both agent teams, the bridge path, and the published app all verified working in this sprint. The risks are concentrated and known: the working bridge exists only on the Surface (not in source control), the service stack does not fully survive a reboot, there are zero automated tests, and Phase 1 acceptance waits on one validation only Saul can perform.
+Verified progress with material risks. The foundations are proven: local inference serving two agent teams, the bridge path between the app and the agent host, the published app, an adapter test suite, and CI. Phase 1 (read-only Mission Control) is accepted. The remaining risks are concentrated and known: duplicate-dispatch safeguards are still being designed, service startup automation is a tracked hardening item, and the bridge's credential model hardening is designed but not yet implemented.
 
-## Headline evidence (all fresh, Dec 8, 2026)
+## Headline facts
 
-- Repo `main` @ `33c7941`, 38 commits, 0 open issues/PRs; DesktopAdapter source verified read-only with header-only auth.
-- Replit deployment `4b295538` live; the app serves at https://frigid-afraid-structure.replit.app with demo data honestly labeled.
-- Surface: llama :8080 (35B) and :8081 (80B) both 200; gateway, dashboard, Pixel Office up; bridge verified end-to-end on-machine including the Tailscale Serve HTTPS route; Kanban 13/13 cards done.
-- New evidence: the official Home Assistant plugin's platform adapter is **connected** (its tools remain unverified); only the two llama servers are reboot-proof — gateway, bridge, and dashboard are not.
-- First Architect Team assignment issued: Kanban card `t_2b91a00a` (duplicate-dispatch root-cause analysis, python-distinguished-engineer).
+- Local inference: two locally served models (a mid-size default model and a larger bounded-task model) power all agent work; no cloud inference is required for the core workflows.
+- The Hermes Architect Team: 11 specialist profiles installed from the Agent Packs catalog, holding no credentials by design; a separate 4-profile content team runs on the same kanban system.
+- Mission Control connects to the agent host through a small bridge service with a verified contract (public health check, authenticated board reads, one sanctioned write path); the app is read-only by construction in Phase 1.
+- The app carries an automated adapter test suite, and CI runs install, tests, typecheck, and build on every push and pull request.

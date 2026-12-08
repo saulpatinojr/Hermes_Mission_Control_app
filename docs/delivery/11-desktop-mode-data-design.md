@@ -1,18 +1,13 @@
 # 11 — Desktop-Mode Data Design (S1-10)
 
-**Project Hermes · Sprint 1 · December 8, 2026 · Koda (direct read-only study)**
-**Classification: VERIFIED (schema read live from the Surface, read-only SQLite URI)**
+**Project Hermes · Sprint 1 · December 2026**
+**Classification: VERIFIED (schema read live from the kanban store, read-only SQLite)**
 
-The Architect Team card for this study could not be issued (`hermes.exe` returns
-Access denied from SSH sessions — MSIX ACL), so Koda performed the study directly
-over SSH with Python `sqlite3` in read-only mode, exactly as PLAN.md's fallback
-route prescribed. No writes were made to `kanban.db`.
+The study was performed directly against the Hermes kanban database using read-only SQLite queries. No writes were made to the database.
 
 ## Source
 
-`C:\Users\saulp\AppData\Local\hermes\kanban.db` on the Surface, read 2026-12-08
-~03:10 CT. Live census at read time: tasks by status — done 14, todo 2, blocked 2
-(18 tasks total).
+The Hermes kanban SQLite database on the local agent host, read in December 2026. Live census at read time: tasks by status — done 14, todo 2, blocked 2 (18 tasks total).
 
 ## What actually exists
 
@@ -28,11 +23,11 @@ route prescribed. No writes were made to `kanban.db`.
 
 ## What the DB can support (Desktop mode)
 
-- **Request Detail (R-07): fully supportable.** One task row + its runs
+- **Request Detail (R-06): fully supportable.** One task row + its runs
   (profile, outcome, summary, error) + its events (571 rows of history) +
   comments + parent/children via `task_links` gives a complete detail view:
   timeline, attempts, failure reasons, result text, block kind/recurrences.
-- **Agents view (R-06): supportable from `task_runs`.** Distinct profiles with
+- **Agents view (R-07): supportable from `task_runs`.** Distinct profiles with
   per-profile run counts, outcomes, last activity (ended_at / heartbeat).
   There is no agents table — agent identity is the run's `profile` string plus
   the profile directories on disk; the bridge should join the two.
@@ -54,13 +49,13 @@ route prescribed. No writes were made to `kanban.db`.
 - `GET /api/task/:id/events?limit=&before=` → events, newest first, cursor by id.
 - `GET /api/task/:id/comments` → comments ordered by created_at.
 - `GET /api/agents` → aggregate over `task_runs`: profile, runs, done/failed
-  counts, last_active; joined with on-disk profile list by the bridge.
+  counts, last_active; joined with the on-disk profile list by the bridge.
 
 All reads are single-DB, read-only-openable SQLite queries — no Hermes-internal
 API is required, which keeps the bridge inside the sanctioned-path ADR (0001).
 
 ## Verification
 
-Schema and row counts above were read live this run; the query script ran with
-`mode=ro`. Status census matches the bridge `/api/health` counts read minutes
-earlier (done 14 / todo 2 / blocked 2).
+Schema and row counts above were read live for this study; the query ran with
+SQLite read-only mode. The status census matches the bridge `/api/health`
+counts read in the same session (done 14 / todo 2 / blocked 2).
