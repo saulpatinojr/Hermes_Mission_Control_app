@@ -15,7 +15,7 @@ class MemoryStorage implements Storage {
   setItem(key: string, value: string): void { this.values.set(key, String(value)); }
 }
 
-type FetchHandler = (url: string) => Promise<Response>;
+type FetchHandler = (url: string, init?: RequestInit) => Promise<Response>;
 
 let storage: MemoryStorage;
 
@@ -27,7 +27,7 @@ function jsonResponse(payload: unknown, status = 200): Response {
 }
 
 function stubFetch(handler: FetchHandler) {
-  const fetchMock = vi.fn(async (input: RequestInfo | URL) => handler(String(input)));
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => handler(String(input), init));
   vi.stubGlobal('fetch', fetchMock);
   return fetchMock;
 }
@@ -238,8 +238,112 @@ describe('DesktopAdapter connection states and capabilities', () => {
     expect(capabilities).toEqual({
       requests: { read: true, create: false, comment: false, reassign: false, block: false, complete: false },
       agents: { list: true, status: true, activity: true },
-      execution: { history: false, cancel: false, events: false },
+      execution: { history: true, cancel: false, events: true },
       outputs: { list: false, preview: false, approve: false },
     });
+  });
+});
+
+describe('DesktopAdapter task detail endpoints', () => {
+  it('maps task detail fields and builds an authenticated encoded task URL', async () => {
+    const fetchMock = stubFetch(async () => jsonResponse({
+      ok: true,
+      task: {
+        id: 'task/42',
+        title: 'Review the draft',
+        body: 'Check clarity and evidence.',
+        status: 'review',
+        assignee: { profile: { name: 'editor', role: 'Editor' } },
+        tenant: 'content',
+        created_at: '2026-12-08T10:00:00.000Z',
+        result: 'Editorial notes are ready.',
+        last_failure_error: 'The example needs owner approval.',
+        priority: 'high',
+      },
+      parents: ['parent-1'],
+      children: [{ id: 'child-1' }],
+      comment_count: 3,
+      run_count: 2,
+    }));
+    const adapter = createAdapter();
+
+    const detail = await adapter.getTaskDetail('task/42');
+
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe(`${bridgeUrl}/api/task/task%2F42`);
+    expect(new Headers(fetchMock.mock.calls[0]?.[1]?.headers).get('X-Bridge-Token')).toBe('test-bridge-token');
+    expect(detail).toMatchObject({
+      request: { id: 'task/42', title: 'Review the draft', assignee: 'editor' },
+      parents: ['parent-1'],
+      children: ['child-1'],
+      result: 'Editorial notes are ready.',
+      failureInfo: 'The example needs owner approval.',
+      taskFields: [{ label: 'Priority', value: 'high' }],
+      commentCount: 3,
+      runCount: 2,
+    });
+  });
+
+  it('maps runs, newest-first events with pagination, comments, and agent statistics', async () => {
+    const responses = [
+      jsonResponse({ ok: true, runs: [{
+        id: 44, task_id: 'req-1', profile: 'editor', status: 'failed', outcome: 'failed',
+        started_at: '2026-12-08T10:00:00.000Z', ended_at: '2026-12-08T10:05:00.000Z',
+        summary: 'Review stopped.', error: 'An unsupported claim needs evidence.',
+      }] }),
+      jsonResponse({ ok: true, events: [{
+        id: 91, task_id: 'req-1', kind: 'status_changed',
+        payload: { profile: 'editor', message: 'Moved to review.' }, created_at: '2026-12-08T10:06:00.000Z',
+      }], next_before: 91 }),
+      jsonResponse({ ok: true, comments: [{
+        id: 7, author: 'Mara Chen', body: 'Please check the first example.',
+        created_at: '2026-12-08T09:30:00.000Z',
+      }] }),
+      jsonResponse({ ok: true, agents: [{
+        profile: { name: 'editor', role: 'Editorial review', description: 'Checks drafts.' },
+        runs: 12, done: 9, failed: 1, last_active: '2026-12-08T10:06:00.000Z',
+      }] }),
+    ];
+    const fetchMock = stubFetch(async () => responses.shift() ?? jsonResponse({}));
+    const adapter = createAdapter();
+
+    const [runs, events, comments, agents] = await Promise.all([
+      adapter.listRuns('req-1'),
+      adapter.listTaskEvents('req-1', { limit: 20, before: 'older event' }),
+      adapter.listTaskComments('req-1'),
+      adapter.listAgents(),
+    ]);
+
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe(`${bridgeUrl}/api/task/req-1/runs`);
+    expect(String(fetchMock.mock.calls[1]?.[0])).toBe(`${bridgeUrl}/api/task/req-1/events?limit=20&before=older+event`);
+    expect(String(fetchMock.mock.calls[2]?.[0])).toBe(`${bridgeUrl}/api/task/req-1/comments`);
+    expect(String(fetchMock.mock.calls[3]?.[0])).toBe(`${bridgeUrl}/api/agents`);
+    expect(fetchMock.mock.calls.every(([, init]) => new Headers(init?.headers).get('X-Bridge-Token') === 'test-bridge-token')).toBe(true);
+    expect(runs).toEqual([{
+      id: '44', requestId: 'req-1', status: 'failed', profile: 'editor',
+      startedAt: '2026-12-08T10:00:00.000Z', finishedAt: '2026-12-08T10:05:00.000Z',
+      summary: 'Review stopped.', error: 'An unsupported claim needs evidence.',
+    }]);
+    expect(events).toMatchObject({
+      events: [{ id: '91', taskId: 'req-1', type: 'status_changed', actor: 'editor', message: 'Moved to review.' }],
+      nextBefore: '91',
+    });
+    expect(comments).toEqual([{
+      id: '7', author: 'Mara Chen', body: 'Please check the first example.',
+      createdAt: '2026-12-08T09:30:00.000Z',
+    }]);
+    expect(agents).toMatchObject([{
+      name: 'editor', role: 'Editorial review', description: 'Checks drafts.',
+      runCount: 12, doneCount: 9, failedCount: 1, lastActive: '2026-12-08T10:06:00.000Z',
+    }]);
+  });
+
+  it('returns null for a missing task and preserves HTTP 401/404 errors on collection endpoints', async () => {
+    const fetchMock = stubFetch(async (url) => jsonResponse({ ok: false }, url.endsWith('/api/agents') ? 401 : 404));
+    const adapter = createAdapter();
+
+    await expect(adapter.getTaskDetail('missing')).resolves.toBeNull();
+    await expect(adapter.listRuns('missing')).rejects.toMatchObject({ status: 404, message: 'Bridge returned HTTP 404.' });
+    await expect(adapter.listAgents()).rejects.toMatchObject({ status: 401, message: 'Bridge returned HTTP 401.' });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 });

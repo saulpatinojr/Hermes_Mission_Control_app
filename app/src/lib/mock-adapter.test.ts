@@ -25,4 +25,33 @@ describe('MockAdapter', () => {
     expect(health).toMatchObject({ state: 'healthy', simulated: true });
     expect(fetchMock).not.toHaveBeenCalled();
   });
+
+  it('provides demo task detail, paginated events, comments, and agent statistics', async () => {
+    const adapter = new MockAdapter();
+
+    const [detail, comments, agents] = await Promise.all([
+      adapter.getTaskDetail('req-editor'),
+      adapter.listTaskComments('req-editor'),
+      adapter.listAgents(),
+    ]);
+    const firstPage = await adapter.listTaskEvents('req-editor', { limit: 1 });
+    const nextPage = await adapter.listTaskEvents('req-editor', { limit: 1, before: firstPage.nextBefore ?? undefined });
+
+    expect(detail).toMatchObject({
+      request: { id: 'req-editor', status: 'running' },
+      parents: ['req-writer'],
+      children: ['req-social', 'req-summary'],
+      commentCount: 1,
+      runCount: 1,
+    });
+    expect(comments).toHaveLength(1);
+    expect(firstPage.events).toHaveLength(1);
+    expect(firstPage.nextBefore).toBeTruthy();
+    expect(nextPage.events).toHaveLength(1);
+    expect(agents.find((agent) => agent.name === 'editor')).toMatchObject({
+      runCount: 1,
+      failedCount: 0,
+      lastActive: expect.any(String),
+    });
+  });
 });

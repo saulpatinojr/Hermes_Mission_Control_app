@@ -9,6 +9,10 @@ import type {
   HermesOutput,
   HermesRequest,
   HermesRun,
+  HermesTaskDetail,
+  HermesTaskEvent,
+  HermesTaskEventOptions,
+  HermesTaskEventPage,
 } from './hermes-types';
 
 const now = '2025-02-18T14:30:00.000Z';
@@ -16,7 +20,7 @@ const now = '2025-02-18T14:30:00.000Z';
 const capabilities: HermesCapabilities = {
   requests: { read: true, create: true, comment: true, reassign: true, block: true, complete: true },
   agents: { list: true, status: true, activity: true },
-  execution: { history: true, cancel: false, events: false },
+  execution: { history: true, cancel: false, events: true },
   outputs: { list: true, preview: true, approve: false },
 };
 
@@ -113,9 +117,101 @@ export class MockAdapter implements HermesAdapter, HermesDemoActions {
   }
   async listRequests(): Promise<HermesRequest[]> { return structuredClone(requests); }
   async getRequest(id: string): Promise<HermesRequest | null> { return structuredClone(requests.find((request) => request.id === id) ?? null); }
-  async listAgents(): Promise<HermesAgent[]> { return structuredClone(agents); }
+  async listAgents(): Promise<HermesAgent[]> {
+    return structuredClone(agents.map((agent) => {
+      const assigned = requests.filter((request) => request.assignee === agent.name);
+      const runs = assigned.flatMap((request) => request.runs);
+      const lastActive = [...runs.map((run) => run.finishedAt ?? run.startedAt), ...assigned.map((request) => request.createdAt)]
+        .filter(Boolean)
+        .sort()
+        .at(-1) ?? null;
+      return {
+        ...agent,
+        runCount: runs.length,
+        doneCount: assigned.filter((request) => request.status === 'done').length,
+        failedCount: runs.filter((run) => run.status === 'failed').length,
+        lastActive,
+      };
+    }));
+  }
   async listRuns(requestId: string): Promise<HermesRun[]> {
     return structuredClone(requests.find((request) => request.id === requestId)?.runs ?? []);
+  }
+  async getTaskDetail(id: string): Promise<HermesTaskDetail | null> {
+    const request = requests.find((item) => item.id === id);
+    if (!request) return null;
+    const relations: Record<string, { parents: string[]; children: string[] }> = {
+      'req-root': { parents: [], children: ['req-strategy', 'req-writer', 'req-editor', 'req-social', 'req-summary'] },
+      'req-strategy': { parents: ['req-root'], children: ['req-writer'] },
+      'req-writer': { parents: ['req-strategy'], children: ['req-editor'] },
+      'req-editor': { parents: ['req-writer'], children: ['req-social', 'req-summary'] },
+      'req-social': { parents: ['req-editor'], children: [] },
+      'req-summary': { parents: ['req-editor'], children: [] },
+      'req-blocked': { parents: [], children: [] },
+      'req-triage': { parents: [], children: [] },
+    };
+    const output = outputs.find((item) => item.requestId === id);
+    return structuredClone({
+      request,
+      parents: relations[id]?.parents ?? [],
+      children: relations[id]?.children ?? [],
+      result: output?.preview ?? (request.status === 'done' ? request.comments.at(-1)?.body ?? null : null),
+      failureInfo: request.status === 'blocked' ? 'Waiting on owner confirmation before this task can continue.' : null,
+      taskFields: [],
+      commentCount: request.comments.length,
+      runCount: request.runs.length,
+    });
+  }
+  async listTaskEvents(requestId: string, options: HermesTaskEventOptions = {}): Promise<HermesTaskEventPage> {
+    const request = requests.find((item) => item.id === requestId);
+    if (!request) return { events: [], nextBefore: null };
+    const events: HermesTaskEvent[] = [
+      {
+        id: `${requestId}-created`,
+        taskId: requestId,
+        type: 'created',
+        actor: request.assignee,
+        message: `Request entered ${request.status}.`,
+        createdAt: request.createdAt,
+      },
+      ...request.comments.map((comment) => ({
+        id: comment.id,
+        taskId: requestId,
+        type: 'comment',
+        actor: comment.author,
+        message: comment.body,
+        createdAt: comment.createdAt,
+      })),
+      ...request.runs.flatMap((run) => [
+        {
+          id: `${run.id}-started`,
+          taskId: requestId,
+          type: 'run_started',
+          actor: request.assignee,
+          message: `Run ${run.id} started.`,
+          createdAt: run.startedAt,
+        },
+        ...(run.finishedAt ? [{
+          id: `${run.id}-finished`,
+          taskId: requestId,
+          type: 'run_finished',
+          actor: request.assignee,
+          message: `Run ${run.id} ${run.status}.`,
+          createdAt: run.finishedAt,
+        }] : []),
+      ]),
+    ].sort((left, right) => right.createdAt.localeCompare(left.createdAt));
+    const limit = Math.max(1, Math.min(200, options.limit ?? 50));
+    const beforeIndex = options.before ? events.findIndex((event) => event.id === options.before) : -1;
+    const candidates = beforeIndex >= 0 ? events.slice(beforeIndex + 1) : events;
+    const page = candidates.slice(0, limit);
+    return {
+      events: structuredClone(page),
+      nextBefore: candidates.length > page.length ? page.at(-1)?.id ?? null : null,
+    };
+  }
+  async listTaskComments(requestId: string): Promise<HermesComment[]> {
+    return structuredClone(requests.find((request) => request.id === requestId)?.comments ?? []);
   }
   async listOutputs(): Promise<HermesOutput[]> { return structuredClone(outputs); }
 

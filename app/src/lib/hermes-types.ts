@@ -25,9 +25,12 @@ export type HermesAttachment = {
 export type HermesRun = {
   id: string;
   requestId: string;
-  status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
+  status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'unknown';
+  profile?: string;
   startedAt: string;
   finishedAt: string | null;
+  summary?: string | null;
+  error?: string | null;
 };
 
 export type HermesRequest = {
@@ -49,6 +52,40 @@ export type HermesAgent = {
   description: string;
   availability: 'available' | 'busy' | 'offline';
   currentRequestId: string | null;
+  runCount?: number;
+  doneCount?: number;
+  failedCount?: number;
+  lastActive?: string | null;
+};
+
+export type HermesTaskDetail = {
+  request: HermesRequest;
+  parents: string[];
+  children: string[];
+  result: string | null;
+  failureInfo: string | null;
+  taskFields: Array<{ label: string; value: string }>;
+  commentCount: number;
+  runCount: number;
+};
+
+export type HermesTaskEvent = {
+  id: string;
+  taskId: string;
+  type: string;
+  actor: string;
+  message: string;
+  createdAt: string;
+};
+
+export type HermesTaskEventPage = {
+  events: HermesTaskEvent[];
+  nextBefore: string | null;
+};
+
+export type HermesTaskEventOptions = {
+  limit?: number;
+  before?: string;
 };
 
 export type HermesOutput = {
@@ -111,8 +148,11 @@ export interface HermesAdapter {
   getHealth(): Promise<HermesHealth>;
   listRequests(): Promise<HermesRequest[]>;
   getRequest(id: string): Promise<HermesRequest | null>;
+  getTaskDetail(id: string): Promise<HermesTaskDetail | null>;
   listAgents(): Promise<HermesAgent[]>;
   listRuns(requestId: string): Promise<HermesRun[]>;
+  listTaskEvents(requestId: string, options?: HermesTaskEventOptions): Promise<HermesTaskEventPage>;
+  listTaskComments(requestId: string): Promise<HermesComment[]>;
   listOutputs(): Promise<HermesOutput[]>;
 }
 

@@ -11,8 +11,8 @@ import {
   saveDesktopConnectionConfig, type DesktopConnectionConfig,
 } from './lib/desktop-adapter';
 import type {
-  HermesAdapter, HermesAgent, HermesCapabilities, HermesDemoActions, HermesEnvironment,
-  HermesHealth, HermesOutput, HermesRequest, HermesRequestStatus, HermesRun,
+  HermesAdapter, HermesAgent, HermesCapabilities, HermesComment, HermesDemoActions, HermesEnvironment,
+  HermesHealth, HermesOutput, HermesRequest, HermesRequestStatus, HermesRun, HermesTaskDetail, HermesTaskEvent,
 } from './lib/hermes-types';
 
 const mockAdapter = new MockAdapter();
@@ -167,9 +167,10 @@ function App() {
                     adapter={workspace.adapter}
                     source={source}
                     agents={workspace.data!.agents}
+                    requests={workspace.data!.requests}
                     outputs={workspace.data!.outputs}
                     capabilities={workspace.data!.capabilities}
-                    refreshKey={workspace.data!.requests.map((request) => `${request.id}:${request.status}:${request.comments.length}:${request.assignee}`).join('|')}
+                    refreshKey={`${workspace.data!.environment.fetchedAt ?? ''}|${workspace.data!.requests.map((request) => `${request.id}:${request.status}:${request.comments.length}:${request.assignee}`).join('|')}`}
                     refresh={workspace.refresh}
                     runAction={runAction}
                   />
@@ -240,7 +241,7 @@ function Shell({ children, data, source, loading, onSourceChange }: {
           </span>}
         </div>
         {source === 'demo' && <div className="runtime-ribbon demo-banner" role="status" data-testid="status-demo-banner">
-          <strong>DEMO DATA</strong><span>NOT CONNECTED TO A LIVE HERMES ENVIRONMENT</span>
+          <strong>DEMO DATA</strong><span>THIS APP IS SHOWING DEMO DATA ONLY · NOT CONNECTED TO A LIVE HERMES ENVIRONMENT</span>
         </div>}
         {data?.environment && (source === 'demo' ? <section className="runtime-ribbon environment-card" aria-label="Simulated environment health" data-testid="status-simulated-environment">
           <span>SIMULATED ENVIRONMENT</span>
@@ -422,6 +423,9 @@ function AgentsPage({ agents, requests, capabilities, source }: {
         {agents.map((agent) => {
           const assignment = agent.currentRequestId ? requests.find((request) => request.id === agent.currentRequestId) : null;
           const activity = requests.filter((request) => request.assignee === agent.name);
+          const visibleRuns = agent.runCount ?? activity.reduce((total, request) => total + request.runs.length, 0);
+          const completedTasks = agent.doneCount ?? activity.filter((request) => request.status === 'done').length;
+          const failedRuns = agent.failedCount ?? activity.reduce((total, request) => total + request.runs.filter((run) => run.status === 'failed').length, 0);
           return <article className="agent-card" key={agent.name} data-testid={`agent-card-${agent.name}`}>
             <div className="agent-card-head"><div className="agent-icon"><Bot size={17} /></div><div><h3>{agent.name}</h3><div className="agent-role">{agent.role}</div></div></div>
             <p className="agent-desc">{agent.description}</p>
@@ -429,6 +433,8 @@ function AgentsPage({ agents, requests, capabilities, source }: {
             <div style={{ marginTop: 15 }}>
               <div className="key-value"><span>Current assignment</span><span>{assignment ? <Link href={`/requests/${assignment.id}`} style={{ color: '#e8b66f', textDecoration: 'none' }} data-testid={`agent-assignment-${agent.name}`}>{assignment.title}</Link> : 'None'}</span></div>
               <div className="key-value"><span>Visible activity</span><span data-testid={`agent-activity-${agent.name}`}>{capabilities.agents.activity ? `${activity.length} request${activity.length === 1 ? '' : 's'}` : 'Unavailable'}</span></div>
+              <div className="key-value"><span>Runs · done · failed</span><span data-testid={`agent-run-stats-${agent.name}`}>{capabilities.agents.activity ? `${visibleRuns} · ${completedTasks} · ${failedRuns}` : 'Unavailable'}</span></div>
+              <div className="key-value"><span>Last active</span><span data-testid={`agent-last-active-${agent.name}`}>{capabilities.agents.activity && agent.lastActive ? formatDate(agent.lastActive) : capabilities.agents.activity ? 'Not recorded' : 'Unavailable'}</span></div>
               {activity.slice(0, 2).map((request) => <div className="key-value" key={request.id}><span>{request.id}</span><span><StatusBadge status={request.status} testId={`agent-activity-status-${request.id}`} /></span></div>)}
             </div>
           </article>;
@@ -482,28 +488,92 @@ function OutputsPage({ outputs, requests, capabilities, source }: {
 }
 
 function RequestDetailPage({
-  id, adapter, source, agents, outputs, capabilities, refreshKey, refresh, runAction,
+  id, adapter, source, agents, requests, outputs, capabilities, refreshKey, refresh, runAction,
 }: {
-  id?: string; adapter: HermesAdapter; source: DataSource; agents: HermesAgent[]; outputs: HermesOutput[];
+  id?: string; adapter: HermesAdapter; source: DataSource; agents: HermesAgent[]; requests: HermesRequest[]; outputs: HermesOutput[];
   capabilities: HermesCapabilities; refreshKey: string; refresh: () => void;
   runAction: (action: () => Promise<unknown>, message: string) => Promise<void>;
 }) {
+  const [detail, setDetail] = useState<HermesTaskDetail | null>(null);
   const [request, setRequest] = useState<HermesRequest | null>(null);
   const [runs, setRuns] = useState<HermesRun[]>([]);
+  const [comments, setComments] = useState<HermesComment[]>([]);
+  const [events, setEvents] = useState<HermesTaskEvent[]>([]);
+  const [nextBefore, setNextBefore] = useState<string | null>(null);
+  const [detailError, setDetailError] = useState('');
+  const [runsError, setRunsError] = useState('');
+  const [commentsError, setCommentsError] = useState('');
+  const [eventsError, setEventsError] = useState('');
   const [loading, setLoading] = useState(true);
+  const [eventsLoading, setEventsLoading] = useState(false);
   const [comment, setComment] = useState('');
   const [assignee, setAssignee] = useState('');
   useEffect(() => {
     let active = true;
     setLoading(true);
-    Promise.all([adapter.getRequest(id ?? ''), adapter.listRuns(id ?? '')]).then(([nextRequest, nextRuns]) => {
-      if (active) { setRequest(nextRequest); setRuns(nextRuns); setAssignee(nextRequest?.assignee ?? 'default'); }
-    }).finally(() => { if (active) setLoading(false); });
+    setDetailError('');
+    setRunsError('');
+    setCommentsError('');
+    setEventsError('');
+    setEvents([]);
+    setNextBefore(null);
+    const load = async () => {
+      try {
+        const nextDetail = await adapter.getTaskDetail(id ?? '');
+        if (!active) return;
+        setDetail(nextDetail);
+        setRequest(nextDetail?.request ?? null);
+        setAssignee(nextDetail?.request.assignee ?? 'default');
+        if (!nextDetail) return;
+        const [runsResult, commentsResult, eventsResult] = await Promise.allSettled([
+          adapter.listRuns(id ?? ''),
+          adapter.listTaskComments(id ?? ''),
+          adapter.listTaskEvents(id ?? '', { limit: 25 }),
+        ]);
+        if (!active) return;
+        if (runsResult.status === 'fulfilled') setRuns(runsResult.value);
+        else setRunsError(errorMessage(runsResult.reason));
+        if (commentsResult.status === 'fulfilled') setComments(commentsResult.value);
+        else setCommentsError(errorMessage(commentsResult.reason));
+        if (eventsResult.status === 'fulfilled') {
+          setEvents(eventsResult.value.events);
+          setNextBefore(eventsResult.value.nextBefore);
+        } else setEventsError(errorMessage(eventsResult.reason));
+      } catch (reason) {
+        const fallback = await adapter.getRequest(id ?? '').catch(() => null);
+        if (active) {
+          setDetail(null);
+          setRequest(fallback);
+          setAssignee(fallback?.assignee ?? 'default');
+          setDetailError(errorMessage(reason));
+        }
+      } finally {
+        if (active) setLoading(false);
+      }
+    };
+    void load();
     return () => { active = false; };
   }, [adapter, id, refreshKey]);
   const relatedOutputs = outputs.filter((output) => output.requestId === id);
+  const loadMoreEvents = async () => {
+    if (!request || !nextBefore || eventsLoading) return;
+    setEventsLoading(true);
+    setEventsError('');
+    try {
+      const page = await adapter.listTaskEvents(request.id, { limit: 25, before: nextBefore });
+      setEvents((current) => [...current, ...page.events]);
+      setNextBefore(page.nextBefore);
+    } catch (reason) {
+      setEventsError(errorMessage(reason));
+    } finally {
+      setEventsLoading(false);
+    }
+  };
   if (loading) return <div className="content"><LoadingState source={source} /></div>;
-  if (!request) return <div className="content"><EmptyPanel icon={<AlertCircle size={20} />} title="Request not found" copy={source === 'demo' ? 'This record is not present in the local demo dataset.' : 'This task is not present in the current bridge board.'} /><Link href="/" className="btn" style={{ marginTop: 16 }}><ArrowLeft size={14} /> Back to requests</Link></div>;
+  if (!request) return <div className="content">
+    <EmptyPanel icon={<AlertCircle size={20} />} title={detailError ? 'Task detail unavailable' : 'Request not found'} copy={detailError || (source === 'demo' ? 'This record is not present in the local demo dataset.' : 'This task is not present in the current bridge board.')} />
+    <Link href="/" className="btn" style={{ marginTop: 16 }}><ArrowLeft size={14} /> Back to requests</Link>
+  </div>;
   const submitComment = async (event: FormEvent) => {
     event.preventDefault();
     if (!comment.trim() || !capabilities.requests.comment) return;
@@ -525,19 +595,48 @@ function RequestDetailPage({
       <PageHead eyebrow={`Request ${request.id} · ${request.tenant}`} title={request.title} description={`Created ${formatDate(request.createdAt)} · ${source === 'demo' ? 'Local demo record' : 'Read-only Desktop bridge task'}`}>
         <StatusBadge status={request.status} />
       </PageHead>
+      {detailError && <div className="detail-error" role="status" data-testid="task-detail-error">Full task detail could not be loaded: {detailError} Showing the available board record.</div>}
       <div className="grid-2">
         <div className="stack">
           <section className="panel">
             <div className="panel-heading"><div className="panel-title">Assignment brief</div><span className="tiny mono muted">DESCRIPTION</span></div>
             <div className="panel-content"><div className="detail-description" data-testid="text-request-description">{request.body}</div></div>
           </section>
+          {detail?.taskFields.length ? <section className="panel">
+            <div className="panel-heading"><div className="panel-title">Task fields</div><span className="tiny mono muted">BRIDGE RECORD</span></div>
+            <div className="panel-content task-field-list">
+              {detail.taskFields.map((field) => <div className="key-value" key={field.label} data-testid={`task-field-${field.label.toLowerCase().replaceAll(' ', '-')}`}><span>{field.label}</span><span>{field.value}</span></div>)}
+            </div>
+          </section> : null}
+          {detail?.result && <section className="panel">
+            <div className="panel-heading"><div className="panel-title">Result</div><CheckCircle2 size={15} color="#83b89a" /></div>
+            <div className="panel-content"><div className="detail-description" data-testid="text-task-result">{detail.result}</div></div>
+          </section>}
+          {detail?.failureInfo && <section className="panel task-failure">
+            <div className="panel-heading"><div className="panel-title">Failure information</div><AlertCircle size={15} color="#e88d83" /></div>
+            <div className="panel-content"><div className="detail-description" data-testid="text-task-failure">{detail.failureInfo}</div></div>
+          </section>}
+          {(detail?.parents.length || detail?.children.length) ? <section className="panel">
+            <div className="panel-heading"><div className="panel-title">Related tasks</div><span className="tiny mono muted">PARENT · CHILD</span></div>
+            <div className="panel-content task-relations">
+              {detail.parents.length > 0 && <div><div className="section-label">Parents</div>{detail.parents.map((relatedId) => {
+                const related = requests.find((item) => item.id === relatedId);
+                return <Link key={relatedId} href={`/requests/${encodeURIComponent(relatedId)}`} className="task-relation-link" data-testid={`task-parent-${relatedId}`}><span>{related?.title ?? relatedId}</span><ArrowUpRight size={13} /></Link>;
+              })}</div>}
+              {detail.children.length > 0 && <div><div className="section-label">Children</div>{detail.children.map((relatedId) => {
+                const related = requests.find((item) => item.id === relatedId);
+                return <Link key={relatedId} href={`/requests/${encodeURIComponent(relatedId)}`} className="task-relation-link" data-testid={`task-child-${relatedId}`}><span>{related?.title ?? relatedId}</span><ArrowUpRight size={13} /></Link>;
+              })}</div>}
+            </div>
+          </section> : null}
           <section className="panel">
-            <div className="panel-heading"><div className="panel-title">Comments <span className="metric">({request.comments.length})</span></div><MessageSquare size={15} color="#78838e" /></div>
+            <div className="panel-heading"><div className="panel-title">Comments <span className="metric">({detail?.commentCount ?? comments.length})</span></div><MessageSquare size={15} color="#78838e" /></div>
             <div className="panel-content">
-              {request.comments.length ? request.comments.map((item) => <div className="comment" key={item.id} data-testid={`comment-${item.id}`}>
+              {commentsError && <div className="detail-suberror" role="status" data-testid="comments-load-error">{commentsError}</div>}
+              {comments.length ? comments.map((item) => <div className="comment" key={item.id} data-testid={`comment-${item.id}`}>
                 <div className="comment-avatar">{item.author.split(' ').map((part) => part[0]).join('').slice(0, 2).toUpperCase()}</div>
                 <div><div className="comment-by">{item.author} <span className="muted mono" style={{ fontWeight: 400, marginLeft: 7 }}>{formatDate(item.createdAt)}</span></div><div className="comment-copy">{item.body}</div></div>
-              </div>) : <div className="tiny muted" style={{ padding: '2px 0 14px' }}>{capabilities.requests.comment ? 'No comments yet. Add context for the next person.' : 'Comments are not exposed by the current bridge endpoint.'}</div>}
+              </div>) : !commentsError && <div className="tiny muted" style={{ padding: '2px 0 14px' }}>{capabilities.requests.comment ? 'No comments yet. Add context for the next person.' : 'No comments have been recorded for this task.'}</div>}
               <form onSubmit={submitComment} style={{ borderTop: '1px solid #2a3138', paddingTop: 13 }}>
                 <label htmlFor="comment-input" className="section-label" style={{ display: 'block' }}>Add a note</label>
                 <textarea id="comment-input" className="textarea" value={comment} onChange={(event) => setComment(event.target.value)} placeholder="Leave a useful update…" disabled={!capabilities.requests.comment} data-testid="input-comment" />
@@ -546,10 +645,28 @@ function RequestDetailPage({
             </div>
           </section>
           <section className="panel">
-            <div className="panel-heading"><div className="panel-title">Execution history</div><span className="tiny mono muted">{capabilities.execution.history ? `${runs.length} RUNS` : 'UNAVAILABLE'}</span></div>
+            <div className="panel-heading"><div className="panel-title">Execution history</div><span className="tiny mono muted">{capabilities.execution.history ? `${detail?.runCount ?? runs.length} RUNS` : 'UNAVAILABLE'}</span></div>
             <div className="panel-content">
+              {runsError && <div className="detail-suberror" role="status" data-testid="runs-load-error">{runsError}</div>}
               {!capabilities.execution.history ? <div className="tiny muted">Execution history is not supported by the active adapter.</div> : runs.length ? runs.map((run) => <RunRow key={run.id} run={run} />) : <div className="tiny muted">No execution runs recorded for this request.</div>}
               {!capabilities.execution.cancel && <div className="tiny muted" style={{ marginTop: 9 }}>Run cancellation is unsupported by this adapter.</div>}
+            </div>
+          </section>
+          <section className="panel">
+            <div className="panel-heading"><div className="panel-title">Event timeline</div><span className="tiny mono muted">{capabilities.execution.events ? `${events.length} EVENTS` : 'UNAVAILABLE'}</span></div>
+            <div className="panel-content">
+              {eventsError && <div className="detail-suberror" role="status" data-testid="events-load-error">{eventsError}</div>}
+              {!capabilities.execution.events ? <div className="tiny muted">Task events are not supported by the active adapter.</div> : events.length ? <div className="event-timeline">
+                {events.map((item) => <article className="event-item" key={item.id} data-testid={`task-event-${item.id}`}>
+                  <span className="event-marker"><Activity size={12} /></span>
+                  <div className="event-main">
+                    <div className="event-heading"><strong>{item.type.replaceAll('_', ' ')}</strong><span>{formatDate(item.createdAt)}</span></div>
+                    <div className="event-message">{item.message}</div>
+                    <div className="event-actor">{item.actor}</div>
+                  </div>
+                </article>)}
+              </div> : !eventsError && <div className="tiny muted">No task events recorded.</div>}
+              {capabilities.execution.events && nextBefore && <button className="btn btn-sm" type="button" onClick={() => void loadMoreEvents()} disabled={eventsLoading} data-testid="button-load-more-events">{eventsLoading ? 'Loading…' : 'Load older events'}</button>}
             </div>
           </section>
         </div>
@@ -600,7 +717,10 @@ function RequestDetailPage({
 
 function RunRow({ run }: { run: HermesRun }) {
   return <div className="run-row" data-testid={`run-${run.id}`}>
-    <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}><Clock3 size={14} color={run.status === 'running' ? '#e7b36b' : '#81928e'} /><div><div className="run-title">{run.status === 'running' ? 'Execution in progress' : `Execution ${run.status}`}</div><div className="run-time">STARTED {formatDate(run.startedAt)}{run.finishedAt ? ` · FINISHED ${formatDate(run.finishedAt)}` : ' · NO FINISH TIME'}</div></div></div>
+    <div className="run-main"><div className="run-heading"><Clock3 size={14} color={run.status === 'running' ? '#e7b36b' : '#81928e'} /><div><div className="run-title">{run.status === 'running' ? 'Execution in progress' : `Execution ${run.status}`}</div><div className="run-time">STARTED {formatDate(run.startedAt)}{run.finishedAt ? ` · FINISHED ${formatDate(run.finishedAt)}` : ' · NO FINISH TIME'}{run.profile ? ` · ${run.profile}` : ''}</div></div></div>
+      {run.summary && <div className="run-summary" data-testid={`run-summary-${run.id}`}>{run.summary}</div>}
+      {run.error && <div className="run-error" data-testid={`run-error-${run.id}`}>{run.error}</div>}
+    </div>
     <span className={`status-badge status-${run.status === 'running' ? 'running' : run.status === 'succeeded' ? 'done' : 'blocked'}`}>{run.status}</span>
   </div>;
 }
@@ -734,6 +854,10 @@ function formatDate(value: string) {
   if (!value) return 'Time unavailable';
   if (Number.isNaN(date.getTime())) return value;
   return new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: 'UTC' }).format(date);
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : 'The bridge request failed.';
 }
 
 function formatTime(value?: string | null) {

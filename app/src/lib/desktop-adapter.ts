@@ -2,12 +2,17 @@ import type {
   HermesAdapter,
   HermesAgent,
   HermesCapabilities,
+  HermesComment,
   HermesEnvironment,
   HermesHealth,
   HermesOutput,
   HermesRequest,
   HermesRequestStatus,
   HermesRun,
+  HermesTaskDetail,
+  HermesTaskEvent,
+  HermesTaskEventOptions,
+  HermesTaskEventPage,
 } from './hermes-types';
 
 const DESKTOP_CONFIG_KEY = 'hermes.desktop.connection.v1';
@@ -34,6 +39,16 @@ type BridgeProfile = {
 };
 
 type BridgeTask = Record<string, unknown>;
+
+export class BridgeHttpError extends Error {
+  readonly status: number;
+
+  constructor(status: number) {
+    super(`Bridge returned HTTP ${status}.`);
+    this.name = 'BridgeHttpError';
+    this.status = status;
+  }
+}
 
 function localStorageOrNull(): Storage | null {
   try {
@@ -121,6 +136,132 @@ function displayValue(value: unknown): string | undefined {
     ?? nonEmptyString(value.profileName)
     ?? nonEmptyString(value.id)
     ?? displayValue(value.profile);
+}
+
+function readableValue(value: unknown): string | null {
+  if (typeof value === 'string') return nonEmptyString(value) ?? null;
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  if (value === null || value === undefined) return null;
+  try {
+    return JSON.stringify(value) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function firstValue(record: Record<string, unknown>, keys: string[]): unknown {
+  return keys.map((key) => record[key]).find((value) => value !== undefined && value !== null);
+}
+
+function countValue(value: unknown): number {
+  if (Array.isArray(value)) return value.length;
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0
+    ? Math.floor(value)
+    : 0;
+}
+
+function readIdList(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item) => {
+    const id = displayValue(item);
+    return id ? [id] : [];
+  });
+}
+
+function responseArray(payload: unknown, key: string, label: string): Record<string, unknown>[] {
+  if (!isRecord(payload) || payload.ok === false) {
+    throw new Error(`Bridge ${label} response is invalid.`);
+  }
+  const values = payload[key];
+  if (!Array.isArray(values) || !values.every(isRecord)) {
+    throw new Error(`Bridge ${label} response did not contain a valid ${key} list.`);
+  }
+  return values;
+}
+
+function mapBridgeRun(run: Record<string, unknown>, requestId: string, index: number): HermesRun {
+  const rawStatus = nonEmptyString(firstValue(run, ['status', 'outcome', 'state']))?.toLowerCase();
+  const status: HermesRun['status'] = rawStatus === 'queued' || rawStatus === 'pending'
+    ? 'queued'
+    : rawStatus === 'running' || rawStatus === 'in_progress' || rawStatus === 'active'
+      ? 'running'
+      : rawStatus === 'succeeded' || rawStatus === 'success' || rawStatus === 'done' || rawStatus === 'completed'
+        ? 'succeeded'
+        : rawStatus === 'failed' || rawStatus === 'error'
+          ? 'failed'
+          : rawStatus === 'cancelled' || rawStatus === 'canceled'
+            ? 'cancelled'
+            : 'unknown';
+  const startedAt = timestampString(firstValue(run, ['started_at', 'startedAt', 'created_at', 'createdAt'])) ?? '';
+  return {
+    id: displayValue(firstValue(run, ['id', 'run_id'])) ?? `${requestId}-run-${index + 1}`,
+    requestId: displayValue(firstValue(run, ['request_id', 'task_id', 'requestId'])) ?? requestId,
+    status,
+    profile: displayValue(run.profile),
+    startedAt,
+    finishedAt: timestampString(firstValue(run, ['ended_at', 'finished_at', 'finishedAt', 'completed_at', 'completedAt'])) ?? null,
+    summary: readableValue(run.summary),
+    error: readableValue(run.error),
+  };
+}
+
+function mapBridgeComment(comment: Record<string, unknown>, requestId: string, index: number): HermesComment {
+  return {
+    id: displayValue(comment.id) ?? `${requestId}-comment-${index + 1}`,
+    author: displayValue(firstValue(comment, ['author', 'created_by', 'profile', 'user'])) ?? 'Unknown',
+    body: nonEmptyString(firstValue(comment, ['body', 'content', 'text'])) ?? '',
+    createdAt: timestampString(firstValue(comment, ['created_at', 'createdAt', 'timestamp'])) ?? '',
+  };
+}
+
+function mapBridgeEvent(event: Record<string, unknown>, requestId: string, index: number): HermesTaskEvent {
+  const payload = isRecord(event.payload) ? event.payload : {};
+  const details = firstValue(event, ['message', 'summary', 'description', 'body', 'details'])
+    ?? firstValue(payload, ['message', 'summary', 'description', 'text', 'detail'])
+    ?? event.payload;
+  return {
+    id: displayValue(event.id) ?? `${requestId}-event-${index + 1}`,
+    taskId: displayValue(firstValue(event, ['task_id', 'request_id', 'taskId'])) ?? requestId,
+    type: nonEmptyString(firstValue(event, ['event_type', 'kind', 'type', 'action'])) ?? 'update',
+    actor: displayValue(firstValue(event, ['actor', 'author', 'profile', 'user']))
+      ?? displayValue(firstValue(payload, ['actor', 'author', 'profile', 'agent']))
+      ?? 'System',
+    message: readableValue(details) ?? 'Task activity recorded.',
+    createdAt: timestampString(firstValue(event, ['created_at', 'createdAt', 'timestamp'])) ?? '',
+  };
+}
+
+function mapBridgeTaskDetail(payload: unknown): HermesTaskDetail {
+  if (!isRecord(payload) || payload.ok === false || !isRecord(payload.task)) {
+    throw new Error('Bridge task detail response is invalid.');
+  }
+  const task = payload.task;
+  const request = mapBridgeTask(task);
+  const result = readableValue(firstValue(task, ['result', 'result_text', 'output', 'output_text']));
+  const failureInfo = readableValue(firstValue(task, ['last_failure_error', 'failure_info', 'failure_reason', 'error_message', 'error']));
+  const taskFieldLabels: Array<[string, string]> = [
+    ['priority', 'Priority'],
+    ['created_by', 'Created by'],
+    ['workspace_kind', 'Workspace type'],
+    ['branch_name', 'Branch'],
+    ['current_step_key', 'Current step'],
+    ['block_kind', 'Block type'],
+    ['consecutive_failures', 'Consecutive failures'],
+  ];
+  const taskFields = taskFieldLabels.flatMap(([key, label]) => {
+    const value = readableValue(task[key]);
+    return value ? [{ label, value }] : [];
+  });
+  return {
+    request,
+    parents: readIdList(payload.parents),
+    children: readIdList(payload.children),
+    result,
+    failureInfo,
+    taskFields,
+    commentCount: countValue(payload.comment_count),
+    runCount: countValue(payload.run_count),
+  };
 }
 
 function collectTasks(payload: unknown): BridgeTask[] {
@@ -242,7 +383,7 @@ function readCachedBoard(baseUrl: string): CachedBoard | null {
 const capabilities: HermesCapabilities = {
   requests: { read: true, create: false, comment: false, reassign: false, block: false, complete: false },
   agents: { list: true, status: true, activity: true },
-  execution: { history: false, cancel: false, events: false },
+  execution: { history: true, cancel: false, events: true },
   outputs: { list: false, preview: false, approve: false },
 };
 
@@ -375,31 +516,65 @@ export class DesktopAdapter implements HermesAdapter {
     return structuredClone(this.requests.find((request) => request.id === id) ?? null);
   }
 
-  async listAgents(): Promise<HermesAgent[]> {
-    const byName = new Map<string, HermesAgent>();
-    for (const request of this.requests) {
-      const rawProfile = request as HermesRequest & { role?: string; description?: string };
-      const profile = this.agentProfiles.get(request.assignee);
-      const current = byName.get(request.assignee);
-      const isRunning = request.status === 'running';
-      if (!current) {
-        byName.set(request.assignee, {
-          name: request.assignee,
-          role: profile?.role ?? rawProfile.role ?? 'Bridge assignee',
-          description: profile?.description ?? rawProfile.description ?? 'Profile and availability are inferred from current board tasks.',
-          availability: isRunning ? 'busy' : 'available',
-          currentRequestId: isRunning ? request.id : null,
-        });
-      } else if (isRunning && !current.currentRequestId) {
-        current.availability = 'busy';
-        current.currentRequestId = request.id;
-      }
+  async getTaskDetail(id: string): Promise<HermesTaskDetail | null> {
+    try {
+      const payload = await this.fetchJson(`/api/task/${encodeURIComponent(id)}`, true);
+      return structuredClone(mapBridgeTaskDetail(payload));
+    } catch (error) {
+      if (error instanceof BridgeHttpError && error.status === 404) return null;
+      throw error;
     }
-    return [...byName.values()];
   }
 
-  async listRuns(_requestId: string): Promise<HermesRun[]> {
-    return [];
+  async listAgents(): Promise<HermesAgent[]> {
+    const payload = await this.fetchJson('/api/agents', true);
+    return responseArray(payload, 'agents', '/api/agents').map((agent) => {
+      const profile = isRecord(agent.profile) ? agent.profile : {};
+      const name = displayValue(agent.profile) ?? nonEmptyString(agent.name) ?? 'unknown';
+      const runningRequest = this.requests.find((request) => request.assignee === name && request.status === 'running');
+      return {
+        name,
+        role: nonEmptyString(profile.role) ?? nonEmptyString(profile.title) ?? 'Bridge agent',
+        description: nonEmptyString(profile.description) ?? 'Profile supplied by the Desktop bridge.',
+        availability: runningRequest ? 'busy' : 'available',
+        currentRequestId: runningRequest?.id ?? null,
+        runCount: countValue(agent.runs),
+        doneCount: countValue(agent.done),
+        failedCount: countValue(agent.failed),
+        lastActive: timestampString(agent.last_active) ?? null,
+      };
+    });
+  }
+
+  async listRuns(requestId: string): Promise<HermesRun[]> {
+    const payload = await this.fetchJson(`/api/task/${encodeURIComponent(requestId)}/runs`, true);
+    return responseArray(payload, 'runs', '/api/task/:id/runs')
+      .map((run, index) => mapBridgeRun(run, requestId, index));
+  }
+
+  async listTaskEvents(requestId: string, options: HermesTaskEventOptions = {}): Promise<HermesTaskEventPage> {
+    const query = new URLSearchParams();
+    const requestedLimit = options.limit;
+    const limit = typeof requestedLimit === 'number' && Number.isFinite(requestedLimit)
+      ? Math.max(1, Math.min(200, Math.floor(requestedLimit)))
+      : 50;
+    query.set('limit', String(limit));
+    if (options.before) query.set('before', options.before);
+    const payload = await this.fetchJson(
+      `/api/task/${encodeURIComponent(requestId)}/events?${query.toString()}`,
+      true,
+    );
+    return {
+      events: responseArray(payload, 'events', '/api/task/:id/events')
+        .map((event, index) => mapBridgeEvent(event, requestId, index)),
+      nextBefore: isRecord(payload) ? displayValue(payload.next_before) ?? null : null,
+    };
+  }
+
+  async listTaskComments(requestId: string): Promise<HermesComment[]> {
+    const payload = await this.fetchJson(`/api/task/${encodeURIComponent(requestId)}/comments`, true);
+    return responseArray(payload, 'comments', '/api/task/:id/comments')
+      .map((comment, index) => mapBridgeComment(comment, requestId, index));
   }
 
   async listOutputs(): Promise<HermesOutput[]> {
@@ -423,7 +598,7 @@ export class DesktopAdapter implements HermesAdapter {
         redirect: 'error',
         signal: controller.signal,
       });
-      if (!response.ok) throw new Error(`Bridge returned HTTP ${response.status}.`);
+      if (!response.ok) throw new BridgeHttpError(response.status);
       return await response.json() as unknown;
     } finally {
       window.clearTimeout(timeout);
