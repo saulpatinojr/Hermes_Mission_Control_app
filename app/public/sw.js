@@ -1,5 +1,5 @@
 const BASE = new URL('./', self.location.href);
-const CACHE = 'hermes-mission-control-shell-v1';
+const CACHE = 'hermes-mission-control-shell-v2';
 
 self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
@@ -8,6 +8,9 @@ self.addEventListener('install', (event) => {
       BASE.href,
       new URL('manifest.webmanifest', BASE).href,
       new URL('icon.svg', BASE).href,
+      new URL('icon-192.png', BASE).href,
+      new URL('icon-512.png', BASE).href,
+      new URL('apple-touch-icon.png', BASE).href,
     ]);
     await self.skipWaiting();
   })());

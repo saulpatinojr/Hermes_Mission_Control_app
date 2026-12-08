@@ -28,6 +28,7 @@ const navItems = [
   { href: '/office', label: 'Office', icon: Gauge },
   { href: '/settings', label: 'Settings', icon: Settings },
 ];
+const mobileNavItems = navItems.filter((item) => item.label !== 'Office');
 
 type WorkspaceData = {
   adapter: HermesAdapter;
@@ -260,7 +261,7 @@ function Shell({ children, data, source, loading, onSourceChange }: {
         <main>{children}</main>
       </div>
       <nav className="mobile-tabs" aria-label="Mobile navigation">
-        {navItems.map(({ href, label, icon: Icon }) => (
+        {mobileNavItems.map(({ href, label, icon: Icon }) => (
           <Link href={href} key={href} className={`mobile-tab ${location === href || (href === '/' && location.startsWith('/requests/')) ? 'active' : ''}`} data-testid={`mobile-nav-${label.toLowerCase()}`}>
             <Icon size={17} /><span>{label}</span>
           </Link>
@@ -674,7 +675,7 @@ function SettingsPage({
           <form className="panel-content" onSubmit={save}>
             <div className="field">
               <label htmlFor="desktop-bridge-url">Bridge URL</label>
-              <input id="desktop-bridge-url" className="input" type="url" required value={bridgeUrl} onChange={(event) => setBridgeUrl(event.target.value)} autoComplete="url" data-testid="input-bridge-url" />
+              <input id="desktop-bridge-url" className="input" type="url" required value={bridgeUrl} onChange={(event) => setBridgeUrl(event.target.value)} autoComplete="url" placeholder="Enter your bridge URL" data-testid="input-bridge-url" />
             </div>
             <div className="field">
               <label htmlFor="desktop-bridge-token">Bridge token</label>
@@ -687,6 +688,10 @@ function SettingsPage({
             <div className="dialog-actions"><button type="submit" className="btn btn-primary" data-testid="button-save-desktop-settings">Save and use Desktop</button></div>
           </form>
         </section>
+      </div>
+      <div className="settings-secondary">
+        <span>OTHER VIEW</span>
+        <Link href="/office" className="btn btn-sm" data-testid="settings-office-link">Open Pixel Office placeholder <ArrowUpRight size={12} /></Link>
       </div>
     </div>
   );

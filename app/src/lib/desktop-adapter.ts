@@ -10,7 +10,6 @@ import type {
   HermesRun,
 } from './hermes-types';
 
-export const DEFAULT_DESKTOP_BRIDGE_URL = 'http://100.83.255.50:8791';
 const DESKTOP_CONFIG_KEY = 'hermes.desktop.connection.v1';
 const DESKTOP_CACHE_KEY = 'hermes.desktop.board.v1';
 const requestStatuses: HermesRequestStatus[] = [
@@ -46,17 +45,15 @@ function localStorageOrNull(): Storage | null {
 
 export function loadDesktopConnectionConfig(): DesktopConnectionConfig {
   const storage = localStorageOrNull();
-  if (!storage) return { bridgeUrl: DEFAULT_DESKTOP_BRIDGE_URL, token: '' };
+  if (!storage) return { bridgeUrl: '', token: '' };
   try {
     const stored = JSON.parse(storage.getItem(DESKTOP_CONFIG_KEY) ?? 'null') as Partial<DesktopConnectionConfig> | null;
     return {
-      bridgeUrl: typeof stored?.bridgeUrl === 'string' && stored.bridgeUrl.trim()
-        ? stored.bridgeUrl
-        : DEFAULT_DESKTOP_BRIDGE_URL,
+      bridgeUrl: typeof stored?.bridgeUrl === 'string' ? stored.bridgeUrl : '',
       token: typeof stored?.token === 'string' ? stored.token : '',
     };
   } catch {
-    return { bridgeUrl: DEFAULT_DESKTOP_BRIDGE_URL, token: '' };
+    return { bridgeUrl: '', token: '' };
   }
 }
 

@@ -1,0 +1,135 @@
+html,
+body,
+#root {
+  min-height: 100%;
+}
+
+body {
+  min-height: 100dvh;
+}
+
+.app-shell,
+.layout {
+  min-height: 100dvh;
+}
+
+.layout {
+  grid-template-columns: minmax(220px, 248px) minmax(0, 1fr);
+}
+
+.content {
+  max-width: 1600px;
+}
+
+.sidebar {
+  padding-top: max(24px, env(safe-area-inset-top));
+  padding-bottom: max(18px, env(safe-area-inset-bottom));
+}
+
+.nav-link {
+  height: 44px;
+  min-height: 44px;
+}
+
+.settings-secondary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 16px;
+  padding: 12px 14px;
+  border: 1px solid #303740;
+  border-radius: 9px;
+  color: #87929d;
+  background: rgba(20, 25, 31, .75);
+  font: 9px var(--app-font-mono);
+  letter-spacing: .08em;
+}
+
+a,
+button {
+  -webkit-tap-highlight-color: transparent;
+}
+
+a:focus-visible,
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid #efb364;
+  outline-offset: 3px;
+}
+
+@media (hover: hover) {
+  .mobile-tab:hover {
+    color: #f1b968;
+    background: rgba(247, 181, 91, .08);
+  }
+
+  .source-switcher button:hover:not(.selected) {
+    color: #dce1e5;
+    background: #1a2027;
+  }
+}
+
+@media (pointer: coarse) {
+  .btn,
+  .filter-chip,
+  .source-switcher button {
+    min-height: 44px;
+  }
+}
+
+@media (max-width: 760px) {
+  .layout {
+    display: block;
+    padding-bottom: calc(56px + env(safe-area-inset-bottom));
+  }
+
+  .topbar {
+    height: auto;
+    min-height: calc(55px + env(safe-area-inset-top));
+    padding: env(safe-area-inset-top) max(17px, env(safe-area-inset-left)) 0;
+  }
+
+  .settings-shortcut {
+    display: none;
+  }
+
+  .source-control {
+    padding-right: max(12px, env(safe-area-inset-right));
+    padding-left: max(12px, env(safe-area-inset-left));
+  }
+
+  .content {
+    padding-right: max(15px, env(safe-area-inset-right));
+    padding-left: max(15px, env(safe-area-inset-left));
+  }
+
+  .mobile-tabs {
+    position: fixed;
+    z-index: 50;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    grid-auto-rows: minmax(44px, auto);
+    height: auto;
+    min-height: calc(56px + env(safe-area-inset-bottom));
+    padding: 6px max(7px, env(safe-area-inset-right)) max(6px, env(safe-area-inset-bottom)) max(7px, env(safe-area-inset-left));
+    border-top: 1px solid #303740;
+    background: rgba(16, 19, 25, .97);
+    backdrop-filter: blur(14px);
+  }
+
+  .mobile-tab {
+    min-width: 0;
+    min-height: 44px;
+    touch-action: manipulation;
+  }
+
+  .settings-grid {
+    grid-template-columns: 1fr;
+  }
+}
