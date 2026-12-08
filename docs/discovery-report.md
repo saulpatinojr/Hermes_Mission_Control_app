@@ -1,7 +1,7 @@
 # Hermes Mission Control — Technical Discovery Report
 
-**Version:** 0.1 (Desktop + Kanban sections evidenced; Cloud and Self-Hosted open)
-**Date:** 2026-12-07
+**Version:** 0.2 (Desktop + Kanban sections evidenced; Cloud and Self-Hosted open)
+**Date:** 2026-12-07 (v0.2 addendum: 2026-12-08)
 **Reference environment:** Saul's Surface Laptop Ultra, Windows (ARM64), Hermes Agent v0.23.5
 **Method:** Official Hermes documentation (hermes-agent.nousresearch.com) + read-only inspection and live operation of the reference installation, 2026-12-06/07. No credentials recorded. Classification per the discovery spec: VERIFIED / ASSUMED / UNKNOWN / UNSUPPORTED.
 
@@ -75,7 +75,7 @@ All VERIFIED against the official reference and exercised live on 2026-12-07 unl
 - [~] Major security risks assessed — carried in the discovery spec §14; credential rules clear (keys stay on host; app holds no privileged secrets)
 - [ ] Architecture updated with verified findings (next revision of the architecture doc)
 - [ ] Phase 0 dependencies documented (below)
-- [ ] Phase 0 approved (Saul)
+- [x] Phase 0 approved (Saul) — and Phase 1 accepted, D-03, 2026-12-08 (see §9)
 
 ## 8. Phase 0 dependencies (connectivity proof)
 
@@ -84,3 +84,51 @@ All VERIFIED against the official reference and exercised live on 2026-12-07 unl
 3. Saul's approval to proceed.
 
 *Report v0.1 — prepared by Koda from live evidence, 2026-12-07. Cloud and self-hosted sections remain open by design and do not block the Desktop reference implementation, per the discovery spec §16.*
+
+---
+
+## 9. Addendum — Sprint 0/1 verified findings (v0.2, 2026-12-08)
+
+Appended by the Sprint 0 assessment; the sections above are unchanged
+except the Phase 0 approval checkbox. Classifications per the discovery
+spec.
+
+- **Bridge decision taken (was §8 item 1, OPEN):** the Phase 0 bridge was
+  built as a single-file Python service — reads via read-only SQLite
+  (`mode=ro`) on `kanban.db`, writes only via the supported
+  `hermes kanban dispatch` CLI. It does **not** hold or use the dashboard
+  session token, so the §2 open question is settled by avoidance and
+  recorded as ADR 0001. **VERIFIED** (live since Phase 0; source in
+  `bridge/`, contract probe green 9/9, S1-05a).
+- **Bridge runtime (was §8 item 2):** Python 3 stdlib (not Node/TypeScript
+  as the architecture assumed), port 8791, binds loopback + tailnet IP,
+  published to the phone via Tailscale Serve HTTPS. **VERIFIED.**
+- **End-to-end app verification:** Saul viewed the live board inside
+  Mission Control in Desktop mode on his iPhone (V-01, 2026-12-08);
+  Phase 1 subsequently **accepted by Saul (D-03)** with named exceptions
+  (offline/cache leg R-09 and PWA install check V-03 remain UNVERIFIED;
+  reboot-proofing S1-02 deferred by Saul). **VERIFIED.**
+- **Compatibility matrix:** the Desktop column in §6 stands as written —
+  every Desktop cell marked VERIFIED was re-checked in Sprint 0 and held.
+  Cloud and Self-Hosted columns are unchanged (still honestly open).
+- **Duplicate dispatch (was §3, observed):** root cause analysis is in
+  progress with the Architect Team (S1-03). New evidence: two RCA worker
+  runs failed from **context-window overflow on the 80B model in long
+  sessions** — the served context is smaller than the agent framework
+  assumes; this is now tracked as S1-11 (per-server context budget).
+  **VERIFIED (failure mode), RCA PARTIAL.**
+- **Home Assistant plugin:** the official plugin's platform adapter now
+  **connects** (new since v0.1), but its `ha_*` tools are still not
+  granted to agents (`tools.override` reports "not granted"). Root cause
+  open as S1-06. **PARTIAL.**
+- **Service resilience:** of the five Surface services, only the two
+  llama servers are reboot-proof; gateway, bridge, and dashboard run on
+  one-time triggers (S1-02; trigger fix designed, controlled-reboot
+  verification deferred by Saul on 2026-12-08). **VERIFIED.**
+- **Automated testing:** at v0.1 there were zero automated tests anywhere
+  in the system. The bridge contract probe (S1-05a) is the first; app
+  adapter tests (S1-05b) and CI (S1-05c) are filed with the Replit track.
+  **VERIFIED.**
+
+*Addendum prepared by Koda from live evidence, 2026-12-08. Cloud and
+self-hosted sections remain open by design.*
