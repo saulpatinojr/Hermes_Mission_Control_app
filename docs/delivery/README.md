@@ -22,6 +22,7 @@ Project Hermes has two products: the **Hermes Architect Team** — a team of spe
 | 12 | [Smart-Home Plugin Findings](12-s1-06-ha-plugin-findings.md) |
 | 13 | [Manifest Reconciliation](13-s1-09-manifest-reconciliation.md) |
 | 14 | [Dual-Model Reliability Policy](14-s1-11-dual-model-policy.md) |
+| 15 | [Phase 2 Design Package](15-s2-04-phase-2-design.md) |
 
 ## Project health: AMBER
 
