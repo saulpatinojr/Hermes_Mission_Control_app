@@ -22,6 +22,11 @@ write: nudging the Hermes dispatcher.
 | GET | `/` | Token | The Phase 0 spike page: a self-contained HTML board that polls `/api/board` every 5 s and offers a "Nudge dispatcher" button. Its fate (keep behind auth vs remove after Phase 1 acceptance) is decision D-02. |
 | GET | `/api/board` | Token | `200 {"ok": true, "tasks": [...], "counts": {...}, "status_order": [...]}`. Tasks carry `id, title, status, assignee, tenant, created_at`, ordered by `created_at`. Statuses in order: `triage, todo, ready, running, blocked, review, done, archived`. |
 | POST | `/api/dispatch` | Token | Runs `hermes kanban dispatch` (90 s timeout) and returns `{"ok": <exit code == 0>, "output": <last 400 chars>}`. This is the bridge's only write path, and it writes only through the supported Hermes CLI. |
+| GET | `/api/task/<id>` | Token | Request Detail (S2-02): `200 {"ok": true, "task": {...full task row...}, "parents": [...ids], "children": [...ids], "comment_count": n, "run_count": n}`; `404` for an unknown id. |
+| GET | `/api/task/<id>/runs` | Token | `200 {"ok": true, "runs": [...task_runs rows, newest first...]}`; `404` for an unknown id. |
+| GET | `/api/task/<id>/events?limit=&before=` | Token | `200 {"ok": true, "events": [...newest first...], "next_before": <id or null>}`. `limit` defaults to 100 and is clamped to 1–500; `before` is an event-id cursor. JSON payloads are returned parsed; non-JSON payloads pass through as text. `404` for an unknown id. |
+| GET | `/api/task/<id>/comments` | Token | `200 {"ok": true, "comments": [...oldest first...]}`; `404` for an unknown id. |
+| GET | `/api/agents` | Token | Agents view (S2-02): `200 {"ok": true, "agents": [{"profile", "runs", "done", "failed", "last_active"}, ...]}` aggregated live from `task_runs`. |
 | any | anything else | Token (checked first) | `404 {"ok": false, "error": "not found"}` after auth; `401` before it. |
 
 ## Auth model
@@ -64,8 +69,9 @@ design.
 |---|---|
 | `BRIDGE_TOKEN` | Shared bridge token. Supplied to the process through the environment (the launcher reads it from the user environment); never committed. |
 | `BRIDGE_TAILNET_IP` | The host's tailnet address to bind in addition to loopback. When unset, the bridge binds loopback only. |
+| `BRIDGE_DB` | Full path to the kanban database. Defaults to `%LOCALAPPDATA%\hermes\kanban.db`; the override exists for testing against fixture databases. |
 
-Port (8791) and the DB path are constants in `bridge.py`.
+Port (8791) is a constant in `bridge.py`; the DB path defaults to a constant and can be overridden with `BRIDGE_DB`.
 
 ## Deployment & recovery
 
@@ -80,9 +86,10 @@ Port (8791) and the DB path are constants in `bridge.py`.
 
 ## Contract tests
 
-`contract_probe.py` (S1-05a) asserts the live contract — public health,
-401/200 board auth behavior, CORS preflight, dispatch auth, and 404
-handling — and exits non-zero on any drift:
+`contract_probe.py` (S1-05a, extended in S2-02) asserts the live contract —
+public health, 401/200 board auth behavior, CORS preflight, dispatch auth,
+404 handling, and the Request Detail + Agents endpoint shapes — and exits
+non-zero on any drift:
 
 ```text
 BRIDGE_TOKEN=<token> python3 contract_probe.py http://127.0.0.1:8791

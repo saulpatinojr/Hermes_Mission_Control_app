@@ -3,7 +3,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
 HOME = os.path.expandvars(r"%LOCALAPPDATA%\hermes")
-DB = os.path.join(HOME, "kanban.db")
+DB = os.environ.get("BRIDGE_DB", "").strip() or os.path.join(HOME, "kanban.db")
 TOKEN = os.environ.get("BRIDGE_TOKEN", "")
 PORT = 8791
 STATUS_ORDER = ["triage", "todo", "ready", "running", "blocked", "review", "done", "archived"]
@@ -18,6 +18,76 @@ def board():
         counts[t["status"]] = counts.get(t["status"], 0) + 1
     con.close()
     return {"tasks": tasks, "counts": counts, "status_order": STATUS_ORDER}
+
+def _con():
+    con = sqlite3.connect(f"file:{DB}?mode=ro", uri=True)
+    con.row_factory = sqlite3.Row
+    return con
+
+def task_detail(task_id):
+    con = _con()
+    row = con.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+    if row is None:
+        con.close()
+        return None
+    task = dict(row)
+    parents = [r[0] for r in con.execute(
+        "SELECT parent_id FROM task_links WHERE child_id = ?", (task_id,))]
+    children = [r[0] for r in con.execute(
+        "SELECT child_id FROM task_links WHERE parent_id = ?", (task_id,))]
+    comments = con.execute(
+        "SELECT COUNT(*) FROM task_comments WHERE task_id = ?", (task_id,)).fetchone()[0]
+    runs = con.execute(
+        "SELECT COUNT(*) FROM task_runs WHERE task_id = ?", (task_id,)).fetchone()[0]
+    con.close()
+    return {"task": task, "parents": parents, "children": children,
+            "comment_count": comments, "run_count": runs}
+
+def task_runs(task_id):
+    con = _con()
+    rows = [dict(r) for r in con.execute(
+        "SELECT * FROM task_runs WHERE task_id = ? ORDER BY started_at DESC", (task_id,))]
+    con.close()
+    return rows
+
+def task_events(task_id, limit, before):
+    limit = max(1, min(limit, 500))
+    con = _con()
+    if before is not None:
+        rows = [dict(r) for r in con.execute(
+            "SELECT * FROM task_events WHERE task_id = ? AND id < ? ORDER BY id DESC LIMIT ?",
+            (task_id, before, limit))]
+    else:
+        rows = [dict(r) for r in con.execute(
+            "SELECT * FROM task_events WHERE task_id = ? ORDER BY id DESC LIMIT ?",
+            (task_id, limit))]
+    con.close()
+    for r in rows:
+        try:
+            r["payload"] = json.loads(r["payload"]) if r.get("payload") else None
+        except (ValueError, TypeError):
+            pass
+    next_before = rows[-1]["id"] if len(rows) == limit else None
+    return {"events": rows, "next_before": next_before}
+
+def task_comments(task_id):
+    con = _con()
+    rows = [dict(r) for r in con.execute(
+        "SELECT * FROM task_comments WHERE task_id = ? ORDER BY created_at", (task_id,))]
+    con.close()
+    return rows
+
+def agents():
+    con = _con()
+    rows = [dict(r) for r in con.execute(
+        """SELECT profile,
+                  COUNT(*) AS runs,
+                  SUM(CASE WHEN outcome = 'done' OR status = 'done' THEN 1 ELSE 0 END) AS done,
+                  SUM(CASE WHEN outcome = 'failed' OR status = 'failed' THEN 1 ELSE 0 END) AS failed,
+                  MAX(COALESCE(ended_at, last_heartbeat_at, started_at)) AS last_active
+           FROM task_runs GROUP BY profile ORDER BY profile""")]
+    con.close()
+    return rows
 
 PAGE = """<!DOCTYPE html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -111,6 +181,43 @@ class H(BaseHTTPRequestHandler):
             self.wfile.write(body)
         elif u.path == "/api/board":
             self._json({"ok": True, **board()})
+        elif u.path == "/api/agents":
+            self._json({"ok": True, "agents": agents()})
+        elif u.path.startswith("/api/task/"):
+            parts = [p for p in u.path.split("/") if p]
+            task_id = parts[2] if len(parts) >= 3 else ""
+            sub = parts[3] if len(parts) >= 4 else ""
+            if sub == "":
+                d = task_detail(task_id)
+                if d is None:
+                    self._json({"ok": False, "error": "task not found"}, 404)
+                else:
+                    self._json({"ok": True, **d})
+            elif sub == "runs":
+                if task_detail(task_id) is None:
+                    self._json({"ok": False, "error": "task not found"}, 404)
+                else:
+                    self._json({"ok": True, "runs": task_runs(task_id)})
+            elif sub == "events":
+                if task_detail(task_id) is None:
+                    self._json({"ok": False, "error": "task not found"}, 404)
+                else:
+                    try:
+                        limit = int(q.get("limit", ["100"])[0])
+                    except ValueError:
+                        limit = 100
+                    try:
+                        before = int(q.get("before", [""])[0]) if q.get("before", [""])[0] else None
+                    except ValueError:
+                        before = None
+                    self._json({"ok": True, **task_events(task_id, limit, before)})
+            elif sub == "comments":
+                if task_detail(task_id) is None:
+                    self._json({"ok": False, "error": "task not found"}, 404)
+                else:
+                    self._json({"ok": True, "comments": task_comments(task_id)})
+            else:
+                self._json({"ok": False, "error": "not found"}, 404)
         elif u.path == "/api/health":
             b = board()
             self._json({"ok": True, "service": "mission-control-bridge", "counts": b["counts"]})

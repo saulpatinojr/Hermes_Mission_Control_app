@@ -8,6 +8,8 @@ Asserts the live Mission Control bridge contract against a running bridge:
   4. OPTIONS preflight returns 204 with the documented CORS headers
   5. POST /api/dispatch without a token returns 401 (never dispatches)
   6. An unknown path with a valid token returns 404
+  7. S2-02 detail endpoints: /api/agents and /api/task/<id>[/runs|/events|/comments]
+     are token-gated, return the documented shapes, and 404 on unknown task ids
 
 Usage: BRIDGE_TOKEN=<token> python3 contract_probe.py [base_url]
 Exits 0 when every assertion passes, 1 otherwise. Standard library only.
@@ -72,5 +74,43 @@ check("dispatch anonymous is 401", status == 401, f"got {status}")
 status, _, _ = req("GET", "/api/does-not-exist", TOKEN)
 check("unknown path with token is 404", status == 404, f"got {status}")
 
-print(f"\n{6 - len(failures)}/6 groups green" if not failures else f"\nFAILED: {failures}")
+# S2-02: Request Detail + Agents endpoints (read-only, token-gated)
+status, _, _ = req("GET", "/api/agents")
+check("agents anonymous is 401", status == 401, f"got {status}")
+
+status, _, body = req("GET", "/api/agents", TOKEN)
+data = json.loads(body) if body else {}
+check("agents with token is 200 + list", status == 200 and isinstance(data.get("agents"), list),
+      f"got {status}")
+
+status, _, body = req("GET", "/api/board", TOKEN)
+tasks = (json.loads(body) if body else {}).get("tasks") or []
+if tasks:
+    tid = tasks[0]["id"]
+    status, _, body = req("GET", f"/api/task/{tid}", TOKEN)
+    data = json.loads(body) if body else {}
+    check("task detail is 200 + links", status == 200
+          and isinstance(data.get("task"), dict)
+          and isinstance(data.get("children"), list)
+          and isinstance(data.get("parents"), list), f"got {status}")
+    status, _, body = req("GET", f"/api/task/{tid}/runs", TOKEN)
+    data = json.loads(body) if body else {}
+    check("task runs is 200 + list", status == 200 and isinstance(data.get("runs"), list),
+          f"got {status}")
+    status, _, body = req("GET", f"/api/task/{tid}/events?limit=5", TOKEN)
+    data = json.loads(body) if body else {}
+    check("task events is 200 + paged list", status == 200
+          and isinstance(data.get("events"), list) and len(data["events"]) <= 5,
+          f"got {status}")
+    status, _, body = req("GET", f"/api/task/{tid}/comments", TOKEN)
+    data = json.loads(body) if body else {}
+    check("task comments is 200 + list", status == 200 and isinstance(data.get("comments"), list),
+          f"got {status}")
+else:
+    check("task detail endpoints (board empty, skipped)", False, "no tasks to probe")
+
+status, _, _ = req("GET", "/api/task/no-such-task-id", TOKEN)
+check("unknown task id is 404", status == 404, f"got {status}")
+
+print(f"\n{12 - len(failures)}/12 groups green" if not failures else f"\nFAILED: {failures}")
 sys.exit(1 if failures else 0)
