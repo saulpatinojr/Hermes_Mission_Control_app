@@ -103,13 +103,17 @@ describe('DesktopAdapter bridge URL handling', () => {
     await expect(adapter.getEnvironment()).resolves.toMatchObject({ connection: 'offline' });
   });
 
-  it('accepts localhost HTTP and removes non-token query parameters', async () => {
+  it.each([
+    ['localhost', 'http://localhost:8791/?view=board', 'http://localhost:8791/api/board'],
+    ['IPv4 loopback', 'http://127.0.0.1:8791/?view=board', 'http://127.0.0.1:8791/api/board'],
+    ['IPv6 loopback', 'http://[::1]:8791/?view=board', 'http://[::1]:8791/api/board'],
+  ])('accepts HTTP on %s and removes non-token query parameters', async (_label, url, expectedUrl) => {
     const fetchMock = stubFetch(async () => jsonResponse({ tasks: [] }));
-    const adapter = createAdapter('http://localhost:8791/?view=board');
+    const adapter = createAdapter(url);
 
     await adapter.listRequests();
 
-    expect(String(fetchMock.mock.calls[0]?.[0])).toBe('http://localhost:8791/api/board');
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe(expectedUrl);
   });
 });
 

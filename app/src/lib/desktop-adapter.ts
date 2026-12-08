@@ -77,6 +77,10 @@ function normalizeBaseUrl(value: string): string {
   if (!['http:', 'https:'].includes(url.protocol)) {
     throw new Error('Bridge URL must use http or https.');
   }
+  const isLoopbackHost = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname.toLowerCase());
+  if (url.protocol === 'http:' && !isLoopbackHost) {
+    throw new Error('Bridge URL must use HTTPS unless the host is localhost, 127.0.0.1, or ::1.');
+  }
   if (url.username || url.password) {
     throw new Error('Do not put credentials in the Bridge URL.');
   }
