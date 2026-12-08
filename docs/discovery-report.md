@@ -2,7 +2,7 @@
 
 **Version:** 0.2 (Desktop + Kanban sections evidenced; Cloud and Self-Hosted open)
 **Date:** 2026-12-07 (v0.2 addendum: 2026-12-08)
-**Reference environment:** Saul's Surface Laptop Ultra, Windows (ARM64), Hermes Agent v0.23.5
+**Reference environment:** Windows (ARM64) host, Hermes Agent v0.23.5
 **Method:** Official Hermes documentation (hermes-agent.nousresearch.com) + read-only inspection and live operation of the reference installation, 2026-12-06/07. No credentials recorded. Classification per the discovery spec: VERIFIED / ASSUMED / UNKNOWN / UNSUPPORTED.
 
 ---
@@ -20,13 +20,13 @@
 
 ## 2. Official Windows Desktop (§4)
 
-- **Installation:** MSIX via the official installer; hermes home is `%LOCALAPPDATA%\hermes` (NOT `~/.hermes` — no such directory on this machine). VERIFIED.
+- **Installation:** MSIX via the official installer; hermes home is `%LOCALAPPDATA%\hermes` (NOT `~/.hermes` — no such directory on the reference host). VERIFIED.
 - **Runtime:** A gateway process runs under the desktop app (`gateway_state.json` reports the hermes home; argv is the package's `hermes_cli\main.py gateway run`). The kanban **dispatcher runs inside the gateway** by default (`kanban.dispatch_in_gateway`), ticking every 60s. VERIFIED (docs + live board behavior 2026-12-07).
 - **Profiles:** Named, persistent agent profiles live at `%LOCALAPPDATA%\hermes\profiles\<name>` — each with its own config.yaml, .env, SOUL.md, skills. Created via `hermes profile create <name> --description "..."`; creation copies API keys from the default profile and syncs bundled skills. Four profiles created and operating (strategist, writer, editor, social). VERIFIED.
 - **Networking (local):** Web dashboard on `127.0.0.1:9119` (started via `hermes dashboard`; live-verified HTTP 200, 2026-12-07). Pixel Office plugin serves `127.0.0.1:8113` (live-verified HTTP 200 on `/state` after plugin enable + a fresh session). Both bind localhost only. VERIFIED.
 - **Dashboard authentication:** The kanban REST API is "protected by the dashboard's ephemeral session token" (official kanban reference). Token lifecycle, renewal, and whether an external client (bridge) may hold one are **not yet documented in what we've read**. **UNKNOWN — this is the key open question for the Desktop adapter.** Per architecture §5.1, the bridge must not rely on undocumented internal APIs without an explicit architectural decision. Options to evaluate in Phase 0: (a) bridge co-located with the dashboard, using its token flow as a first-party client would; (b) bridge drives the fully-supported CLI surface (`hermes kanban … --json`) instead of the REST API; (c) read-only SQLite access for reads + CLI for writes.
 - **Storage:** Tasks/comments/links/runs/events persist in SQLite at `%LOCALAPPDATA%\hermes\kanban.db` (WAL). Sessions in `state.db`. VERIFIED (schema inspected read-only: tasks, task_links, task_comments, task_events, task_runs, task_attachments, kanban_notify_subs).
-- **Tailscale:** The reference machine is a Tailscale member; SSH over the tailnet is in daily operation. Whether the dashboard binds beyond localhost for tailnet access was not changed or tested. ASSUMED (bridge pattern avoids needing it).
+- **Tailscale:** The reference host is a tailnet member; the bridge pattern reaches it over the tailnet. Whether the dashboard binds beyond localhost for tailnet access was not changed or tested. ASSUMED (bridge pattern avoids needing it).
 
 ## 3. Hermes Kanban API (§7) — the core integration surface
 
@@ -48,7 +48,7 @@ All VERIFIED against the official reference and exercised live on 2026-12-07 unl
 ## 5. Hermes Cloud (§5) and Self-Hosted (§6)
 
 - Cloud API availability, auth, task operations, events: **UNKNOWN.** No public API docs found in this pass. Next step: a dedicated documentation/portal review before any Cloud adapter is designed. Do not assume parity with Desktop.
-- Self-hosted: the reference install *is* effectively a self-hosted runtime (local gateway, local models via llama.cpp) wrapped by the Desktop app; the same CLI/kanban surfaces apply. A headless self-hosted deployment's specifics (service management, remote gateway) are **UNKNOWN** until a headless instance is stood up (the planned ASUS desktop rebuild is the natural test bed).
+- Self-hosted: the reference install *is* effectively a self-hosted runtime (local gateway, local models via llama.cpp) wrapped by the Desktop app; the same CLI/kanban surfaces apply. A headless self-hosted deployment's specifics (service management, remote gateway) are **UNKNOWN** until a headless instance is stood up (a second host, when added, is the natural test bed).
 
 ## 6. Compatibility matrix (Desktop column evidenced; others honest)
 
@@ -75,13 +75,13 @@ All VERIFIED against the official reference and exercised live on 2026-12-07 unl
 - [~] Major security risks assessed — carried in the discovery spec §14; credential rules clear (keys stay on host; app holds no privileged secrets)
 - [ ] Architecture updated with verified findings (next revision of the architecture doc)
 - [ ] Phase 0 dependencies documented (below)
-- [x] Phase 0 approved (Saul) — and Phase 1 accepted, D-03, 2026-12-08 (see §9)
+- [x] Phase 0 approved by the project owner — and Phase 1 accepted, D-03, 2026-12-08 (see §9)
 
 ## 8. Phase 0 dependencies (connectivity proof)
 
 1. **Decision:** bridge↔Hermes surface for Desktop — REST-with-token vs CLI-first (recommendation: CLI-first for writes — fully supported, no token dependence; REST or DB reads for live views if the token question resolves cleanly).
 2. Bridge runtime choice (Node/TypeScript per the architecture's language decision) on the reference machine, bound to the tailnet interface only, with a per-device token.
-3. Saul's approval to proceed.
+3. Project owner approval to proceed.
 
 *Report v0.1 — prepared by Koda from live evidence, 2026-12-07. Cloud and self-hosted sections remain open by design and do not block the Desktop reference implementation, per the discovery spec §16.*
 
@@ -102,12 +102,12 @@ spec.
   `bridge/`, contract probe green 9/9, S1-05a).
 - **Bridge runtime (was §8 item 2):** Python 3 stdlib (not Node/TypeScript
   as the architecture assumed), port 8791, binds loopback + tailnet IP,
-  published to the phone via Tailscale Serve HTTPS. **VERIFIED.**
-- **End-to-end app verification:** Saul viewed the live board inside
-  Mission Control in Desktop mode on his iPhone (V-01, 2026-12-08);
-  Phase 1 subsequently **accepted by Saul (D-03)** with named exceptions
+  published to the mobile client via Tailscale Serve HTTPS. **VERIFIED.**
+- **End-to-end app verification:** the live board was viewed inside
+  Mission Control in Desktop mode on a phone (V-01, 2026-12-08);
+  Phase 1 subsequently **accepted (D-03)** with named exceptions
   (offline/cache leg R-09 and PWA install check V-03 remain UNVERIFIED;
-  reboot-proofing S1-02 deferred by Saul). **VERIFIED.**
+  S1-02 deferred by the project owner). **VERIFIED.**
 - **Compatibility matrix:** the Desktop column in §6 stands as written —
   every Desktop cell marked VERIFIED was re-checked in Sprint 0 and held.
   Cloud and Self-Hosted columns are unchanged (still honestly open).
@@ -117,14 +117,15 @@ spec.
   sessions** — the served context is smaller than the agent framework
   assumes; this is now tracked as S1-11 (per-server context budget).
   **VERIFIED (failure mode), RCA PARTIAL.**
-- **Home Assistant plugin:** the official plugin's platform adapter now
-  **connects** (new since v0.1), but its `ha_*` tools are still not
-  granted to agents (`tools.override` reports "not granted"). Root cause
-  open as S1-06. **PARTIAL.**
-- **Service resilience:** of the five Surface services, only the two
-  llama servers are reboot-proof; gateway, bridge, and dashboard run on
-  one-time triggers (S1-02; trigger fix designed, controlled-reboot
-  verification deferred by Saul on 2026-12-08). **VERIFIED.**
+- **Smart-home plugin:** the official plugin's platform adapter now
+  **connects** (new since v0.1), but its tools are still not granted to
+  agents (`tools.override` reports "not granted"). Root cause open as
+  S1-06. **PARTIAL.**
+- **Service resilience:** of the five host services, only the two local
+  inference servers restart automatically; the gateway, bridge, and web
+  dashboard depend on manually started launchers (S1-02;
+  controlled-reboot verification deferred by the project owner on
+  2026-12-08). **VERIFIED.**
 - **Automated testing:** at v0.1 there were zero automated tests anywhere
   in the system. The bridge contract probe (S1-05a) is the first; app
   adapter tests (S1-05b) and CI (S1-05c) are filed with the Replit track.

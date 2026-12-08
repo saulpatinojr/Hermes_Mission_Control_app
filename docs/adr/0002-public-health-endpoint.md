@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-08
-- **Owners:** Koda (delivery lead), Saul Patino (approver)
+- **Owners:** Delivery lead (Koda), project owner (approver)
 - **Issue:** #21 (S1-07)
 
 ## Context
@@ -21,13 +21,14 @@ content. The bridge itself is reachable only on loopback and the tailnet
 `/api/health` remains public (no token) as a permanent part of the bridge
 contract, with a strict content limit: liveness plus per-status counts.
 Any change that would add titles, ids, timestamps of individual tasks, or
-other board content to this route requires a new ADR and Saul's approval.
+other board content to this route requires a new ADR and the project
+owner's approval.
 
 ## Alternatives considered
 
 | Alternative | Benefits | Drawbacks | Reason not selected |
 | --- | --- | --- | --- |
-| Require the token on health too | Smallest possible surface | App cannot tell "offline" from "unauthorized" before token entry; Saul's V-01 phone test depended on this distinction | Worse failure diagnosis for zero content gain — counts are not sensitive at this exposure level |
+| Require the token on health too | Smallest possible surface | App cannot tell "offline" from "unauthorized" before token entry; the V-01 phone test depended on this distinction | Worse failure diagnosis for zero content gain — counts are not sensitive at this exposure level |
 | Separate unauthenticated ping on a different port | Keeps one auth rule per listener | Second listener to run, bind, and document | Complexity without benefit |
 
 ## Consequences

@@ -1,8 +1,8 @@
 # Hermes Mission Control
 
-A phone-first PWA for seeing and controlling Saul's Hermes agent work in
+A phone-first PWA for seeing and controlling Hermes agent work in
 one place — board status, agents, approvals, and outputs — talking to
-Hermes on his machines through a small bridge over Tailscale. GitHub is
+Hermes on the host machine through a small bridge over Tailscale. GitHub is
 the source of truth; the Replit workspace is linked to this repo and must
 not drift from it.
 
@@ -29,10 +29,10 @@ not drift from it.
 ## Where things live
 
 - `app/` — the Mission Control PWA (package `@workspace/hermes-mission-control`). Phase 1 is read-only, built against the adapter contracts in `shared/contracts/`, with a clearly labeled MockAdapter (Demo mode) and a DesktopAdapter that talks to the bridge.
-- `bridge/` — the Mission Control bridge: a single-file Python service that runs on Saul's Surface, reads the Hermes kanban board read-only, and exposes it to the app over Tailscale. See `bridge/README.md` for the contract.
+- `bridge/` — the Mission Control bridge: a single-file Python service that runs on the Hermes host machine, reads the Hermes kanban board read-only, and exposes it to the app over Tailscale. See `bridge/README.md` for the contract.
 - `shared/contracts/` — the adapter contracts both app modes implement; the source of truth for app↔data behavior.
 - `artifacts/api-server/` — the Express API server artifact. `artifacts/hermes-mission-control/` and `artifacts/mockup-sandbox/` are Replit artifact shells; the living app code is in `app/`.
-- `lib/db/` — Drizzle schema + DB client for the API server's Postgres. The Mission Control app does not use it; board data lives in Hermes' own `kanban.db` on the Surface and reaches the app only through the bridge.
+- `lib/db/` — Drizzle schema + DB client for the API server's Postgres. The Mission Control app does not use it; board data lives in Hermes' own `kanban.db` on the host and reaches the app only through the bridge.
 - `lib/api-spec/`, `lib/api-zod/`, `lib/api-client-react/` — OpenAPI spec and its generated clients/schemas (regenerate, don't hand-edit).
 - `docs/` — governing documents: `hermes-universal-architecture.md` and `hermes-technical-discovery.md` govern the build; `docs/discovery-report.md` records verified findings; decisions live in `docs/adr/`; delivery evidence in `docs/delivery/`.
 - `overlays/` — repo-template overlays (node-typescript, python, terraform-ansible) inherited from the template repo. **Keep, unused by the app** — retained as scaffolding reference (S1-08 decision, 2026-12-08).
@@ -50,19 +50,19 @@ not drift from it.
 ## Product
 
 - **Demo mode:** MockAdapter with clearly labeled sample data — the board, agents, and request views are fully demonstrable with no live connection.
-- **Desktop mode:** DesktopAdapter reads the real Hermes kanban board from Saul's Surface via the bridge (Tailscale Serve HTTPS + token). Phase 1 is read-only and was accepted by Saul on 2026-12-08 (D-03).
+- **Desktop mode:** DesktopAdapter reads the real Hermes kanban board from the host machine via the bridge (Tailscale Serve HTTPS + token). Phase 1 is read-only and was accepted by the project owner on 2026-12-08 (D-03).
 - Roadmap phases (gated, in `docs/delivery/`): Phase 2 operational controls, Phase 3 outputs & notifications, Phase 4 multiple environments, Phase 5 native evaluation, Phase 6 Pixel Office screen.
 
 ## User preferences
 
 - GitHub is the permanent home and source of truth; reconcile the Replit workspace to it, never the other way around.
 - Work stays in draft: no publishing, no external communications, no purchases from this repo's workflows.
-- Saul-only validations (e.g. in-app phone tests) are marked IMPLEMENTED BUT UNVERIFIED until he performs them; do not block other work on them.
+- Owner-only validations (e.g. in-app phone tests) are marked IMPLEMENTED BUT UNVERIFIED until the owner performs them; do not block other work on them.
 
 ## Gotchas
 
 - Never commit `.github/workflows/` changes through the GitHub connector snapshot route — CI workflow files land via the Replit workspace git route instead (S1-05c).
-- The bridge's production launcher on the Surface embeds its token; the repo copy of `bridge/run-bridge.ps1` reads `BRIDGE_TOKEN` from the Windows user environment instead. Never commit a token.
+- The bridge's production launcher on the host embeds its token; the repo copy of `bridge/run-bridge.ps1` reads `BRIDGE_TOKEN` from the user environment instead. Never commit a token.
 - `pnpm` only — the root `preinstall` script rejects npm/yarn lockfiles.
 
 ## Pointers

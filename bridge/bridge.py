@@ -35,7 +35,7 @@ button{background:#2f81f7;color:#fff;border:0;border-radius:8px;padding:9px 14px
 .dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#3fb950;margin-right:6px}
 </style></head><body>
 <h1><span class="dot"></span>Hermes Mission Control</h1>
-<div class="sub">Phase 0 spike &middot; live from your Surface over Tailscale &middot; <span id="upd">loading</span></div>
+<div class="sub">Phase 0 spike &middot; live from the Hermes host over Tailscale &middot; <span id="upd">loading</span></div>
 <button id="nudge">Nudge dispatcher</button> <span id="msg" style="font-size:12px;color:#8b94a3"></span>
 <div class="cols" id="cols" style="margin-top:14px"></div>
 <script>
@@ -131,7 +131,11 @@ class H(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     servers = []
-    for host in ["127.0.0.1", "100.83.255.50"]:
+    hosts = ["127.0.0.1"]
+    tailnet_ip = os.environ.get("BRIDGE_TAILNET_IP", "").strip()
+    if tailnet_ip:
+        hosts.append(tailnet_ip)
+    for host in hosts:
         srv = ThreadingHTTPServer((host, PORT), H)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         servers.append(srv)

@@ -2,12 +2,12 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-08
-- **Owners:** Koda (delivery lead), Saul Patino (approver)
+- **Owners:** Delivery lead (Koda), project owner (approver)
 - **Issue:** #21 (S1-07)
 
 ## Context
 
-Saul's governing documents set the order: PWA first, native iOS deferred
+The project's governing documents set the order: PWA first, native iOS deferred
 to Phase 5, the Pixel Office screen to Phase 6. The app was built in
 Replit as a Vite/React PWA against adapter contracts (`shared/contracts/`)
 with a labeled MockAdapter for Demo mode and a DesktopAdapter for the
@@ -25,8 +25,8 @@ beyond PWA limits) — not on preference alone.
 
 | Alternative | Benefits | Drawbacks | Reason not selected |
 | --- | --- | --- | --- |
-| Native iOS now | Keychain, full push, app-store presence | New toolchain and review cycle before any Phase 1 value; contradicts the governing docs | Deferred to Phase 5 by Saul's roadmap |
-| Desktop-only web app (no PWA install) | Simplest hosting | Loses the phone home-screen use case that is the product's point | Rejected — the phone is the primary surface (V-01 was an iPhone test) |
+| Native iOS now | Keychain, full push, app-store presence | New toolchain and review cycle before any Phase 1 value; contradicts the governing docs | Deferred to Phase 5 by the project roadmap |
+| Desktop-only web app (no PWA install) | Simplest hosting | Loses the phone home-screen use case that is the product's point | Rejected — the phone is the primary surface (V-01 was a phone test) |
 
 ## Consequences
 

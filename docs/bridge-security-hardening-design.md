@@ -2,8 +2,8 @@
 
 **Project Hermes · Sprint 1 · Issue #16 · December 8, 2026**
 **Status: DESIGN ONLY.** Implementation changes a security boundary and is
-gated by decision **D-02** (Saul). Nothing in this document is in effect
-until Saul approves it. Requirement refs: R-11 (bridge auth), R-12
+gated by decision **D-02** (project owner). Nothing in this document is
+in effect until the project owner approves it. Requirement refs: R-11 (bridge auth), R-12
 (credential handling), R-36 (repo hygiene). Source contract: `bridge/README.md`
 (S1-01, verified live by the S1-05a contract probe).
 
@@ -17,16 +17,16 @@ until Saul approves it. Requirement refs: R-11 (bridge auth), R-12
 - `GET /api/health` is public by design (see ADR 0002). Every other route
   returns 401 before any routing when auth fails; failures log token
   *lengths* only, never values.
-- The bridge binds `127.0.0.1` + the Surface's tailnet IP only, and is
-  published to the phone exclusively through Tailscale Serve
-  (`https://ltsurulta.taila0f99b.ts.net` → `127.0.0.1:8791`). There is no
+- The bridge binds `127.0.0.1` + the host's tailnet IP only, and is
+  published to the mobile client exclusively through a Tailscale Serve
+  HTTPS endpoint on the host's tailnet (→ `127.0.0.1:8791`). There is no
   public-internet listener.
 - CORS is wildcard (`Access-Control-Allow-Origin: *`) on every response —
   acceptable today only because of the bind + token combination above.
-- Known weakness carried from S1-01: the Surface's *production*
+- Known weakness carried from S1-01: the deployed host's *production*
   `run-bridge.ps1` embeds the token as a literal (the repo copy reads it
-  from the Windows user environment variable and fails closed). The token
-  therefore exists in one plaintext script on one machine.
+  from the user environment variable and fails closed). The token
+  therefore exists in one plaintext script on the host.
 
 ## 2. Threat model (proportionate)
 
@@ -55,12 +55,12 @@ dashboard session token (the bridge does not hold one).
 ### 3.1 Per-device tokens
 
 - The bridge holds a **token table**: a JSON file beside `bridge.py` on the
-  Surface (never in the repo), e.g. `bridge-tokens.json`:
+  host (never in the repo), e.g. `bridge-tokens.json`:
 
   ```json
   {
     "tokens": [
-      {"id": "iphone-saul", "label": "Saul's iPhone", "sha256": "<hex>",
+      {"id": "phone-1", "label": "Primary phone", "sha256": "<hex>",
        "created": "2026-12-08", "revoked": false},
       {"id": "spike-page", "label": "Phase 0 spike page", "sha256": "<hex>",
        "created": "2026-12-08", "revoked": false}
@@ -72,8 +72,8 @@ dashboard session token (the bridge does not hold one).
   only on the device that uses it. Comparison is constant-time
   (`hmac.compare_digest` on the presented token's hash).
 - Revoking a device = set `revoked: true` and restart the bridge (or SIGHUP
-  equivalent — on Windows, restart via the KodaBridge task; restart is
-  seconds and already the documented recovery path).
+  equivalent — on Windows, restart via its launcher; restart is seconds
+  and already the documented recovery path).
 - The legacy shared token remains valid during migration (§5) and is then
   revoked like any other entry.
 - Audit: auth failures already log lengths; extend the log line with the
@@ -96,7 +96,7 @@ Recommendation: **remove the spike page** (`GET /`) in the same change.
 Phase 1 is accepted (D-03, Dec 8 2026) and the real app has superseded it;
 the page is the only reason the query form exists. Removing both together
 closes threat 4 entirely and shrinks the bridge's surface to the API only.
-If Saul prefers to keep the page as a diagnostic, the fallback is: page
+If the project owner prefers to keep the page as a diagnostic, the fallback is: page
 keeps working, but its embedded script switches to header auth with the
 token held in the page's own per-device entry (`spike-page`), and `?token=`
 is removed everywhere.
@@ -104,9 +104,9 @@ is removed everywhere.
 ### 3.4 Rotation procedure
 
 1. Generate a new token for the device (`python -c "import secrets;
-   print(secrets.token_urlsafe(32))"` on the Surface).
+   print(secrets.token_urlsafe(32))"` on the host).
 2. Add its hash to `bridge-tokens.json` as a new entry (old entry untouched).
-3. Restart the bridge via KodaBridge; verify `/api/health` + one
+3. Restart the bridge via its launcher; verify `/api/health` + one
    authenticated board read with the **new** token.
 4. Enter the new token on the device; verify in-app.
 5. Mark the old entry `revoked: true`; restart; verify the old token now
@@ -118,11 +118,11 @@ on any suspected leak, on device replacement, and at least every 180 days
 ### 3.5 Production script fix
 
 Independent of D-02's other elements and recommended regardless: change the
-Surface's production `run-bridge.ps1` to read `BRIDGE_TOKEN` from the
-Windows user environment variable exactly like the repo copy, so no
-plaintext token sits in a script. (This changes the Surface's startup
-script — listed here for Saul's approval as part of D-02; it is *not* done
-by this design.)
+host's production `run-bridge.ps1` to read `BRIDGE_TOKEN` from the user
+environment variable exactly like the repo copy, so no plaintext token
+sits in a script. (This changes the host's startup script — listed here
+for the project owner's approval as part of D-02; it is *not* done by
+this design.)
 
 ### 3.6 CORS
 
@@ -145,13 +145,13 @@ proposed now — recorded so the decision is explicit, not accidental.
 
 1. Land bridge code: token-table loading, header-only API auth, spike-page
    removal (or fallback), contract-probe assertion added. Repo first,
-   hash-verified sync to the Surface per S1-01 procedure.
-2. Create `bridge-tokens.json` on the Surface with one entry per current
+   hash-verified sync to the host per S1-01 procedure.
+2. Create `bridge-tokens.json` on the host with one entry per current
    client plus the legacy shared token (as a normal entry, marked for
    retirement).
 3. Restart, run the contract probe green (now 7 groups).
-4. Saul re-enters the per-device token on his iPhone (the only step needing
-   him; ~1 minute, same field as V-01).
+4. The device owner re-enters the per-device token on the phone (the only
+   step needing the owner; ~1 minute, same field as V-01).
 5. Revoke the legacy entry; re-run the probe; close #16 with evidence.
 
 ## 6. Implementation estimate
@@ -159,8 +159,8 @@ proposed now — recorded so the decision is explicit, not accidental.
 - Bridge code: ~60 lines changed in `bridge.py` (stdlib only), +1 probe
   assertion, README rewrite of the auth section. Half a day including
   verification.
-- Surface work: token-table creation + script fix (§3.5) + two restarts.
-  ~30 minutes, plus Saul's 1-minute phone step.
+- Host work: token-table creation + script fix (§3.5) + two restarts.
+  ~30 minutes, plus the owner's 1-minute phone step.
 - Risk: low. Rollback = restore the previous `bridge.py` (hash-pinned in
   the repo) and the shared-token env var; the app still holds a token that
   the legacy path accepts during migration.

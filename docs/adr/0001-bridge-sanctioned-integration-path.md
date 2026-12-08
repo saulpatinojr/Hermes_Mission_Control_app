@@ -2,12 +2,12 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-08
-- **Owners:** Koda (delivery lead), Saul Patino (approver)
+- **Owners:** Delivery lead (Koda), project owner (approver)
 - **Issue:** #21 (S1-07)
 
 ## Context
 
-Mission Control needs board data from Hermes on Saul's Surface. The
+Mission Control needs board data from Hermes on the host machine. The
 discovery report (v0.1, 2026-12-07) left the bridge↔Hermes surface open:
 the dashboard REST API is protected by an ephemeral session token whose
 lifecycle for external clients is undocumented, and the governing
@@ -54,7 +54,7 @@ Control and Hermes Desktop:
 
 Owner: Koda. Evidence: bridge live since Phase 0; contract probe green
 9/9 assertions against the live bridge (S1-05a, 2026-12-08); V-01 in-app
-verification by Saul (2026-12-08).
+verification by the project owner (2026-12-08).
 
 ## Rollback or revisit trigger
 

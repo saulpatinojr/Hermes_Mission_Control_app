@@ -2,22 +2,22 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-08
-- **Owners:** Koda (delivery lead), Saul Patino (approver)
+- **Owners:** Delivery lead (Koda), project owner (approver)
 - **Issue:** #21 (S1-07)
 
 ## Context
 
 The Mission Control app needs the bridge token to read the board in
 Desktop mode. Phase 1 constraints: a PWA (no native keychain access), a
-single user (Saul), a single phone, and a token whose blast radius is
+single user, a single phone, and a token whose blast radius is
 read-only board access plus a dispatcher nudge, reachable only inside
-Saul's tailnet. The app was verified end-to-end with Saul entering the
-token into the app's token field himself (V-01, 2026-12-08).
+the host's tailnet. The app was verified end-to-end with the owner
+entering the token into the app's token field (V-01, 2026-12-08).
 
 ## Decision
 
-For Phase 1, the bridge token is entered by Saul in the app and stored
-on-device by the app (browser/PWA storage on his phone). No token is
+For Phase 1, the bridge token is entered by the user in the app and
+stored on-device by the app (browser/PWA storage on the phone). No token is
 baked into the app bundle, served by Replit, written to this repo, or
 held by any cloud service. The token travels only in the
 `X-Bridge-Token` header over the Tailscale Serve HTTPS endpoint.
@@ -42,9 +42,9 @@ held by any cloud service. The token travels only in the
 
 ## Validation
 
-Owner: Koda. Evidence: V-01 in-app Desktop-mode session verified by Saul
-on his iPhone, 2026-12-08; bridge logs show no auth failures after
-correct entry.
+Owner: Koda. Evidence: V-01 in-app Desktop-mode session verified by the
+project owner on a phone, 2026-12-08; bridge logs show no auth failures
+after correct entry.
 
 ## Rollback or revisit trigger
 
