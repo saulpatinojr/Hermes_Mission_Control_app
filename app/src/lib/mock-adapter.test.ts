@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MockAdapter } from './mock-adapter';
+import { deriveNotifications } from './notifications';
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -63,5 +64,24 @@ describe('MockAdapter', () => {
       failedCount: 0,
       lastActive: expect.any(String),
     });
+  });
+
+  it('provides demo board events through the shared notification derivation path', async () => {
+    const { events } = await new MockAdapter().listBoardEvents();
+    const notifications = deriveNotifications(events);
+
+    expect(events).toHaveLength(6);
+    expect(notifications.map(({ class: notificationClass }) => notificationClass)).toEqual([
+      'completed',
+      'failed',
+      'blocked',
+      'approval-required',
+    ]);
+    expect(notifications[0]).toMatchObject({
+      taskTitle: expect.any(String),
+      taskId: 'req-strategy',
+    });
+    expect(events.map(({ type }) => type)).toContain('heartbeat');
+    expect(events.map(({ type }) => type)).toContain('rate_limited');
   });
 });

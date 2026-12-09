@@ -79,6 +79,22 @@ export type HermesTaskEvent = {
   createdAt: string;
 };
 
+export type HermesBoardEvent = HermesTaskEvent & {
+  taskTitle: string;
+  taskStatus: string;
+  payloadText: string;
+};
+
+export type HermesNotification = {
+  id: string;
+  eventId: number;
+  taskId: string;
+  taskTitle: string;
+  class: 'completed' | 'failed' | 'blocked' | 'approval-required';
+  message: string;
+  createdAt: string;
+};
+
 export type HermesTaskEventPage = {
   events: HermesTaskEvent[];
   nextBefore: string | null;

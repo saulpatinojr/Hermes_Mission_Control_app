@@ -1,6 +1,7 @@
 import type {
   HermesAdapter,
   HermesAgent,
+  HermesBoardEvent,
   HermesCapabilities,
   HermesComment,
   HermesEnvironment,
@@ -276,6 +277,16 @@ function mapBridgeEvent(event: Record<string, unknown>, requestId: string, index
     message: readableValue(details) ?? 'Task activity recorded.',
     createdAt: timestampString(firstValue(event, ['created_at', 'createdAt', 'timestamp'])) ?? '',
   };
+}
+
+function serializeEventPayload(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (typeof value !== 'object' || value === null) return '';
+  try {
+    return JSON.stringify(value) ?? '';
+  } catch {
+    return '';
+  }
 }
 
 function mapBridgeTaskDetail(payload: unknown): HermesTaskDetail {
@@ -617,6 +628,41 @@ export class DesktopAdapter implements HermesAdapter, DesktopWriteAdapter {
       events: responseArray(payload, 'events', '/api/task/:id/events')
         .map((event, index) => mapBridgeEvent(event, requestId, index)),
       nextBefore: isRecord(payload) ? displayValue(payload.next_before) ?? null : null,
+    };
+  }
+
+  async listBoardEvents(options: { limit?: number; before?: string } = {}): Promise<{
+    events: HermesBoardEvent[];
+    nextBefore: string | null;
+  }> {
+    const query = new URLSearchParams();
+    const requestedLimit = options.limit;
+    const limit = typeof requestedLimit === 'number' && Number.isFinite(requestedLimit)
+      ? Math.max(1, Math.min(200, Math.floor(requestedLimit)))
+      : 50;
+    query.set('limit', String(limit));
+    if (options.before) query.set('before', options.before);
+    const payload = await this.fetchJson(`/api/events?${query.toString()}`, true);
+    if (!isRecord(payload) || payload.ok !== true) {
+      throw new Error('Bridge /api/events response is invalid.');
+    }
+    const events = responseArray(payload, 'events', '/api/events').map((event, index) => {
+      const taskId = displayValue(firstValue(event, ['task_id', 'request_id', 'taskId'])) ?? 'unknown';
+      const mapped = mapBridgeEvent(event, taskId, index);
+      return {
+        ...mapped,
+        taskTitle: typeof event.task_title === 'string' ? event.task_title : mapped.taskId,
+        taskStatus: typeof event.task_status === 'string' ? event.task_status : '',
+        payloadText: serializeEventPayload(event.payload),
+      };
+    });
+    const cursor = payload.next_before;
+    if (cursor !== null && typeof cursor !== 'number' && typeof cursor !== 'string') {
+      throw new Error('Bridge /api/events response has an invalid next_before cursor.');
+    }
+    return {
+      events,
+      nextBefore: cursor === null ? null : String(cursor),
     };
   }
 

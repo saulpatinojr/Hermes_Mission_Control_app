@@ -1,6 +1,7 @@
 import type {
   HermesAdapter,
   HermesAgent,
+  HermesBoardEvent,
   HermesCapabilities,
   HermesComment,
   HermesDemoActions,
@@ -212,6 +213,38 @@ export class MockAdapter implements HermesAdapter, HermesDemoActions {
     const limit = Math.max(1, Math.min(200, options.limit ?? 50));
     const beforeIndex = options.before ? events.findIndex((event) => event.id === options.before) : -1;
     const candidates = beforeIndex >= 0 ? events.slice(beforeIndex + 1) : events;
+    const page = candidates.slice(0, limit);
+    return {
+      events: structuredClone(page),
+      nextBefore: candidates.length > page.length ? page.at(-1)?.id ?? null : null,
+    };
+  }
+  async listBoardEvents(options: { limit?: number; before?: string } = {}): Promise<{
+    events: HermesBoardEvent[];
+    nextBefore: string | null;
+  }> {
+    const seeds: Array<Omit<HermesBoardEvent, 'taskTitle' | 'taskStatus'>> = [
+      { id: '110', taskId: 'req-strategy', type: 'completed', actor: 'strategist', message: 'Editorial direction completed.', createdAt: '2025-02-18T14:15:00.000Z', payloadText: '' },
+      { id: '109', taskId: 'req-blocked', type: 'crashed', actor: 'default', message: 'The run crashed while checking permissions.', createdAt: '2025-02-18T14:12:00.000Z', payloadText: '' },
+      { id: '108', taskId: 'req-blocked', type: 'blocked', actor: 'default', message: 'Waiting on quote permission.', createdAt: '2025-02-18T14:10:00.000Z', payloadText: '' },
+      { id: '107', taskId: 'req-blocked', type: 'blocked', actor: 'default', message: 'review-required: confirm the quote attribution.', createdAt: '2025-02-18T14:08:00.000Z', payloadText: '' },
+      { id: '106', taskId: 'req-editor', type: 'heartbeat', actor: 'editor', message: 'Worker heartbeat received.', createdAt: '2025-02-18T14:06:00.000Z', payloadText: '' },
+      { id: '105', taskId: 'req-social', type: 'rate_limited', actor: 'social', message: 'Worker was rate limited.', createdAt: '2025-02-18T14:04:00.000Z', payloadText: '' },
+    ];
+    const allEvents = seeds.map((seed): HermesBoardEvent => {
+      const request = requests.find((item) => item.id === seed.taskId);
+      return {
+        ...seed,
+        taskTitle: request?.title ?? seed.taskId,
+        taskStatus: request?.status ?? '',
+      };
+    }).sort((left, right) => right.createdAt.localeCompare(left.createdAt));
+    const requestedLimit = options.limit;
+    const limit = typeof requestedLimit === 'number' && Number.isFinite(requestedLimit)
+      ? Math.max(1, Math.min(200, Math.floor(requestedLimit)))
+      : 50;
+    const beforeIndex = options.before ? allEvents.findIndex((event) => event.id === options.before) : -1;
+    const candidates = beforeIndex >= 0 ? allEvents.slice(beforeIndex + 1) : allEvents;
     const page = candidates.slice(0, limit);
     return {
       events: structuredClone(page),

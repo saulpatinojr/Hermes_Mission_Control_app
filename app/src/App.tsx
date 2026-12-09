@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Link, Route, Switch, Router as WouterRouter, useLocation } from 'wouter';
 import {
-  Activity, AlertCircle, Archive, ArrowLeft, ArrowUpRight, Bot, Check, CheckCircle2,
+  Activity, AlertCircle, Archive, ArrowLeft, ArrowUpRight, Bell, Bot, Check, CheckCircle2,
   ChevronRight, CircleDot, Clock3, FileText, Filter, Gauge, LayoutDashboard, ListTodo,
   MessageSquare, Plus, RefreshCw, Search, Settings, ShieldAlert, X,
 } from 'lucide-react';
@@ -15,9 +15,11 @@ import {
   type DesktopActionPerformer, type DesktopActionResult, type DesktopActionSuccessMessage,
 } from './components/desktop-phase-two-controls';
 import type {
-  HermesAdapter, HermesAgent, HermesCapabilities, HermesComment, HermesDemoActions, HermesEnvironment,
-  HermesHealth, HermesOutput, HermesRequest, HermesRequestStatus, HermesRun, HermesTaskDetail, HermesTaskEvent,
+  HermesAdapter, HermesAgent, HermesBoardEvent, HermesCapabilities, HermesComment, HermesDemoActions,
+  HermesEnvironment, HermesHealth, HermesNotification, HermesOutput, HermesRequest, HermesRequestStatus,
+  HermesRun, HermesTaskDetail, HermesTaskEvent,
 } from './lib/hermes-types';
+import { countUnread, deriveNotifications, readSeenEventCursor, writeSeenEventCursor } from './lib/notifications';
 
 const mockAdapter = new MockAdapter();
 const demoActions: HermesDemoActions = mockAdapter;
@@ -29,6 +31,7 @@ const navItems = [
   { href: '/board', label: 'Board', icon: LayoutDashboard },
   { href: '/agents', label: 'Agents', icon: Bot },
   { href: '/outputs', label: 'Outputs', icon: FileText },
+  { href: '/notifications', label: 'Notifications', icon: Bell },
   { href: '/office', label: 'Office', icon: Gauge },
   { href: '/settings', label: 'Settings', icon: Settings },
 ];
@@ -40,9 +43,27 @@ type WorkspaceData = {
   requests: HermesRequest[];
   agents: HermesAgent[];
   outputs: HermesOutput[];
+  boardEvents: HermesBoardEvent[];
+  notifications: HermesNotification[];
+  notificationFeed: NotificationFeedState;
   capabilities: HermesCapabilities;
   environment: HermesEnvironment;
   health: HermesHealth;
+};
+
+type BoardEventsReader = {
+  listBoardEvents(options?: { limit?: number; before?: string }): Promise<{
+    events: HermesBoardEvent[];
+    nextBefore: string | null;
+  }>;
+};
+
+type WorkspaceAdapter = HermesAdapter & BoardEventsReader;
+
+type NotificationFeedState = {
+  status: 'live' | 'cached' | 'offline' | 'demo';
+  fetchedAt: string | null;
+  error: string | null;
 };
 
 function readDataSource(): DataSource {
@@ -53,11 +74,44 @@ function readDataSource(): DataSource {
   }
 }
 
-function useWorkspace(adapter: HermesAdapter, source: DataSource) {
+async function fetchBoardEventHistory(adapter: BoardEventsReader, cursor: number | null): Promise<HermesBoardEvent[]> {
+  const events: HermesBoardEvent[] = [];
+  const seenCursors = new Set<string>();
+  let before: string | undefined;
+  while (true) {
+    const page = await adapter.listBoardEvents({ limit: 100, ...(before ? { before } : {}) });
+    events.push(...page.events);
+    if (!page.nextBefore || cursor === null || page.events.some((event) => Number(event.id) <= cursor)) break;
+    if (seenCursors.has(page.nextBefore)) throw new Error('The events feed repeated a pagination cursor.');
+    seenCursors.add(page.nextBefore);
+    before = page.nextBefore;
+  }
+  return events;
+}
+
+function useWorkspace(adapter: WorkspaceAdapter, source: DataSource) {
   const [data, setData] = useState<WorkspaceData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const generation = useRef(0);
+  const eventFeedCache = useRef<{
+    adapter: WorkspaceAdapter;
+    source: DataSource;
+    events: HermesBoardEvent[];
+    fetchedAt: string;
+  } | null>(null);
+  const [seenEventCursor, setSeenEventCursor] = useState<number | null>(readSeenEventCursor);
+  const seenEventCursorRef = useRef(seenEventCursor);
+  const updateSeenEventCursor = useCallback((cursor: number) => {
+    seenEventCursorRef.current = cursor;
+    setSeenEventCursor(cursor);
+  }, []);
+  const markNotificationsSeen = useCallback((eventId: number) => {
+    const current = seenEventCursorRef.current;
+    if (current !== null && eventId <= current) return;
+    writeSeenEventCursor(eventId);
+    updateSeenEventCursor(eventId);
+  }, [updateSeenEventCursor]);
   const refresh = useCallback(async (): Promise<boolean> => {
     const currentGeneration = generation.current + 1;
     generation.current = currentGeneration;
@@ -66,12 +120,57 @@ function useWorkspace(adapter: HermesAdapter, source: DataSource) {
     try {
       await adapter.connect();
       const [requests, health] = await Promise.all([adapter.listRequests(), adapter.getHealth()]);
-      const [agents, outputs, capabilities] = await Promise.all([
+      const eventsResult = fetchBoardEventHistory(adapter, seenEventCursorRef.current)
+        .then((events) => ({ ok: true as const, events }))
+        .catch((reason: unknown) => ({ ok: false as const, reason }));
+      const [agents, outputs, capabilities, fetchedEvents] = await Promise.all([
         adapter.listAgents(), adapter.listOutputs(), adapter.getCapabilities(),
+        eventsResult,
       ]);
+      let boardEvents: HermesBoardEvent[];
+      let notificationFeed: NotificationFeedState;
+      if (fetchedEvents.ok) {
+        boardEvents = fetchedEvents.events;
+        const fetchedAt = new Date().toISOString();
+        eventFeedCache.current = { adapter, source, events: boardEvents, fetchedAt };
+        notificationFeed = {
+          status: source === 'demo' ? 'demo' : 'live',
+          fetchedAt,
+          error: null,
+        };
+        if (seenEventCursorRef.current === null && boardEvents.length) {
+          const newestEventId = Number(boardEvents[0]?.id);
+          if (Number.isSafeInteger(newestEventId)) {
+            writeSeenEventCursor(newestEventId);
+            updateSeenEventCursor(newestEventId);
+          }
+        }
+      } else {
+        const cached = eventFeedCache.current;
+        if (cached?.adapter === adapter && cached.source === source) {
+          boardEvents = cached.events;
+          notificationFeed = {
+            status: source === 'demo' ? 'demo' : 'cached',
+            fetchedAt: cached.fetchedAt,
+            error: errorMessage(fetchedEvents.reason),
+          };
+        } else {
+          boardEvents = [];
+          notificationFeed = {
+            status: source === 'demo' ? 'demo' : 'offline',
+            fetchedAt: null,
+            error: errorMessage(fetchedEvents.reason),
+          };
+        }
+      }
       const environment = await adapter.getEnvironment();
       if (generation.current !== currentGeneration) return false;
-      setData({ adapter, source, requests, agents, outputs, capabilities, environment, health });
+      setData({
+        adapter, source, requests, agents, outputs, capabilities, environment, health,
+        boardEvents,
+        notifications: deriveNotifications(boardEvents),
+        notificationFeed,
+      });
       return true;
     } catch (reason) {
       if (generation.current === currentGeneration) {
@@ -87,16 +186,20 @@ function useWorkspace(adapter: HermesAdapter, source: DataSource) {
     return () => { generation.current += 1; };
   }, [refresh]);
   const visibleData = data?.adapter === adapter && data.source === source ? data : null;
-  return { data: visibleData, loading: loading || !visibleData, error, refresh, adapter, source };
+  return {
+    data: visibleData, loading: loading || !visibleData, error, refresh, adapter, source,
+    seenEventCursor, markNotificationsSeen,
+  };
 }
 
 function App() {
   const [source, setSourceState] = useState<DataSource>(readDataSource);
   const [connectionConfig, setConnectionConfig] = useState<DesktopConnectionConfig>(loadDesktopConnectionConfig);
-  const adapter = useMemo<HermesAdapter>(() => source === 'desktop'
+  const adapter = useMemo<WorkspaceAdapter>(() => source === 'desktop'
     ? new DesktopAdapter(connectionConfig)
     : mockAdapter, [source, connectionConfig.bridgeUrl, connectionConfig.token]);
   const workspace = useWorkspace(adapter, source);
+  const unreadCount = countUnread(workspace.data?.notifications ?? [], workspace.seenEventCursor);
   const [toast, setToast] = useState('');
   const showToast = useCallback((message: string) => {
     setToast(message);
@@ -159,7 +262,7 @@ function App() {
   return (
     <WouterRouter base={import.meta.env.BASE_URL.replace(/\/$/, '')}>
       <div className="app-shell noise">
-        <Shell data={workspace.data} source={source} loading={workspace.loading} onSourceChange={setSource}>
+        <Shell data={workspace.data} source={source} loading={workspace.loading} unreadCount={unreadCount} onSourceChange={setSource}>
           {workspace.error ? (
             <ErrorState message={workspace.error} onRetry={workspace.refresh} />
           ) : workspace.loading && !workspace.data ? (
@@ -185,6 +288,15 @@ function App() {
               </Route>
               <Route path="/outputs">
                 <OutputsPage outputs={workspace.data.outputs} requests={workspace.data.requests} capabilities={workspace.data.capabilities} source={source} />
+              </Route>
+              <Route path="/notifications">
+                <NotificationsPage
+                  notifications={workspace.data.notifications}
+                  feed={workspace.data.notificationFeed}
+                  source={source}
+                  unreadCount={unreadCount}
+                  onOpen={workspace.markNotificationsSeen}
+                />
               </Route>
               <Route path="/office"><OfficePage source={source} /></Route>
               <Route path="/settings">
@@ -227,11 +339,12 @@ function App() {
   );
 }
 
-function Shell({ children, data, source, loading, onSourceChange }: {
+function Shell({ children, data, source, loading, unreadCount, onSourceChange }: {
   children: ReactNode;
   data: WorkspaceData | null;
   source: DataSource;
   loading: boolean;
+  unreadCount: number;
   onSourceChange: (source: DataSource) => void;
 }) {
   const [location] = useLocation();
@@ -250,6 +363,7 @@ function Shell({ children, data, source, loading, onSourceChange }: {
             <Link href={href} key={href} className={`nav-link ${location === href || (href === '/' && location.startsWith('/requests/')) ? 'active' : ''}`} data-testid={`nav-${label.toLowerCase()}`}>
               <Icon size={16} strokeWidth={1.8} /><span>{label}</span>
               {label === 'Requests' && <span className="count">{requestCount.toString().padStart(2, '0')}</span>}
+              {label === 'Notifications' && unreadCount > 0 && <span className="notification-badge" aria-label={`${unreadCount} unread notifications`} data-testid="notifications-unread-badge">{unreadCount > 99 ? '99+' : unreadCount}</span>}
             </Link>
           ))}
         </nav>
@@ -306,6 +420,7 @@ function Shell({ children, data, source, loading, onSourceChange }: {
         {mobileNavItems.map(({ href, label, icon: Icon }) => (
           <Link href={href} key={href} className={`mobile-tab ${location === href || (href === '/' && location.startsWith('/requests/')) ? 'active' : ''}`} data-testid={`mobile-nav-${label.toLowerCase()}`}>
             <Icon size={17} /><span>{label}</span>
+            {label === 'Notifications' && unreadCount > 0 && <span className="notification-badge mobile-notification-badge" aria-label={`${unreadCount} unread notifications`} data-testid="mobile-notifications-unread-badge">{unreadCount > 99 ? '99+' : unreadCount}</span>}
           </Link>
         ))}
       </nav>
@@ -533,6 +648,69 @@ function OutputsPage({ outputs, requests, capabilities, source }: {
       </div>
       {source === 'desktop' && !outputs.length && <div className="empty-state" data-testid="outputs-unavailable"><FileText size={19} /><strong>No outputs from this bridge</strong><p>The current bridge contract exposes board tasks only.</p></div>}
       {!capabilities.outputs.approve && <p className="tiny muted" style={{ marginTop: 16 }}>Approval is not supported by this adapter. No publish action is available.</p>}
+    </div>
+  );
+}
+
+function NotificationsPage({ notifications, feed, source, unreadCount, onOpen }: {
+  notifications: HermesNotification[];
+  feed: NotificationFeedState;
+  source: DataSource;
+  unreadCount: number;
+  onOpen: (eventId: number) => void;
+}) {
+  useEffect(() => {
+    const newest = notifications[0];
+    if (newest) onOpen(newest.eventId);
+  }, [notifications, onOpen]);
+
+  const feedLabel = feed.status === 'live'
+    ? `LIVE · ${formatTime(feed.fetchedAt)}`
+    : feed.status === 'cached'
+      ? `CACHED · ${formatTime(feed.fetchedAt)}`
+      : feed.status === 'offline'
+        ? 'OFFLINE · NO FEED DATA'
+        : 'DEMO · LOCAL DATA';
+
+  return (
+    <div className="content">
+      <PageHead
+        eyebrow={source === 'demo' ? 'In-app activity · demo data' : 'In-app activity · Desktop bridge'}
+        title="Notifications"
+        description="Updates for completed work, failures, blocked tasks, and required review."
+      />
+      <div className="toolbar">
+        <span className={`connection-state state-${feed.status}`} data-testid="status-notifications-feed">{feedLabel}</span>
+        <span className="env-pill"><Bell size={12} /> {unreadCount} UNREAD</span>
+      </div>
+      {feed.error && <div className="detail-suberror notification-feed-error" role="status" data-testid="notifications-feed-error">
+        {feed.status === 'cached' ? `Showing the last successful feed. Refresh failed: ${feed.error}` : `Events feed unavailable: ${feed.error}`}
+      </div>}
+      {feed.status === 'offline' ? (
+        <EmptyPanel icon={<AlertCircle size={20} />} title="Events feed unavailable" copy={feed.error ?? 'No successful events feed is available yet.'} />
+      ) : notifications.length ? (
+        <div className="notification-list" data-testid="notifications-list">
+          {notifications.map((notification) => (
+            <Link
+              href={`/requests/${encodeURIComponent(notification.taskId)}`}
+              className={`notification-row notification-${notification.class}`}
+              key={notification.id}
+              data-testid={`notification-${notification.id}`}
+            >
+              <span className="notification-class">{notification.class.replaceAll('-', ' ')}</span>
+              <span className="notification-copy">
+                <strong>{notification.taskTitle}</strong>
+                <span>{notification.message}</span>
+              </span>
+              <time className="notification-time">{formatDate(notification.createdAt)}</time>
+              <ArrowUpRight size={14} />
+            </Link>
+          ))}
+        </div>
+      ) : (
+        <EmptyPanel icon={<Bell size={20} />} title="No in-app notifications" copy="No completed, failed, blocked, or review-required events are in this feed." />
+      )}
+      {source === 'demo' && <p className="tiny muted" data-testid="notifications-demo-label">Demo notifications are derived from local sample activity.</p>}
     </div>
   );
 }

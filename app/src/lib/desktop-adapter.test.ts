@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DesktopAdapter } from './desktop-adapter';
+import { deriveNotifications } from './notifications';
 
 const bridgeUrl = 'https://hermes.tailnet-abc.ts.net';
 
@@ -345,6 +346,80 @@ describe('DesktopAdapter task detail endpoints', () => {
     await expect(adapter.listRuns('missing')).rejects.toMatchObject({ status: 404, message: 'Bridge returned HTTP 404.' });
     await expect(adapter.listAgents()).rejects.toMatchObject({ status: 401, message: 'Bridge returned HTTP 401.' });
     expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe('DesktopAdapter board events feed', () => {
+  it('maps joined task fields and payload text, builds cursor queries, and derives only worthy notifications', async () => {
+    const fetchMock = stubFetch(async () => jsonResponse({
+      ok: true,
+      events: [
+        {
+          id: 91, task_id: 'req-review', type: 'blocked', actor: 'editor',
+          message: 'Task moved to blocked.', payload: { reason: 'review-required: owner approval' },
+          created_at: '2026-12-09T10:00:00.000Z', task_title: 'Approve the article', task_status: 'blocked',
+        },
+        {
+          id: 90, task_id: 'req-complete', type: 'completed', actor: 'writer',
+          message: 'Completed the article.', payload: 'plain payload text',
+          created_at: '2026-12-09T09:59:00.000Z', task_title: 'Write the article', task_status: 'done',
+        },
+        {
+          id: 89, task_id: 'req-failed', type: 'gave_up', actor: 'writer',
+          message: 'The run exhausted its retries.', payload: null,
+          created_at: '2026-12-09T09:58:00.000Z', task_title: 'Prepare the summary', task_status: 'blocked',
+        },
+        {
+          id: 88, task_id: 'req-noise', type: 'heartbeat', actor: 'default',
+          message: 'Heartbeat received.', payload: { tick: 3 }, created_at: '2026-12-09T09:57:00.000Z',
+        },
+        {
+          id: 87, task_id: 'req-noise', type: 'rate_limited', actor: 'default',
+          message: 'Rate limited.', payload: {}, created_at: '2026-12-09T09:56:00.000Z',
+        },
+        {
+          id: 86, task_id: 'req-noise', type: 'claimed', actor: 'default',
+          message: 'Worker claimed task.', payload: {}, created_at: '2026-12-09T09:55:00.000Z',
+        },
+      ],
+      next_before: 86,
+    }));
+    const adapter = createAdapter();
+
+    const page = await adapter.listBoardEvents({ limit: 20, before: '105' });
+
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe(`${bridgeUrl}/api/events?limit=20&before=105`);
+    expect(new Headers(fetchMock.mock.calls[0]?.[1]?.headers).get('X-Bridge-Token')).toBe('test-bridge-token');
+    expect(page.nextBefore).toBe('86');
+    expect(page.events[0]).toMatchObject({
+      id: '91',
+      taskId: 'req-review',
+      taskTitle: 'Approve the article',
+      taskStatus: 'blocked',
+      payloadText: '{"reason":"review-required: owner approval"}',
+      message: 'Task moved to blocked.',
+    });
+    expect(page.events[1]?.payloadText).toBe('plain payload text');
+    expect(page.events[3]).toMatchObject({
+      taskTitle: 'req-noise',
+      taskStatus: '',
+      payloadText: '{"tick":3}',
+    });
+    expect(deriveNotifications(page.events).map(({ eventId, class: notificationClass }) => [eventId, notificationClass])).toEqual([
+      [91, 'approval-required'],
+      [90, 'completed'],
+      [89, 'failed'],
+    ]);
+  });
+
+  it('throws bridge errors instead of returning an empty board event feed', async () => {
+    stubFetch(async () => jsonResponse({ ok: false, error: 'events unavailable' }, 503));
+
+    await expect(createAdapter().listBoardEvents()).rejects.toMatchObject({
+      name: 'BridgeHttpError',
+      status: 503,
+      message: 'Bridge returned HTTP 503: events unavailable',
+    });
   });
 });
 
