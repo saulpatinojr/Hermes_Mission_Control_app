@@ -101,6 +101,7 @@ design.
 | `BRIDGE_TOKEN` | Shared bridge token. Supplied to the process through the environment (the launcher reads it from the user environment); never committed. |
 | `BRIDGE_TAILNET_IP` | The host's tailnet address to bind in addition to loopback. When unset, the bridge binds loopback only. |
 | `BRIDGE_DB` | Full path to the kanban database. Defaults to `%LOCALAPPDATA%\hermes\kanban.db`; the override exists for testing against fixture databases. |
+| `BRIDGE_EXTRA_ROOTS` | Extra allowed roots for the outputs content route (path-separator separated), beyond the kanban store's own workspace/log/attachment roots and each task's recorded workspace. Defaults to the agent work areas (the team tree under the user profile) when unset. The profile root itself is never a root, and the never-served set is still refused inside every root. |
 
 Port (8791) is a constant in `bridge.py`; the DB path defaults to a constant and can be overridden with `BRIDGE_DB`.
 

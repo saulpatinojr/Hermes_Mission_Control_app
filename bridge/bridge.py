@@ -83,11 +83,33 @@ def task_comments(task_id):
 # output id, never a filesystem location, and the id resolves
 # server-side to the path the store recorded for that task (design
 # SS2 rule 1). Roots are env-overridable for fixture testing; the
-# defaults are the kanban store's own directories on the Hermes host.
+# defaults are the kanban store's own directories plus the agent
+# work areas in AGENT_ROOTS (deliverable 18 SS2, as widened Dec 9,
+# 2026).
 
 LOG_ROOT = os.environ.get("BRIDGE_LOG_ROOT", "").strip() or os.path.join(HOME, "kanban", "logs")
 WORKSPACES_ROOT = os.environ.get("BRIDGE_WORKSPACES_ROOT", "").strip() or os.path.join(HOME, "kanban", "workspaces")
 ATTACH_ROOT = os.environ.get("BRIDGE_ATTACH_ROOT", "").strip() or os.path.join(HOME, "kanban", "attachments")
+
+USER_HOME = os.path.expandvars(r"%USERPROFILE%")
+
+def _default_agent_roots():
+    """Agent work areas outside the kanban store's own directories:
+    the team tree that holds agent workspaces and the evidence
+    folders agents record outputs into (deliverable 18 SS2, root set
+    widened by the project owner's Dec 9, 2026 decision after the
+    first live census showed recorded artifacts concentrated there).
+    Deliberately NOT the profile root itself — files recorded
+    directly in the profile root stay list-only — and NOT any
+    credential/config/vault tree: confinement stays a real boundary,
+    and the never-served set is still checked after it."""
+    cands = [os.path.join(USER_HOME, "Hermes-Team")]
+    return [c for c in cands if os.path.isdir(c)]
+
+AGENT_ROOTS = [r for r in
+               os.environ.get("BRIDGE_EXTRA_ROOTS", "").split(os.pathsep)
+               if r.strip()] or _default_agent_roots()
+CONTENT_ROOTS = [WORKSPACES_ROOT, LOG_ROOT, ATTACH_ROOT] + AGENT_ROOTS
 PREVIEW_CAP = 64 * 1024
 CONTENT_CAP = 1024 * 1024
 
@@ -432,7 +454,7 @@ def output_content(task_id, output_id):
         if not items:
             return 404, {"ok": False, "error": "output not found"}
         roots = [r for r in (task.get("workspace_path"),) if r] + \
-            [WORKSPACES_ROOT, LOG_ROOT, ATTACH_ROOT]
+            list(CONTENT_ROOTS)
         return _serve_file(items[0], arts[i], roots)
     if kind == "sum":
         run_row = con.execute(

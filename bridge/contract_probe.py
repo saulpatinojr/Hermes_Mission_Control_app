@@ -397,6 +397,35 @@ if os.environ.get("BRIDGE_PROBE_WRITES") == "1":
     status, _, _ = content_of("t_seed0001", cfg_it["id"])
     check("agent config file is refused 403", status == 403, f"got {status}")
 
+    # Widened roots (Dec 9, 2026 decision): the team tree is an
+    # allowed agent work area; the profile root is not a root; the
+    # never-served set still applies inside a widened root.
+    ev_it = by_title(seed_items, "evidence.txt")
+    check("widened-root artifact lists available",
+          bool(ev_it) and ev_it.get("available") is True)
+    status, _, body = content_of("t_seed0001", ev_it["id"])
+    data = json.loads(body) if body else {}
+    check("artifact under a widened root is served",
+          status == 200 and "fixture evidence body" in (data.get("content") or ""),
+          f"got {status}")
+
+    cfgs = [it for it in seed_items if it.get("title") == "config.yaml"]
+    cfg_statuses = [content_of("t_seed0001", it["id"])[0] for it in cfgs]
+    check("never-served name is refused inside a widened root too",
+          len(cfgs) == 2 and all(s == 403 for s in cfg_statuses),
+          f"got {cfg_statuses}")
+
+    loose_it = by_title(seed_items, "loose.txt")
+    status, _, _ = content_of("t_seed0001", loose_it["id"])
+    check("profile-root artifact stays refused 403", status == 403,
+          f"got {status}")
+
+    link2_it = by_title(seed_items, "link_out2.txt")
+    if link2_it:
+        status, _, _ = content_of("t_seed0001", link2_it["id"])
+        check("symlink escaping a widened root is refused 403",
+              status == 403, f"got {status}")
+
     link_it = by_title(seed_items, "link_out.txt")
     if link_it:
         status, _, _ = content_of("t_seed0001", link_it["id"])

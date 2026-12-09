@@ -229,12 +229,19 @@ def make_fixture(tmp):
     db = os.path.join(tmp, "kanban.db")
     # Phase 3 outputs fixture tree: a task workspace, a directory
     # outside every allowed root, an attachment store, a log root.
+    # The Dec 9, 2026 widening adds a "team" tree (an agent work
+    # area, allowed via BRIDGE_EXTRA_ROOTS) and a "profile" dir that
+    # stands in for the profile root (deliberately never a root).
     ws = os.path.join(tmp, "ws")
     outside = os.path.join(tmp, "outside")
     attach = os.path.join(tmp, "attach")
     logs = os.path.join(tmp, "logs")
     workspaces = os.path.join(tmp, "workspaces")
-    for d in (ws, outside, attach, logs, workspaces):
+    team = os.path.join(tmp, "team")
+    evidence = os.path.join(team, "evidence")
+    profile = os.path.join(tmp, "profile")
+    for d in (ws, outside, attach, logs, workspaces, team, evidence,
+              profile):
         os.mkdir(d)
     _write(os.path.join(ws, "report.txt"), "fixture report body\n")
     _write(os.path.join(ws, "page.html"), "<html><body>fixture page</body></html>\n")
@@ -244,12 +251,17 @@ def make_fixture(tmp):
     _write(os.path.join(ws, "big.txt"), "A" * (1024 * 1024 + 5000))
     _write(os.path.join(outside, "outside.txt"), "outside body\n")
     _write(os.path.join(attach, "att-file.txt"), "attachment body\n")
+    _write(os.path.join(evidence, "evidence.txt"), "fixture evidence body\n")
+    _write(os.path.join(team, "config.yaml"), "fixture: team agent-config\n")
+    _write(os.path.join(profile, "loose.txt"), "profile root body\n")
     _write(os.path.join(logs, "t_seed0001.log"),
            "log line 1\nlog line 2\nlog line 3\n")
     symlink_ok = False
     try:
         os.symlink(os.path.join(outside, "outside.txt"),
                    os.path.join(ws, "link_out.txt"))
+        os.symlink(os.path.join(outside, "outside.txt"),
+                   os.path.join(evidence, "link_out2.txt"))
         symlink_ok = True
     except (OSError, NotImplementedError):
         pass
@@ -263,9 +275,13 @@ def make_fixture(tmp):
         os.path.join(ws, "page.html"),       # HTML served as text
         os.path.join(ws, "blob.bin"),        # binary -> metadata only
         os.path.join(ws, "big.txt"),         # > 1 MB text -> truncated
+        os.path.join(evidence, "evidence.txt"),  # widened root -> served
+        os.path.join(team, "config.yaml"),   # never-served, widened root -> 403
+        os.path.join(profile, "loose.txt"),  # profile root, never a root -> 403
     ]
     if symlink_ok:
         artifacts.append(os.path.join(ws, "link_out.txt"))  # canonical escapes -> 403
+        artifacts.append(os.path.join(evidence, "link_out2.txt"))  # escapes widened root -> 403
     meta1 = _json.dumps({"worker_output": "seed worker output",
                          "artifacts": artifacts})
     con = sqlite3.connect(db)
@@ -338,7 +354,7 @@ def make_fixture(tmp):
         f.write(STUB)
     os.chmod(stub, 0o755)
     roots = {"BRIDGE_LOG_ROOT": logs, "BRIDGE_WORKSPACES_ROOT": workspaces,
-             "BRIDGE_ATTACH_ROOT": attach}
+             "BRIDGE_ATTACH_ROOT": attach, "BRIDGE_EXTRA_ROOTS": team}
     return db, bin_dir, roots
 
 
