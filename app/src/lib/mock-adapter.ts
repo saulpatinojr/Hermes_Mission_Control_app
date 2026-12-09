@@ -8,6 +8,7 @@ import type {
   HermesEnvironment,
   HermesHealth,
   HermesOutput,
+  HermesOutputContent,
   HermesRequest,
   HermesRun,
   HermesTaskDetail,
@@ -108,6 +109,11 @@ const outputs: HermesOutput[] = [
     id: 'out-missing-note', title: 'The margin note that wandered off', producingAgent: 'writer', requestId: 'req-writer', status: 'draft',
     preview: '',
     available: false, kind: 'file', contentType: 'text/markdown', size: 2048, createdAt: '2025-02-18T11:40:00.000Z',
+  },
+  {
+    id: 'log:run-writer-1', title: 'Writer execution log', producingAgent: 'writer', requestId: 'req-writer', status: 'ready',
+    preview: 'Run started · draft completed · handoff note recorded.',
+    available: true, kind: 'log', contentType: 'text/plain', size: null, createdAt: '2025-02-18T11:42:00.000Z',
   },
 ];
 
@@ -255,6 +261,25 @@ export class MockAdapter implements HermesAdapter, HermesDemoActions {
     return structuredClone(requests.find((request) => request.id === requestId)?.comments ?? []);
   }
   async listOutputs(): Promise<HermesOutput[]> { return structuredClone(outputs); }
+  async listTaskOutputs(requestId: string): Promise<HermesOutput[] | null> {
+    if (!requests.some((request) => request.id === requestId)) return null;
+    return structuredClone(outputs.filter((output) => output.requestId === requestId));
+  }
+  async getOutputContent(requestId: string, outputId: string): Promise<HermesOutputContent> {
+    const output = outputs.find((item) => item.requestId === requestId && item.id === outputId);
+    if (!output) throw new Error('Output not found in demo data.');
+    if (!output.available) {
+      return { content: null, preview: null, truncated: false, previewTruncated: false, metadataOnly: false, missing: true };
+    }
+    return {
+      content: output.preview,
+      preview: output.preview,
+      truncated: false,
+      previewTruncated: false,
+      metadataOnly: false,
+      missing: false,
+    };
+  }
 
   async createRequest(input: { title: string; body: string }): Promise<HermesRequest> {
     const request: HermesRequest = {

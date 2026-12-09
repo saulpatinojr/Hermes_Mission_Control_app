@@ -1,0 +1,229 @@
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { Router } from 'wouter';
+import { describe, expect, it, vi } from 'vitest';
+import type { HermesOutputContent } from '../lib/hermes-types';
+import { MockAdapter } from '../lib/mock-adapter';
+import {
+  isOutputMissing,
+  loadOutputPreview,
+  OutputCard,
+  OutputPreviewResult,
+  OutputsPage,
+  RequestOutputsSection,
+  type OutputContentReader,
+} from './output-views';
+
+const render = (element: Parameters<typeof renderToStaticMarkup>[0]) => renderToStaticMarkup(
+  createElement(Router, {
+    hook: () => ['/outputs', (_path: string, ..._args: any[]) => undefined] as [string, (path: string, ...args: any[]) => any],
+    children: element,
+  }),
+);
+
+describe('Outputs views', () => {
+  it('renders available output metadata and a preview action', async () => {
+    const adapter = new MockAdapter();
+    const [outputs, requests, capabilities] = await Promise.all([
+      adapter.listOutputs(),
+      adapter.listRequests(),
+      adapter.getCapabilities(),
+    ]);
+    const html = render(createElement(OutputsPage, {
+      outputs,
+      requests,
+      capabilities,
+      source: 'demo',
+      feed: { status: 'demo', fetchedAt: '2025-02-18T11:42:00.000Z', error: null },
+      reader: adapter,
+    }));
+
+    expect(html).toContain('Leave the next person a runway');
+    expect(html).toContain('PRODUCED BY WRITER');
+    expect(html).toContain('text/plain');
+    expect(html).toContain('Related request');
+    expect(html).toContain('data-testid="output-preview-button-out-runway"');
+    expect(html).toContain('DRAFT');
+  });
+
+  it('renders unavailable outputs as recorded metadata without a preview affordance', async () => {
+    const adapter = new MockAdapter();
+    const [outputs, requests, capabilities] = await Promise.all([
+      adapter.listOutputs(),
+      adapter.listRequests(),
+      adapter.getCapabilities(),
+    ]);
+    const missing = outputs.find((output) => !output.available)!;
+    const html = render(createElement(OutputCard, {
+      output: missing,
+      request: requests.find((request) => request.id === missing.requestId)!,
+      canPreview: true,
+      reader: adapter,
+    }));
+
+    expect(html).toContain('No longer on disk');
+    expect(html).toContain('text/markdown');
+    expect(html).toContain('2.0 KB');
+    expect(html).not.toContain('output-preview-button-out-missing-note');
+    expect(html).toContain('Related request');
+  });
+
+  it('shows capability-off instead of Desktop output data when list is disabled', async () => {
+    const adapter = new MockAdapter();
+    const [outputs, requests, capabilities] = await Promise.all([
+      adapter.listOutputs(),
+      adapter.listRequests(),
+      adapter.getCapabilities(),
+    ]);
+    capabilities.outputs.list = false;
+    const html = render(createElement(OutputsPage, {
+      outputs,
+      requests,
+      capabilities,
+      source: 'desktop',
+      feed: { status: 'disabled', fetchedAt: null, error: null },
+      reader: adapter,
+    }));
+
+    expect(html).toContain('Outputs are implemented but not yet enabled for this connection.');
+    expect(html).toContain('CAPABILITY OFF');
+    expect(html).not.toContain('Leave the next person a runway');
+  });
+
+  it('does not offer or fetch previews while the preview capability is disabled', async () => {
+    const adapter = new MockAdapter();
+    const [outputs, requests, capabilities] = await Promise.all([
+      adapter.listOutputs(),
+      adapter.listRequests(),
+      adapter.getCapabilities(),
+    ]);
+    capabilities.outputs.preview = false;
+    const reader: OutputContentReader = { getOutputContent: vi.fn() };
+    const html = render(createElement(OutputsPage, {
+      outputs: [outputs[0]!],
+      requests,
+      capabilities,
+      source: 'desktop',
+      feed: { status: 'live', fetchedAt: '2025-02-18T11:42:00.000Z', error: null },
+      reader,
+    }));
+
+    expect(html).toContain('Previews are not enabled for this connection.');
+    expect(html).not.toContain('output-preview-button-out-runway');
+    expect(html).not.toContain('output-preview-content');
+    expect(reader.getOutputContent).not.toHaveBeenCalled();
+  });
+
+  it('shows an output fetch failure instead of an empty list', async () => {
+    const adapter = new MockAdapter();
+    const [requests, capabilities] = await Promise.all([adapter.listRequests(), adapter.getCapabilities()]);
+    const html = render(createElement(OutputsPage, {
+      outputs: [],
+      requests,
+      capabilities,
+      source: 'desktop',
+      feed: { status: 'offline', fetchedAt: null, error: 'Bridge refused the request.' },
+      reader: adapter,
+    }));
+
+    expect(html).toContain('Outputs fetch failed');
+    expect(html).toContain('Bridge refused the request.');
+    expect(html).not.toContain('The bridge reported no outputs');
+  });
+
+  it('loads content on demand and presents metadata-only and truncation results honestly', async () => {
+    const adapter = new MockAdapter();
+    const output = (await adapter.listOutputs())[0]!;
+    const metadataReader: OutputContentReader = {
+      getOutputContent: vi.fn(async () => ({
+        content: null,
+        preview: null,
+        truncated: false,
+        previewTruncated: false,
+        metadataOnly: true,
+        missing: false,
+      })),
+    };
+    const metadataState = await loadOutputPreview(metadataReader, output);
+    expect(metadataReader.getOutputContent).toHaveBeenCalledWith(output.requestId, output.id);
+    expect(render(createElement(OutputPreviewResult, { state: metadataState }))).toContain('Binary content is not previewed');
+
+    const truncated: HermesOutputContent = {
+      content: 'bounded body',
+      preview: 'bounded excerpt',
+      truncated: true,
+      previewTruncated: true,
+      metadataOnly: false,
+      missing: false,
+    };
+    const truncatedReader: OutputContentReader = { getOutputContent: vi.fn(async () => truncated) };
+    const truncatedState = await loadOutputPreview(truncatedReader, output);
+    const truncatedHtml = render(createElement(OutputPreviewResult, { state: truncatedState }));
+    expect(truncatedHtml).toContain('bounded excerpt');
+    expect(truncatedHtml).toContain('Preview truncated.');
+    expect(truncatedHtml).toContain('Full content truncated.');
+  });
+
+  it('turns a missing content response into the recorded-but-missing state', async () => {
+    const adapter = new MockAdapter();
+    const output = (await adapter.listOutputs()).find((item) => item.available)!;
+    const reader: OutputContentReader = {
+      getOutputContent: vi.fn(async () => ({
+        content: null,
+        preview: null,
+        truncated: false,
+        previewTruncated: false,
+        metadataOnly: false,
+        missing: true,
+      })),
+    };
+    const state = await loadOutputPreview(reader, output);
+
+    expect(state).toEqual({ status: 'missing' });
+    expect(isOutputMissing(output, state)).toBe(true);
+  });
+
+  it('renders bridge refusal inline without affecting other output cards', async () => {
+    const adapter = new MockAdapter();
+    const output = (await adapter.listOutputs())[0]!;
+    const reader: OutputContentReader = {
+      getOutputContent: vi.fn(async () => { throw new Error('Bridge refused this file.'); }),
+    };
+    const state = await loadOutputPreview(reader, output);
+    const errorHtml = render(createElement(OutputPreviewResult, { state }));
+
+    expect(errorHtml).toContain('Not viewable: Bridge refused this file.');
+    expect(errorHtml).toContain('data-testid="output-preview-error"');
+  });
+
+  it('shows per-task log and missing outputs in Demo, and fetch failures in Desktop', async () => {
+    const adapter = new MockAdapter();
+    const [outputs, requests, capabilities] = await Promise.all([
+      adapter.listTaskOutputs('req-writer'),
+      adapter.listRequests(),
+      adapter.getCapabilities(),
+    ]);
+    const demoHtml = render(createElement(RequestOutputsSection, {
+      outputs,
+      loading: false,
+      error: '',
+      requests,
+      canPreview: capabilities.outputs.preview,
+      reader: adapter,
+    }));
+    const failureHtml = render(createElement(RequestOutputsSection, {
+      outputs: null,
+      loading: false,
+      error: 'Bridge timed out.',
+      requests,
+      canPreview: false,
+      reader: adapter,
+    }));
+
+    expect(demoHtml).toContain('Writer execution log');
+    expect(demoHtml).toContain('>log<');
+    expect(demoHtml).toContain('No longer on disk');
+    expect(failureHtml).toContain('Outputs fetch failed: Bridge timed out.');
+    expect(failureHtml).not.toContain('No outputs linked to this request.');
+  });
+});

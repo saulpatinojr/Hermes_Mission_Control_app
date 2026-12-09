@@ -14,6 +14,10 @@ import {
   DesktopNewRequestForm, DesktopPhaseTwoControls,
   type DesktopActionPerformer, type DesktopActionResult, type DesktopActionSuccessMessage,
 } from './components/desktop-phase-two-controls';
+import {
+  OutputsPage, RequestOutputsSection,
+  type OutputContentReader, type OutputFeedState,
+} from './components/output-views';
 import type {
   HermesAdapter, HermesAgent, HermesBoardEvent, HermesCapabilities, HermesComment, HermesDemoActions,
   HermesEnvironment, HermesHealth, HermesNotification, HermesOutput, HermesRequest, HermesRequestStatus,
@@ -43,6 +47,7 @@ type WorkspaceData = {
   requests: HermesRequest[];
   agents: HermesAgent[];
   outputs: HermesOutput[];
+  outputFeed: OutputFeedState;
   boardEvents: HermesBoardEvent[];
   notifications: HermesNotification[];
   notificationFeed: NotificationFeedState;
@@ -58,7 +63,11 @@ type BoardEventsReader = {
   }>;
 };
 
-type WorkspaceAdapter = HermesAdapter & BoardEventsReader;
+type TaskOutputsReader = {
+  listTaskOutputs(requestId: string): Promise<HermesOutput[] | null>;
+};
+
+type WorkspaceAdapter = HermesAdapter & BoardEventsReader & TaskOutputsReader & OutputContentReader;
 
 type NotificationFeedState = {
   status: 'live' | 'cached' | 'offline' | 'demo';
@@ -100,6 +109,12 @@ function useWorkspace(adapter: WorkspaceAdapter, source: DataSource) {
     events: HermesBoardEvent[];
     fetchedAt: string;
   } | null>(null);
+  const outputFeedCache = useRef<{
+    adapter: WorkspaceAdapter;
+    source: DataSource;
+    outputs: HermesOutput[];
+    fetchedAt: string;
+  } | null>(null);
   const [seenEventCursor, setSeenEventCursor] = useState<number | null>(readSeenEventCursor);
   const seenEventCursorRef = useRef(seenEventCursor);
   const updateSeenEventCursor = useCallback((cursor: number) => {
@@ -123,10 +138,40 @@ function useWorkspace(adapter: WorkspaceAdapter, source: DataSource) {
       const eventsResult = fetchBoardEventHistory(adapter, seenEventCursorRef.current)
         .then((events) => ({ ok: true as const, events }))
         .catch((reason: unknown) => ({ ok: false as const, reason }));
-      const [agents, outputs, capabilities, fetchedEvents] = await Promise.all([
-        adapter.listAgents(), adapter.listOutputs(), adapter.getCapabilities(),
+      const [agents, capabilities, fetchedEvents] = await Promise.all([
+        adapter.listAgents(), adapter.getCapabilities(),
         eventsResult,
       ]);
+      let outputs: HermesOutput[];
+      let outputFeed: OutputFeedState;
+      if (!capabilities.outputs.list) {
+        outputs = [];
+        outputFeed = { status: 'disabled', fetchedAt: null, error: null };
+      } else {
+        try {
+          outputs = await adapter.listOutputs();
+          const fetchedAt = new Date().toISOString();
+          outputFeedCache.current = { adapter, source, outputs, fetchedAt };
+          outputFeed = { status: source === 'demo' ? 'demo' : 'live', fetchedAt, error: null };
+        } catch (reason) {
+          const cached = outputFeedCache.current;
+          if (cached?.adapter === adapter && cached.source === source) {
+            outputs = cached.outputs;
+            outputFeed = {
+              status: source === 'demo' ? 'demo' : 'cached',
+              fetchedAt: cached.fetchedAt,
+              error: errorMessage(reason),
+            };
+          } else {
+            outputs = [];
+            outputFeed = {
+              status: source === 'demo' ? 'demo' : 'offline',
+              fetchedAt: null,
+              error: errorMessage(reason),
+            };
+          }
+        }
+      }
       let boardEvents: HermesBoardEvent[];
       let notificationFeed: NotificationFeedState;
       if (fetchedEvents.ok) {
@@ -167,6 +212,7 @@ function useWorkspace(adapter: WorkspaceAdapter, source: DataSource) {
       if (generation.current !== currentGeneration) return false;
       setData({
         adapter, source, requests, agents, outputs, capabilities, environment, health,
+        outputFeed,
         boardEvents,
         notifications: deriveNotifications(boardEvents),
         notificationFeed,
@@ -287,7 +333,14 @@ function App() {
                 <AgentsPage agents={workspace.data.agents} requests={workspace.data.requests} capabilities={workspace.data.capabilities} source={source} />
               </Route>
               <Route path="/outputs">
-                <OutputsPage outputs={workspace.data.outputs} requests={workspace.data.requests} capabilities={workspace.data.capabilities} source={source} />
+                <OutputsPage
+                  outputs={workspace.data.outputs}
+                  requests={workspace.data.requests}
+                  capabilities={workspace.data.capabilities}
+                  source={source}
+                  feed={workspace.data.outputFeed}
+                  reader={workspace.adapter}
+                />
               </Route>
               <Route path="/notifications">
                 <NotificationsPage
@@ -315,11 +368,11 @@ function App() {
                   <RequestDetailPage
                     id={params.id}
                     adapter={workspace.adapter}
+                    outputReader={workspace.adapter}
                     source={source}
                     isLive={workspace.data!.environment.connection === 'live'}
                     agents={workspace.data!.agents}
                     requests={workspace.data!.requests}
-                    outputs={workspace.data!.outputs}
                     capabilities={workspace.data!.capabilities}
                     desktopAdapter={source === 'desktop' && workspace.adapter instanceof DesktopAdapter ? workspace.adapter : null}
                     performDesktopAction={performDesktopAction}
@@ -609,49 +662,6 @@ function AgentsPage({ agents, requests, capabilities, source }: {
   );
 }
 
-function OutputsPage({ outputs, requests, capabilities, source }: {
-  outputs: HermesOutput[];
-  requests: HermesRequest[];
-  capabilities: HermesCapabilities;
-  source: DataSource;
-}) {
-  return (
-    <div className="content">
-      <PageHead
-        eyebrow={source === 'demo' ? 'Work products · demo data' : 'Work products · desktop bridge'}
-        title="Outputs"
-        description={source === 'demo'
-          ? 'Drafts produced by the local mock team. Previews are illustrative sample copy; nothing is published from this console.'
-          : 'The Phase 0 board endpoint does not provide outputs. Nothing is inferred or published from this view.'}
-      />
-      <div className="toolbar"><span className="env-pill"><FileText size={12} /> {outputs.length} {source === 'demo' ? 'LOCAL DRAFTS' : 'BRIDGE OUTPUTS'}</span><span className="cache-pill" data-testid="status-publish-disabled">PUBLISHING · DISABLED</span></div>
-      <div className="output-grid">
-        {outputs.map((output) => {
-          const request = requests.find((item) => item.id === output.requestId);
-          const canPreview = capabilities.outputs.preview;
-          return <article className="output-card" key={output.id} data-testid={`output-card-${output.id}`}>
-            <div className="output-preview" data-testid={`output-preview-${output.id}`}>
-              <div className="preview-kicker">Hermes draft · preview only</div>
-              <div className="preview-title">{output.title}</div>
-              <div className="preview-copy">{canPreview ? output.preview.split('\n')[0] : 'Preview is not supported by this adapter.'}</div>
-            </div>
-            <div className="output-content">
-              <div className="output-title">{output.title}</div>
-              <div className="output-meta">PRODUCED BY {output.producingAgent.toUpperCase()} · {output.status.toUpperCase()}</div>
-              <div className="output-foot">
-                {request ? <Link href={`/requests/${request.id}`} className="btn btn-sm" data-testid={`output-request-${output.id}`}>Related request <ArrowUpRight size={12} /></Link> : <span className="tiny muted">No related request</span>}
-                <span className="status-badge status-review">DRAFT</span>
-              </div>
-            </div>
-          </article>;
-        })}
-      </div>
-      {source === 'desktop' && !outputs.length && <div className="empty-state" data-testid="outputs-unavailable"><FileText size={19} /><strong>No outputs from this bridge</strong><p>The current bridge contract exposes board tasks only.</p></div>}
-      {!capabilities.outputs.approve && <p className="tiny muted" style={{ marginTop: 16 }}>Approval is not supported by this adapter. No publish action is available.</p>}
-    </div>
-  );
-}
-
 function NotificationsPage({ notifications, feed, source, unreadCount, onOpen }: {
   notifications: HermesNotification[];
   feed: NotificationFeedState;
@@ -716,11 +726,11 @@ function NotificationsPage({ notifications, feed, source, unreadCount, onOpen }:
 }
 
 function RequestDetailPage({
-  id, adapter, source, isLive, agents, requests, outputs, capabilities, refreshKey, refresh,
+  id, adapter, outputReader, source, isLive, agents, requests, capabilities, refreshKey, refresh,
   runAction, desktopAdapter, performDesktopAction,
 }: {
-  id?: string; adapter: HermesAdapter; source: DataSource; isLive: boolean;
-  agents: HermesAgent[]; requests: HermesRequest[]; outputs: HermesOutput[];
+  id?: string; adapter: HermesAdapter; outputReader: OutputContentReader & TaskOutputsReader; source: DataSource; isLive: boolean;
+  agents: HermesAgent[]; requests: HermesRequest[];
   capabilities: HermesCapabilities; refreshKey: string; refresh: () => Promise<boolean>;
   runAction: (action: () => Promise<unknown>, message: string) => Promise<void>;
   desktopAdapter: DesktopWriteAdapter | null;
@@ -731,6 +741,8 @@ function RequestDetailPage({
   const [runs, setRuns] = useState<HermesRun[]>([]);
   const [comments, setComments] = useState<HermesComment[]>([]);
   const [events, setEvents] = useState<HermesTaskEvent[]>([]);
+  const [taskOutputs, setTaskOutputs] = useState<HermesOutput[] | null>(null);
+  const [taskOutputsError, setTaskOutputsError] = useState('');
   const [nextBefore, setNextBefore] = useState<string | null>(null);
   const [detailError, setDetailError] = useState('');
   const [runsError, setRunsError] = useState('');
@@ -738,6 +750,7 @@ function RequestDetailPage({
   const [eventsError, setEventsError] = useState('');
   const [loading, setLoading] = useState(true);
   const [eventsLoading, setEventsLoading] = useState(false);
+  const [taskOutputsLoading, setTaskOutputsLoading] = useState(true);
   const [comment, setComment] = useState('');
   const [assignee, setAssignee] = useState('');
   useEffect(() => {
@@ -747,6 +760,9 @@ function RequestDetailPage({
     setRunsError('');
     setCommentsError('');
     setEventsError('');
+    setTaskOutputsError('');
+    setTaskOutputs(null);
+    setTaskOutputsLoading(true);
     setEvents([]);
     setNextBefore(null);
     const load = async () => {
@@ -756,11 +772,15 @@ function RequestDetailPage({
         setDetail(nextDetail);
         setRequest(nextDetail?.request ?? null);
         setAssignee(nextDetail?.request.assignee ?? 'default');
-        if (!nextDetail) return;
-        const [runsResult, commentsResult, eventsResult] = await Promise.allSettled([
+        if (!nextDetail) {
+          setTaskOutputsLoading(false);
+          return;
+        }
+        const [runsResult, commentsResult, eventsResult, outputsResult] = await Promise.allSettled([
           adapter.listRuns(id ?? ''),
           adapter.listTaskComments(id ?? ''),
           adapter.listTaskEvents(id ?? '', { limit: 25 }),
+          outputReader.listTaskOutputs(id ?? ''),
         ]);
         if (!active) return;
         if (runsResult.status === 'fulfilled') setRuns(runsResult.value);
@@ -771,6 +791,8 @@ function RequestDetailPage({
           setEvents(eventsResult.value.events);
           setNextBefore(eventsResult.value.nextBefore);
         } else setEventsError(errorMessage(eventsResult.reason));
+        if (outputsResult.status === 'fulfilled') setTaskOutputs(outputsResult.value);
+        else setTaskOutputsError(errorMessage(outputsResult.reason));
       } catch (reason) {
         const fallback = await adapter.getRequest(id ?? '').catch(() => null);
         if (active) {
@@ -780,13 +802,13 @@ function RequestDetailPage({
           setDetailError(errorMessage(reason));
         }
       } finally {
+        if (active) setTaskOutputsLoading(false);
         if (active) setLoading(false);
       }
     };
     void load();
     return () => { active = false; };
-  }, [adapter, id, refreshKey]);
-  const relatedOutputs = outputs.filter((output) => output.requestId === id);
+  }, [adapter, id, outputReader, refreshKey]);
   const loadMoreEvents = async () => {
     if (!request || !nextBefore || eventsLoading) return;
     setEventsLoading(true);
@@ -923,6 +945,14 @@ function RequestDetailPage({
               {capabilities.execution.events && nextBefore && <button className="btn btn-sm" type="button" onClick={() => void loadMoreEvents()} disabled={eventsLoading} data-testid="button-load-more-events">{eventsLoading ? 'Loading…' : 'Load older events'}</button>}
             </div>
           </section>
+          <RequestOutputsSection
+            outputs={taskOutputs}
+            loading={taskOutputsLoading}
+            error={taskOutputsError}
+            requests={requests}
+            canPreview={capabilities.outputs.preview}
+            reader={outputReader}
+          />
         </div>
         <aside className="stack">
           {source === 'demo' && <section className="panel">
@@ -954,13 +984,6 @@ function RequestDetailPage({
             <div className="panel-heading"><div className="panel-title">Attachments</div><span className="metric">{request.attachments.length}</span></div>
             <div className="panel-content">
               {request.attachments.length ? request.attachments.map((item) => <div className="run-row" key={item.id} data-testid={`attachment-${item.id}`}><div style={{ display: 'flex', alignItems: 'center', gap: 9 }}><FileText size={14} color="#92aaa2" /><div><div className="run-title">{item.name}</div><div className="run-time">{item.kind.toUpperCase()} {item.sizeLabel ? `· ${item.sizeLabel}` : ''}</div></div></div><Archive size={13} color="#687580" /></div>) : <div className="tiny muted">{source === 'demo' ? 'No attachments on this request.' : 'Attachments are not exposed by the current bridge endpoint.'}</div>}
-            </div>
-          </section>
-          <section className="panel">
-            <div className="panel-heading"><div className="panel-title">Related outputs</div><span className="metric">{relatedOutputs.length}</span></div>
-            <div className="panel-content">
-              {relatedOutputs.length ? relatedOutputs.map((output) => <div className="output-row" key={output.id} data-testid={`related-output-${output.id}`}><div><div className="run-title">{output.title}</div><div className="run-time">{output.producingAgent} · {output.status} · preview only</div></div><span className="status-badge status-review">DRAFT</span></div>) : <div className="tiny muted">No outputs linked to this request.</div>}
-              {!capabilities.outputs.preview && <div className="tiny muted" style={{ marginTop: 8 }}>Output previews are unsupported.</div>}
             </div>
           </section>
         </aside>

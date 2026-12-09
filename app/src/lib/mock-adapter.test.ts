@@ -22,8 +22,8 @@ describe('MockAdapter', () => {
 
     expect(requests).toHaveLength(8);
     expect(agents.map(({ name }) => name)).toEqual(['strategist', 'writer', 'editor', 'social', 'default']);
-    expect(outputs).toHaveLength(3);
-    expect(outputs.filter((output) => output.available)).toHaveLength(2);
+    expect(outputs).toHaveLength(4);
+    expect(outputs.filter((output) => output.available)).toHaveLength(3);
     expect(outputs.find((output) => !output.available)).toMatchObject({
       kind: 'file',
       available: false,
@@ -35,6 +35,19 @@ describe('MockAdapter', () => {
     });
     expect(health).toMatchObject({ state: 'healthy', simulated: true });
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('returns task outputs including the recorded-but-missing item and run log', async () => {
+    const adapter = new MockAdapter();
+    const outputs = await adapter.listTaskOutputs('req-writer');
+
+    expect(outputs?.map(({ kind }) => kind)).toContain('log');
+    expect(outputs?.find(({ available }) => !available)).toMatchObject({
+      id: 'out-missing-note',
+      available: false,
+      kind: 'file',
+    });
+    expect(await adapter.listTaskOutputs('not-a-demo-task')).toBeNull();
   });
 
   it('provides demo task detail, paginated events, comments, and agent statistics', async () => {
