@@ -55,7 +55,8 @@ BASE = "http://127.0.0.1:8791"
 SCHEMA = """
 CREATE TABLE tasks (
     id TEXT PRIMARY KEY, title TEXT, body TEXT, assignee TEXT,
-    status TEXT, tenant TEXT, created_at INTEGER, idempotency_key TEXT
+    status TEXT, tenant TEXT, created_at INTEGER, idempotency_key TEXT,
+    workspace_path TEXT, result TEXT, completed_at INTEGER
 );
 CREATE TABLE task_links (parent_id TEXT, child_id TEXT);
 CREATE TABLE task_comments (
@@ -65,11 +66,16 @@ CREATE TABLE task_comments (
 CREATE TABLE task_runs (
     id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT, profile TEXT,
     outcome TEXT, status TEXT, started_at INTEGER, ended_at INTEGER,
-    last_heartbeat_at INTEGER
+    last_heartbeat_at INTEGER, summary TEXT, error TEXT, metadata TEXT
 );
 CREATE TABLE task_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT, kind TEXT,
     payload TEXT, created_at INTEGER
+);
+CREATE TABLE task_attachments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT, filename TEXT,
+    stored_path TEXT, content_type TEXT, size INTEGER, uploaded_by TEXT,
+    created_at INTEGER
 );
 """
 
@@ -213,17 +219,86 @@ if __name__ == "__main__":
 '''
 
 
+def _write(path, data):
+    mode = "wb" if isinstance(data, bytes) else "w"
+    with open(path, mode) as f:
+        f.write(data)
+
+
 def make_fixture(tmp):
     db = os.path.join(tmp, "kanban.db")
+    # Phase 3 outputs fixture tree: a task workspace, a directory
+    # outside every allowed root, an attachment store, a log root.
+    ws = os.path.join(tmp, "ws")
+    outside = os.path.join(tmp, "outside")
+    attach = os.path.join(tmp, "attach")
+    logs = os.path.join(tmp, "logs")
+    workspaces = os.path.join(tmp, "workspaces")
+    for d in (ws, outside, attach, logs, workspaces):
+        os.mkdir(d)
+    _write(os.path.join(ws, "report.txt"), "fixture report body\n")
+    _write(os.path.join(ws, "page.html"), "<html><body>fixture page</body></html>\n")
+    _write(os.path.join(ws, "blob.bin"), b"\x00\x01\x02binary\x00payload")
+    _write(os.path.join(ws, ".env"), "FIXTURE_SECRET=not-a-real-secret\n")
+    _write(os.path.join(ws, "config.yaml"), "fixture: agent-config\n")
+    _write(os.path.join(ws, "big.txt"), "A" * (1024 * 1024 + 5000))
+    _write(os.path.join(outside, "outside.txt"), "outside body\n")
+    _write(os.path.join(attach, "att-file.txt"), "attachment body\n")
+    _write(os.path.join(logs, "t_seed0001.log"),
+           "log line 1\nlog line 2\nlog line 3\n")
+    symlink_ok = False
+    try:
+        os.symlink(os.path.join(outside, "outside.txt"),
+                   os.path.join(ws, "link_out.txt"))
+        symlink_ok = True
+    except (OSError, NotImplementedError):
+        pass
+    import json as _json
+    artifacts = [
+        os.path.join(ws, "report.txt"),      # present, in-roots, text
+        os.path.join(ws, "nope.txt"),        # recorded but missing -> 410
+        os.path.join(outside, "outside.txt"),  # present, out-of-roots -> 403
+        os.path.join(ws, ".env"),            # never-served name -> 403
+        os.path.join(ws, "config.yaml"),     # agent config name -> 403
+        os.path.join(ws, "page.html"),       # HTML served as text
+        os.path.join(ws, "blob.bin"),        # binary -> metadata only
+        os.path.join(ws, "big.txt"),         # > 1 MB text -> truncated
+    ]
+    if symlink_ok:
+        artifacts.append(os.path.join(ws, "link_out.txt"))  # canonical escapes -> 403
+    meta1 = _json.dumps({"worker_output": "seed worker output",
+                         "artifacts": artifacts})
     con = sqlite3.connect(db)
     con.executescript(SCHEMA)
     con.execute(
-        "INSERT INTO tasks (id, title, assignee, status, tenant, created_at)"
-        " VALUES ('t_seed0001', 'Seed task', 'default', 'todo', 'hcw', 1)")
+        "INSERT INTO tasks (id, title, assignee, status, tenant, created_at,"
+        " workspace_path) VALUES ('t_seed0001', 'Seed task', 'default', 'todo',"
+        " 'hcw', 1, ?)", (ws,))
     con.execute(
         "INSERT INTO task_runs (task_id, profile, outcome, status, started_at,"
-        " ended_at, last_heartbeat_at) VALUES ('t_seed0001', 'default', 'done',"
-        " 'done', 1, 2, 2)")
+        " ended_at, last_heartbeat_at, summary, metadata)"
+        " VALUES ('t_seed0001', 'default', 'done', 'done', 1, 2, 2,"
+        " 'Seed run summary', ?)", (meta1,))
+    # A summary-only run: text output, no artifacts (census case).
+    con.execute(
+        "INSERT INTO task_runs (task_id, profile, outcome, status, started_at,"
+        " ended_at, last_heartbeat_at, summary, metadata)"
+        " VALUES ('t_seed0001', 'default', 'done', 'done', 3, 4, 4,"
+        " 'Second run summary only', '{}')")
+    # An oversize summary: preview truncates at 64 KB, content does not.
+    con.execute(
+        "INSERT INTO task_runs (task_id, profile, outcome, status, started_at,"
+        " ended_at, last_heartbeat_at, summary, metadata)"
+        " VALUES ('t_seed0001', 'default', 'done', 'done', 5, 6, 6, ?, '{}')",
+        ("S" * 70000,))
+    # One attachment row for the seed task (the live store has none;
+    # the honest-empty leg is probed on t_running1 instead).
+    att_path = os.path.join(attach, "att-file.txt")
+    con.execute(
+        "INSERT INTO task_attachments (task_id, filename, stored_path,"
+        " content_type, size, uploaded_by, created_at) VALUES"
+        " ('t_seed0001', 'att-file.txt', ?, 'text/plain', 16, 'fixture', 5)",
+        (att_path,))
     con.execute(
         "INSERT INTO task_comments (task_id, author, body, created_at)"
         " VALUES ('t_seed0001', 'fixture', 'seed comment', 1)")
@@ -262,7 +337,9 @@ def make_fixture(tmp):
     with open(stub, "w") as f:
         f.write(STUB)
     os.chmod(stub, 0o755)
-    return db, bin_dir
+    roots = {"BRIDGE_LOG_ROOT": logs, "BRIDGE_WORKSPACES_ROOT": workspaces,
+             "BRIDGE_ATTACH_ROOT": attach}
+    return db, bin_dir, roots
 
 
 def wait_for_health(proc, seconds=15):
@@ -281,10 +358,11 @@ def wait_for_health(proc, seconds=15):
 
 def main():
     tmp = tempfile.mkdtemp(prefix="bridge-fixture-")
-    db, bin_dir = make_fixture(tmp)
+    db, bin_dir, roots = make_fixture(tmp)
     env = dict(os.environ)
     env["BRIDGE_TOKEN"] = TOKEN
     env["BRIDGE_DB"] = db
+    env.update(roots)
     env["PATH"] = bin_dir + os.pathsep + env.get("PATH", "")
     env.pop("BRIDGE_TAILNET_IP", None)
     bridge = subprocess.Popen(

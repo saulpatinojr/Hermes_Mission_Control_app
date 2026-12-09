@@ -19,6 +19,13 @@ Asserts the live Mission Control bridge contract against a running bridge:
      reclaim -> block sequence in one request, ends with the task
      blocked and no new run, and survives a dispatcher tick that does
      respawn a merely-reclaimed control task.
+ 10. Phase 3 (deliverable 18): GET /api/events (board-level feed) and
+     the outputs routes (/api/outputs, /api/task/<id>/outputs[/<id>])
+     are token-gated and return the documented shapes; the fixture
+     group asserts every SS2 safety case — missing file 410,
+     out-of-roots 403, never-served 403, symlink escape 403, HTML as
+     text, binary metadata-only, 64 KB preview / 1 MB content caps,
+     honest empty attachments.
 
 The write probes MUTATE the board, so they only run when
 BRIDGE_PROBE_WRITES=1 is set — use them against a fixture bridge (see
@@ -146,6 +153,42 @@ else:
 
 status, _, _ = req("GET", "/api/task/no-such-task-id", TOKEN)
 check("unknown task id is 404", status == 404, f"got {status}")
+
+# Phase 3 (deliverable 18): board-level events feed + outputs routes
+# (read-only, token-gated).
+status, _, _ = req("GET", "/api/events")
+check("events feed anonymous is 401", status == 401, f"got {status}")
+
+status, _, body = req("GET", "/api/events?limit=5", TOKEN)
+data = json.loads(body) if body else {}
+evs = data.get("events") or []
+check("events feed is 200 + rows carry task title/status",
+      status == 200 and isinstance(data.get("events"), list)
+      and all("task_title" in e and "task_status" in e for e in evs),
+      f"got {status}")
+check("events feed honors limit", len(evs) <= 5)
+
+status, _, _ = req("GET", "/api/outputs")
+check("board outputs anonymous is 401", status == 401, f"got {status}")
+
+status, _, body = req("GET", "/api/outputs", TOKEN)
+data = json.loads(body) if body else {}
+check("board outputs is 200 + list",
+      status == 200 and isinstance(data.get("outputs"), list), f"got {status}")
+
+if tasks:
+    tid0 = tasks[0]["id"]
+    status, _, _ = req("GET", f"/api/task/{tid0}/outputs")
+    check("task outputs anonymous is 401", status == 401, f"got {status}")
+    status, _, body = req("GET", f"/api/task/{tid0}/outputs", TOKEN)
+    data = json.loads(body) if body else {}
+    check("task outputs is 200 + list",
+          status == 200 and isinstance(data.get("outputs"), list), f"got {status}")
+    status, _, _ = req("GET", f"/api/task/{tid0}/outputs/bogus:1", TOKEN)
+    check("unknown output id is 404", status == 404, f"got {status}")
+
+status, _, _ = req("GET", "/api/task/no-such-task-id/outputs", TOKEN)
+check("outputs of unknown task is 404", status == 404, f"got {status}")
 
 # Phase 2 write endpoints (deliverable 15) — mutating; fixture bridges only.
 if os.environ.get("BRIDGE_PROBE_WRITES") == "1":
@@ -301,6 +344,148 @@ if os.environ.get("BRIDGE_PROBE_WRITES") == "1":
           {r.get("id") for r in runs_final} == run_ids_before)
 else:
     print("SKIP  write-endpoint probes (set BRIDGE_PROBE_WRITES=1 against a fixture bridge)")
+
+# Phase 3 fixture cases (deliverable 18 SS2): outputs content and the
+# safety rules, against the fixture's seeded output tree. Read-only
+# GETs, but the seeds only exist on a fixture bridge, so this group
+# rides the same flag as the write probes.
+if os.environ.get("BRIDGE_PROBE_WRITES") == "1":
+    def task_outputs(tid):
+        _, _, b = req("GET", f"/api/task/{tid}/outputs", TOKEN)
+        return (json.loads(b) if b else {}).get("outputs") or []
+
+    def by_title(items, title):
+        return next((it for it in items if it.get("title") == title), None)
+
+    def content_of(tid, oid):
+        return req("GET", f"/api/task/{tid}/outputs/{oid}", TOKEN)
+
+    seed_items = task_outputs("t_seed0001")
+    check("seed task outputs cover file + text + attachment + log kinds",
+          any(it["kind"] == "file" for it in seed_items)
+          and any(it["kind"] == "text" for it in seed_items)
+          and any(it["kind"] == "attachment" for it in seed_items)
+          and any(it["kind"] == "log" for it in seed_items))
+
+    rep = by_title(seed_items, "report.txt")
+    check("present artifact lists available",
+          bool(rep) and rep.get("available") is True)
+    mis = by_title(seed_items, "nope.txt")
+    check("missing artifact lists unavailable",
+          bool(mis) and mis.get("available") is False)
+
+    status, _, body = content_of("t_seed0001", rep["id"])
+    data = json.loads(body) if body else {}
+    check("artifact content is served",
+          status == 200 and "fixture report body" in (data.get("content") or ""),
+          f"got {status}")
+    check("small artifact is not truncated", data.get("truncated") is False)
+
+    status, _, _ = content_of("t_seed0001", mis["id"])
+    check("missing recorded file is 410", status == 410, f"got {status}")
+
+    out_it = by_title(seed_items, "outside.txt")
+    status, _, _ = content_of("t_seed0001", out_it["id"])
+    check("out-of-roots artifact is refused 403", status == 403, f"got {status}")
+
+    env_it = by_title(seed_items, ".env")
+    status, _, _ = content_of("t_seed0001", env_it["id"])
+    check("never-served name (.env) is refused 403", status == 403,
+          f"got {status}")
+
+    cfg_it = by_title(seed_items, "config.yaml")
+    status, _, _ = content_of("t_seed0001", cfg_it["id"])
+    check("agent config file is refused 403", status == 403, f"got {status}")
+
+    link_it = by_title(seed_items, "link_out.txt")
+    if link_it:
+        status, _, _ = content_of("t_seed0001", link_it["id"])
+        check("symlink escaping the roots is refused 403", status == 403,
+              f"got {status}")
+
+    html_it = by_title(seed_items, "page.html")
+    status, _, body = content_of("t_seed0001", html_it["id"])
+    data = json.loads(body) if body else {}
+    check("HTML artifact is served as text/plain",
+          status == 200
+          and (data.get("output") or {}).get("content_type") == "text/plain"
+          and "<html>" in (data.get("content") or ""), f"got {status}")
+
+    bin_it = by_title(seed_items, "blob.bin")
+    status, _, body = content_of("t_seed0001", bin_it["id"])
+    data = json.loads(body) if body else {}
+    check("binary artifact is metadata-only",
+          status == 200 and data.get("metadata_only") is True
+          and data.get("content") is None, f"got {status}")
+
+    big_it = by_title(seed_items, "big.txt")
+    status, _, body = content_of("t_seed0001", big_it["id"])
+    data = json.loads(body) if body else {}
+    check("oversize text truncates at the 1 MB cap with the marker",
+          status == 200 and data.get("truncated") is True
+          and len((data.get("content") or "").encode()) <= 1024 * 1024,
+          f"got {status}")
+
+    sums = [it for it in seed_items if it["kind"] == "text"]
+    found_summary = False
+    big_sum = None
+    for it in sums:
+        s2, _, b2 = content_of("t_seed0001", it["id"])
+        d2 = json.loads(b2) if b2 else {}
+        if "Second run summary only" in (d2.get("content") or ""):
+            found_summary = True
+        if d2.get("preview_truncated"):
+            big_sum = d2
+    check("summary-only run yields its text output", found_summary)
+    check("oversize summary truncates the preview at 64 KB only",
+          big_sum is not None
+          and len((big_sum.get("preview") or "").encode()) == 65536
+          and big_sum.get("truncated") is False)
+
+    log_it = next((it for it in seed_items if it["kind"] == "log"), None)
+    status, _, body = content_of("t_seed0001", log_it["id"])
+    data = json.loads(body) if body else {}
+    check("run log content is served",
+          status == 200 and "log line 3" in (data.get("content") or ""),
+          f"got {status}")
+
+    att_it = next((it for it in seed_items if it["kind"] == "attachment"), None)
+    status, _, body = content_of("t_seed0001", att_it["id"])
+    data = json.loads(body) if body else {}
+    check("attachment content is served from the store record",
+          status == 200 and "attachment body" in (data.get("content") or ""),
+          f"got {status}")
+
+    status, _, _ = content_of("t_running1", rep["id"])
+    check("an output id under another task is 404", status == 404,
+          f"got {status}")
+
+    run_items = task_outputs("t_running1")
+    check("task without attachments gets an honest empty attachment leg",
+          not any(it["kind"] == "attachment" for it in run_items))
+
+    _, _, body = req("GET", "/api/outputs?limit=2", TOKEN)
+    data = json.loads(body) if body else {}
+    page1 = data.get("outputs") or []
+    nb = data.get("next_before")
+    check("board outputs paginate with a cursor",
+          len(page1) == 2 and bool(nb))
+    _, _, body = req("GET", f"/api/outputs?limit=2&before={nb}", TOKEN)
+    data2 = json.loads(body) if body else {}
+    page2 = data2.get("outputs") or []
+    check("second outputs page does not repeat the first",
+          bool(page2)
+          and not ({it["id"] for it in page1} & {it["id"] for it in page2}))
+
+    _, _, body = req("GET", "/api/events?limit=1", TOKEN)
+    d1 = json.loads(body) if body else {}
+    ev1 = (d1.get("events") or [{}])[0]
+    _, _, body = req("GET", f"/api/events?limit=1&before={d1.get('next_before')}", TOKEN)
+    d2 = json.loads(body) if body else {}
+    ev2 = (d2.get("events") or [{}])[0]
+    check("events feed cursor advances",
+          bool(ev1.get("id")) and bool(ev2.get("id"))
+          and ev1["id"] != ev2["id"])
 
 print(f"\n{total - len(failures)}/{total} checks green" if not failures else f"\nFAILED: {failures}")
 sys.exit(1 if failures else 0)

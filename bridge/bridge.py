@@ -1,6 +1,6 @@
 import json, os, re, sqlite3, subprocess, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse, parse_qs
+from urllib.parse import urlparse, parse_qs, unquote
 
 HOME = os.path.expandvars(r"%LOCALAPPDATA%\hermes")
 DB = os.environ.get("BRIDGE_DB", "").strip() or os.path.join(HOME, "kanban.db")
@@ -76,6 +76,415 @@ def task_comments(task_id):
         "SELECT * FROM task_comments WHERE task_id = ? ORDER BY created_at", (task_id,))]
     con.close()
     return rows
+
+# ---------------------------------------------------------------- Phase 3
+# Outputs + board-level events (deliverable 18). Read-only throughout.
+# File access is driven entirely by store records: a request names an
+# output id, never a filesystem location, and the id resolves
+# server-side to the path the store recorded for that task (design
+# SS2 rule 1). Roots are env-overridable for fixture testing; the
+# defaults are the kanban store's own directories on the Hermes host.
+
+LOG_ROOT = os.environ.get("BRIDGE_LOG_ROOT", "").strip() or os.path.join(HOME, "kanban", "logs")
+WORKSPACES_ROOT = os.environ.get("BRIDGE_WORKSPACES_ROOT", "").strip() or os.path.join(HOME, "kanban", "workspaces")
+ATTACH_ROOT = os.environ.get("BRIDGE_ATTACH_ROOT", "").strip() or os.path.join(HOME, "kanban", "attachments")
+PREVIEW_CAP = 64 * 1024
+CONTENT_CAP = 1024 * 1024
+
+EXT_TYPES = {
+    ".txt": "text/plain", ".md": "text/markdown", ".log": "text/plain",
+    ".json": "application/json", ".csv": "text/csv", ".xml": "application/xml",
+    ".yaml": "application/yaml", ".yml": "application/yaml",
+    ".html": "text/plain", ".htm": "text/plain",  # served as text, never rendered (rule 4)
+    ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+    ".gif": "image/gif", ".pdf": "application/pdf", ".zip": "application/zip",
+}
+TEXT_EXTS = {".txt", ".md", ".markdown", ".log", ".json", ".csv", ".tsv",
+             ".xml", ".html", ".htm", ".yaml", ".yml", ".toml", ".ini",
+             ".cfg", ".py", ".js", ".ts", ".jsx", ".tsx", ".css", ".sh",
+             ".ps1", ".sql", ".diff", ".patch"}
+TEXT_TYPES = {"application/json", "application/xml", "application/yaml",
+              "application/javascript"}
+
+# Never-served set (design SS2 rule 3), checked on the canonical path
+# AFTER confinement: credential/secret material, agent configuration
+# files, and anything under credential/vault directories.
+DENY_NAMES = {".env", "credentials", "credentials.json", ".netrc",
+              "id_rsa", "id_ed25519", "id_dsa", "id_ecdsa",
+              "config.yaml", "config.yml", "auth.json"}
+DENY_SUFFIXES = (".key", ".pem", ".pfx", ".p12", ".keystore", ".kdbx")
+DENY_SEGMENTS = {".ssh", ".aws", ".gnupg", ".azure",
+                 "credentials", ".credentials", "vault", ".vault"}
+
+def board_events(limit, before):
+    """Board-level event feed (deliverable 18 SS4.1): the same audit
+    trail as the per-task route, across all tasks, newest first, with
+    the owning task's title/status joined in — the notification
+    derivation input. Cursor pagination identical to task_events."""
+    limit = max(1, min(limit, 500))
+    con = _con()
+    sql = ("SELECT e.*, t.title AS task_title, t.status AS task_status "
+           "FROM task_events e LEFT JOIN tasks t ON t.id = e.task_id")
+    if before is not None:
+        rows = [dict(r) for r in con.execute(
+            sql + " WHERE e.id < ? ORDER BY e.id DESC LIMIT ?", (before, limit))]
+    else:
+        rows = [dict(r) for r in con.execute(
+            sql + " ORDER BY e.id DESC LIMIT ?", (limit,))]
+    con.close()
+    for r in rows:
+        try:
+            r["payload"] = json.loads(r["payload"]) if r.get("payload") else None
+        except (ValueError, TypeError):
+            pass
+    next_before = rows[-1]["id"] if len(rows) == limit else None
+    return {"events": rows, "next_before": next_before}
+
+def _ts(v):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return 0.0
+
+def _parse_meta(raw):
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str) and raw:
+        try:
+            m = json.loads(raw)
+            return m if isinstance(m, dict) else {}
+        except ValueError:
+            return {}
+    return {}
+
+def _infer_type(path):
+    return EXT_TYPES.get(os.path.splitext(path or "")[1].lower(),
+                         "application/octet-stream")
+
+def _is_textual(content_type, path):
+    if (content_type or "").startswith("text/") or content_type in TEXT_TYPES:
+        return True
+    return os.path.splitext(path or "")[1].lower() in TEXT_EXTS
+
+def _run_text(run, meta):
+    """The run's composed text output (design SS1 source #2): summary,
+    worker output and error text. A single source is served verbatim;
+    several are sectioned. Empty string when the run recorded none."""
+    parts = []
+    if run.get("summary"):
+        parts.append(("Summary", run["summary"]))
+    wo = meta.get("worker_output")
+    if isinstance(wo, str) and wo:
+        parts.append(("Worker output", wo))
+    if run.get("error"):
+        parts.append(("Error", run["error"]))
+    if not parts:
+        return ""
+    if len(parts) == 1:
+        return parts[0][1]
+    return "\n\n".join(f"## {h}\n{t}" for h, t in parts)
+
+def _run_output_items(task, run):
+    """Output items recorded on one run: artifact files from the run
+    metadata (source #1) plus the run's text output (source #2)."""
+    items = []
+    meta = _parse_meta(run.get("metadata"))
+    created = run.get("ended_at") or run.get("started_at")
+    arts = meta.get("artifacts")
+    if isinstance(arts, list):
+        for i, a in enumerate(arts):
+            if not isinstance(a, str) or not a:
+                continue
+            exists = os.path.isfile(a)
+            items.append({
+                "id": f"art:{run['id']}:{i}",
+                "task_id": task["id"], "run_id": run["id"],
+                "title": os.path.basename(a) or a,
+                "kind": "file",
+                "content_type": _infer_type(a),
+                "size": os.path.getsize(a) if exists else None,
+                "created_at": created,
+                "available": exists,
+            })
+    text = _run_text(run, meta)
+    if text:
+        items.append({
+            "id": f"sum:{run['id']}",
+            "task_id": task["id"], "run_id": run["id"],
+            "title": "Run summary",
+            "kind": "text",
+            "content_type": "text/plain",
+            "size": len(text.encode("utf-8", "replace")),
+            "created_at": created,
+            "available": True,
+        })
+    return items
+
+def _attachment_items(con, task):
+    """Store attachments (source #4). The table is schema-only today
+    (0 rows, no producer); the contract includes it so a future
+    producer lights up with no contract change — and an empty table
+    yields an honest empty list, never fabricated items."""
+    try:
+        rows = [dict(r) for r in con.execute(
+            "SELECT * FROM task_attachments WHERE task_id = ?", (task["id"],))]
+    except sqlite3.Error:
+        return []
+    items = []
+    for r in rows:
+        p = r.get("stored_path") or ""
+        items.append({
+            "id": f"att:{r['id']}",
+            "task_id": task["id"], "run_id": None,
+            "title": r.get("filename") or os.path.basename(p),
+            "kind": "attachment",
+            "content_type": r.get("content_type") or _infer_type(p),
+            "size": r.get("size"),
+            "created_at": r.get("created_at"),
+            "available": bool(p) and os.path.isfile(p),
+        })
+    return items
+
+def _log_item(task):
+    p = os.path.join(LOG_ROOT, task["id"] + ".log")
+    if not os.path.isfile(p):
+        return None
+    return {
+        "id": f"log:{task['id']}",
+        "task_id": task["id"], "run_id": None,
+        "title": "Run log",
+        "kind": "log",
+        "content_type": "text/plain",
+        "size": os.path.getsize(p),
+        "created_at": task.get("completed_at") or task.get("created_at"),
+        "available": True,
+    }
+
+def _sort_outputs(items):
+    items.sort(key=lambda it: (_ts(it.get("created_at")), it["id"]), reverse=True)
+    return items
+
+def task_outputs(task_id):
+    """All output items belonging to one task, newest first — run
+    artifacts + run text + attachments + the per-task run log.
+    None when the task does not exist (the route answers 404)."""
+    con = _con()
+    row = con.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+    if row is None:
+        con.close()
+        return None
+    task = dict(row)
+    items = []
+    for r in con.execute(
+            "SELECT * FROM task_runs WHERE task_id = ? ORDER BY started_at DESC",
+            (task_id,)):
+        items.extend(_run_output_items(task, dict(r)))
+    items.extend(_attachment_items(con, task))
+    con.close()
+    li = _log_item(task)
+    if li:
+        items.append(li)
+    return _sort_outputs(items)
+
+def board_outputs(limit, before):
+    """Board-level output list (design SS2): aggregates run artifacts
+    and run text across tasks (plus attachments when the table has
+    rows). Run logs are per-task only — they belong to the Request
+    Detail surface, not the board feed. Cursor is the last item's
+    '<created_at>:<id>'; next_before mirrors the events routes."""
+    limit = max(1, min(limit, 500))
+    con = _con()
+    tasks = {r["id"]: dict(r) for r in con.execute("SELECT * FROM tasks")}
+    items = []
+    for r in con.execute("SELECT * FROM task_runs"):
+        run = dict(r)
+        task = tasks.get(run.get("task_id"))
+        if task is not None:
+            items.extend(_run_output_items(task, run))
+    for task in tasks.values():
+        items.extend(_attachment_items(con, task))
+    con.close()
+    _sort_outputs(items)
+    if before:
+        cur = _output_cursor_key(before)
+        if cur is not None:
+            items = [it for it in items
+                     if (_ts(it.get("created_at")), it["id"]) < cur]
+    page = items[:limit]
+    next_before = None
+    if len(page) == limit and page:
+        last = page[-1]
+        next_before = f"{last.get('created_at')}:{last['id']}"
+    return {"outputs": page, "next_before": next_before}
+
+def _output_cursor_key(before):
+    try:
+        ts_part, id_part = before.split(":", 1)
+        return (float(ts_part), id_part)
+    except (ValueError, AttributeError):
+        return None
+
+def _confined(path, roots):
+    cp = os.path.normcase(os.path.realpath(path))
+    for r in roots:
+        cr = os.path.normcase(os.path.realpath(r))
+        if cp == cr or cp.startswith(cr + os.sep):
+            return True
+    return False
+
+def _denied(path):
+    cp = os.path.realpath(path)
+    segs = [s.lower() for s in re.split(r"[\\/]+", cp) if s]
+    if not segs:
+        return True
+    name = segs[-1]
+    if name in DENY_NAMES or name.startswith(".env"):
+        return True
+    if name.endswith(DENY_SUFFIXES) or "credential" in name:
+        return True
+    return any(s in DENY_SEGMENTS for s in segs[:-1])
+
+def _bounded_text(data):
+    """(content, preview, truncated, preview_truncated) for a bytes
+    payload under the design's caps: content 1 MB, preview 64 KB,
+    both cut with the truncation flags set (rule 4)."""
+    truncated = len(data) > CONTENT_CAP
+    body = data[:CONTENT_CAP]
+    preview_truncated = len(body) > PREVIEW_CAP
+    preview = body[:PREVIEW_CAP]
+    return (body.decode("utf-8", "replace"),
+            preview.decode("utf-8", "replace"),
+            truncated, preview_truncated)
+
+def _serve_file(item, path, roots, tail=False):
+    """Content-route file leg, in the design's check order: honest
+    absence (410) -> confinement (403) -> never-served set (403) ->
+    bounded text, or metadata only for binaries (v1)."""
+    if not os.path.isfile(path):
+        return 410, {"ok": False, "error": "output file no longer exists",
+                     "output": item}
+    if not _confined(path, roots):
+        return 403, {"ok": False,
+                     "error": "output resolves outside the allowed roots",
+                     "output": item}
+    if _denied(path):
+        return 403, {"ok": False,
+                     "error": "output is in the never-served set",
+                     "output": item}
+    if not _is_textual(item.get("content_type"), path):
+        return 200, {"ok": True, "output": item, "content": None,
+                     "preview": None, "truncated": False,
+                     "preview_truncated": False, "metadata_only": True}
+    size = os.path.getsize(path)
+    with open(path, "rb") as f:
+        if tail and size > CONTENT_CAP:
+            f.seek(size - CONTENT_CAP)
+            data = f.read()
+            truncated = True
+            content = data.decode("utf-8", "replace")
+            preview_truncated = len(data) > PREVIEW_CAP
+            preview = data[:PREVIEW_CAP].decode("utf-8", "replace")
+            return 200, {"ok": True, "output": item, "content": content,
+                         "preview": preview, "truncated": truncated,
+                         "preview_truncated": preview_truncated,
+                         "metadata_only": False, "tail": True}
+        data = f.read(CONTENT_CAP + 1)
+    content, preview, truncated, preview_truncated = _bounded_text(data)
+    return 200, {"ok": True, "output": item, "content": content,
+                 "preview": preview, "truncated": truncated,
+                 "preview_truncated": preview_truncated,
+                 "metadata_only": False}
+
+def output_content(task_id, output_id):
+    """Resolve one output id for one task and serve its content.
+    Returns (http_status, payload). The id resolves only against
+    records belonging to this task — an id minted by another task is
+    a 404 here, and no part of the id is ever treated as a path."""
+    con = _con()
+    row = con.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+    if row is None:
+        con.close()
+        return 404, {"ok": False, "error": "task not found"}
+    task = dict(row)
+    kind, _, rest = (output_id or "").partition(":")
+    if kind == "art":
+        run_id, _, idx = rest.rpartition(":")
+        run_row = con.execute(
+            "SELECT * FROM task_runs WHERE task_id = ? AND id = ?",
+            (task_id, run_id)).fetchone()
+        if run_row is None:
+            con.close()
+            return 404, {"ok": False, "error": "output not found"}
+        run = dict(run_row)
+        meta = _parse_meta(run.get("metadata"))
+        arts = meta.get("artifacts")
+        try:
+            i = int(idx)
+        except ValueError:
+            i = -1
+        if not isinstance(arts, list) or not (0 <= i < len(arts)) \
+                or not isinstance(arts[i], str):
+            con.close()
+            return 404, {"ok": False, "error": "output not found"}
+        items = [it for it in _run_output_items(task, run)
+                 if it["id"] == output_id]
+        con.close()
+        if not items:
+            return 404, {"ok": False, "error": "output not found"}
+        roots = [r for r in (task.get("workspace_path"),) if r] + \
+            [WORKSPACES_ROOT, LOG_ROOT, ATTACH_ROOT]
+        return _serve_file(items[0], arts[i], roots)
+    if kind == "sum":
+        run_row = con.execute(
+            "SELECT * FROM task_runs WHERE task_id = ? AND id = ?",
+            (task_id, rest)).fetchone()
+        con.close()
+        if run_row is None:
+            return 404, {"ok": False, "error": "output not found"}
+        run = dict(run_row)
+        text = _run_text(run, _parse_meta(run.get("metadata")))
+        items = [it for it in _run_output_items(task, run)
+                 if it["id"] == output_id]
+        if not text or not items:
+            return 404, {"ok": False, "error": "output not found"}
+        content, preview, truncated, preview_truncated = \
+            _bounded_text(text.encode("utf-8", "replace"))
+        return 200, {"ok": True, "output": items[0], "content": content,
+                     "preview": preview, "truncated": truncated,
+                     "preview_truncated": preview_truncated,
+                     "metadata_only": False}
+    if kind == "log":
+        if rest != task_id:
+            con.close()
+            return 404, {"ok": False, "error": "output not found"}
+        con.close()
+        item = _log_item(task)
+        if item is None:
+            return 410, {"ok": False,
+                         "error": "output file no longer exists",
+                         "output": {"id": output_id, "task_id": task_id,
+                                    "kind": "log", "available": False}}
+        return _serve_file(item, os.path.join(LOG_ROOT, task_id + ".log"),
+                           [LOG_ROOT], tail=True)
+    if kind == "att":
+        try:
+            att_row = con.execute(
+                "SELECT * FROM task_attachments WHERE task_id = ? AND id = ?",
+                (task_id, rest)).fetchone()
+        except sqlite3.Error:
+            att_row = None
+        if att_row is None:
+            con.close()
+            return 404, {"ok": False, "error": "output not found"}
+        items = _attachment_items(con, task)
+        con.close()
+        item = next((it for it in items if it["id"] == output_id), None)
+        if item is None:
+            return 404, {"ok": False, "error": "output not found"}
+        return _serve_file(item, dict(att_row).get("stored_path") or "",
+                           [ATTACH_ROOT])
+    con.close()
+    return 404, {"ok": False, "error": "output not found"}
 
 def run_kanban(args, timeout=90):
     """Run a supported `hermes kanban` CLI verb (argv form, never a shell
@@ -303,6 +712,23 @@ class H(BaseHTTPRequestHandler):
             self._json({"ok": True, **board()})
         elif u.path == "/api/agents":
             self._json({"ok": True, "agents": agents()})
+        elif u.path == "/api/events":
+            try:
+                limit = int(q.get("limit", ["100"])[0])
+            except ValueError:
+                limit = 100
+            try:
+                before = int(q.get("before", [""])[0]) if q.get("before", [""])[0] else None
+            except ValueError:
+                before = None
+            self._json({"ok": True, **board_events(limit, before)})
+        elif u.path == "/api/outputs":
+            try:
+                limit = int(q.get("limit", ["100"])[0])
+            except ValueError:
+                limit = 100
+            before = q.get("before", [""])[0] or None
+            self._json({"ok": True, **board_outputs(limit, before)})
         elif u.path.startswith("/api/task/"):
             parts = [p for p in u.path.split("/") if p]
             task_id = parts[2] if len(parts) >= 3 else ""
@@ -336,6 +762,16 @@ class H(BaseHTTPRequestHandler):
                     self._json({"ok": False, "error": "task not found"}, 404)
                 else:
                     self._json({"ok": True, "comments": task_comments(task_id)})
+            elif sub == "outputs":
+                if len(parts) >= 5:
+                    code, payload = output_content(task_id, unquote(parts[4]))
+                    self._json(payload, code)
+                else:
+                    items = task_outputs(task_id)
+                    if items is None:
+                        self._json({"ok": False, "error": "task not found"}, 404)
+                    else:
+                        self._json({"ok": True, "outputs": items})
             else:
                 self._json({"ok": False, "error": "not found"}, 404)
         elif u.path == "/api/health":
