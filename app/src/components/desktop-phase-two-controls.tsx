@@ -1,20 +1,23 @@
 import { useEffect, useState, useRef, type FormEvent } from 'react';
-import { Archive, CheckCircle2, MessageSquare, ShieldAlert, UserRound, RotateCcw } from 'lucide-react';
+import { Archive, CheckCircle2, MessageSquare, ShieldAlert, UserRound, RotateCcw, Square } from 'lucide-react';
 import type { HermesAgent, HermesCapabilities, HermesRequestStatus } from '../lib/hermes-types';
-import type { DesktopCreateTaskInput, DesktopWriteAdapter } from '../lib/desktop-adapter';
+import type { DesktopCreateTaskInput, DesktopStopEvidence, DesktopWriteAdapter } from '../lib/desktop-adapter';
 import { IdempotencyKeyLease } from '../lib/idempotency-key';
 
 export type DesktopActionResult = 'success' | 'cancelled' | 'failed';
 
+export type DesktopActionSuccessMessage = string | ((result: unknown) => string);
+
 export type DesktopActionPerformer = (
   action: () => Promise<unknown>,
   confirmation: string,
-  successMessage: string,
+  successMessage: DesktopActionSuccessMessage,
 ) => Promise<DesktopActionResult>;
 
 type DesktopPhaseTwoControlsProps = {
   source: 'demo' | 'desktop';
   isLive: boolean;
+  stopEnabled: boolean;
   capabilities: HermesCapabilities['requests'];
   requestId: string;
   requestStatus: HermesRequestStatus;
@@ -28,6 +31,7 @@ type DesktopPhaseTwoControlsProps = {
 export function DesktopPhaseTwoControls({
   source,
   isLive,
+  stopEnabled,
   capabilities,
   requestId,
   requestStatus,
@@ -46,18 +50,18 @@ export function DesktopPhaseTwoControls({
 
   const awaitingReview = requestStatus === 'blocked' && Boolean(reviewReason?.trim());
   const canHold = capabilities.block && ['triage', 'todo', 'ready'].includes(requestStatus);
-  const canRetry = capabilities.block && requestStatus === 'blocked' && !awaitingReview;
+  const canRetry = capabilities.unblock && requestStatus === 'blocked' && !awaitingReview;
   const canWithdraw = capabilities.archive && !['archived', 'done'].includes(requestStatus);
   const canReassign = capabilities.reassign && agents.length > 0;
   const canComment = capabilities.comment;
   const hasActions = awaitingReview
-    ? canComment || capabilities.block
-    : canHold || canRetry || canWithdraw || canReassign || canComment;
+    ? canComment || capabilities.unblock
+    : canHold || canRetry || canWithdraw || canReassign || canComment || (stopEnabled && requestStatus === 'running');
 
   const runAction = async (
     action: () => Promise<unknown>,
     confirmation: string,
-    successMessage: string,
+    successMessage: DesktopActionSuccessMessage,
   ): Promise<DesktopActionResult> => {
     if (busy) return 'failed';
     setBusy(true);
@@ -112,7 +116,7 @@ export function DesktopPhaseTwoControls({
           <div className="panel-content">
             <p className="review-reason" data-testid="phase2-review-reason">{reviewReason}</p>
             {canComment && <CommentComposer value={comment} onChange={setComment} onSubmit={submitComment} disabled={busy} />}
-            {capabilities.block && <button
+            {capabilities.unblock && <button
               className="btn btn-primary"
               type="button"
               disabled={busy}
@@ -144,6 +148,20 @@ export function DesktopPhaseTwoControls({
                 <ShieldAlert size={14} /> Hold
               </button>
             </form>}
+            {requestStatus === 'running' && stopEnabled && <button
+              className="btn btn-stop"
+              type="button"
+              disabled={busy}
+              onClick={() => void runAction(
+                () => adapter.stop(requestId),
+                'Stop this running worker? Stop terminates the running worker; Hold only pauses the task and does not stop the worker.',
+                (result) => {
+                  const evidence = result as DesktopStopEvidence;
+                  return `Stop evidence: termination method ${evidence.terminationMethod}; final status ${evidence.finalStatus}.`;
+                },
+              )}
+              data-testid="phase2-action-stop"
+            ><Square size={13} fill="currentColor" /> Stop worker</button>}
             {canRetry && <button
               className="btn"
               type="button"

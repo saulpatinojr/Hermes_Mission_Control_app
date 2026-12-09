@@ -33,11 +33,17 @@ export type DesktopCreateTaskInput = {
   idempotencyKey: string;
 };
 
+export type DesktopStopEvidence = {
+  terminationMethod: string;
+  finalStatus: string;
+};
+
 export interface DesktopWriteAdapter {
   createTask(input: DesktopCreateTaskInput): Promise<string>;
   comment(taskId: string, text: string, author: string): Promise<void>;
   block(taskId: string, reason: string): Promise<void>;
   unblock(taskId: string): Promise<void>;
+  stop(taskId: string): Promise<DesktopStopEvidence>;
   assign(taskId: string, assignee: string): Promise<void>;
   archive(taskId: string): Promise<void>;
 }
@@ -199,6 +205,24 @@ function assertWriteSuccess(payload: unknown, action: string): void {
   if (isRecord(payload) && payload.ok === false) {
     throw new Error(nonEmptyString(payload.error) ?? `Bridge rejected ${action}.`);
   }
+}
+
+function mapStopEvidence(payload: unknown): DesktopStopEvidence {
+  if (!isRecord(payload)) throw new Error('Bridge stop response was not a JSON object.');
+  const evidence = isRecord(payload.evidence) ? payload.evidence : payload;
+  const termination = isRecord(evidence.termination) ? evidence.termination : {};
+  const task = isRecord(payload.task) ? payload.task : {};
+  const terminationMethod = nonEmptyString(firstValue(evidence, [
+    'termination_method', 'terminationMethod', 'worker_termination_method',
+  ])) ?? nonEmptyString(firstValue(termination, ['method', 'name']));
+  const finalStatus = nonEmptyString(firstValue(evidence, ['final_status', 'finalStatus']))
+    ?? nonEmptyString(task.status)
+    ?? nonEmptyString(payload.final_status)
+    ?? nonEmptyString(payload.status);
+  if (!terminationMethod || !finalStatus) {
+    throw new Error('Bridge stop response did not include termination method and final status evidence.');
+  }
+  return { terminationMethod, finalStatus };
 }
 
 function mapBridgeRun(run: Record<string, unknown>, requestId: string, index: number): HermesRun {
@@ -405,9 +429,9 @@ function readCachedBoard(baseUrl: string): CachedBoard | null {
 }
 
 const capabilities: HermesCapabilities = {
-  requests: { read: true, create: false, comment: true, reassign: false, block: false, complete: false, archive: false },
+  requests: { read: true, create: false, comment: true, reassign: false, block: true, unblock: false, complete: false, archive: false },
   agents: { list: true, status: true, activity: true },
-  execution: { history: true, cancel: false, events: true },
+  execution: { history: true, cancel: false, stop: false, events: true },
   outputs: { list: false, preview: false, approve: false },
 };
 
@@ -642,6 +666,12 @@ export class DesktopAdapter implements HermesAdapter, DesktopWriteAdapter {
   async unblock(taskId: string): Promise<void> {
     const payload = await this.postJson(`/api/tasks/${encodeURIComponent(taskId)}/unblock`);
     assertWriteSuccess(payload, 'unblock');
+  }
+
+  async stop(taskId: string): Promise<DesktopStopEvidence> {
+    const payload = await this.postJson(`/api/tasks/${encodeURIComponent(taskId)}/stop`);
+    assertWriteSuccess(payload, 'stop');
+    return mapStopEvidence(payload);
   }
 
   async assign(taskId: string, assignee: string): Promise<void> {

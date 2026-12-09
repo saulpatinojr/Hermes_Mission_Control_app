@@ -12,6 +12,7 @@ const allRequestWrites: HermesCapabilities['requests'] = {
   comment: true,
   reassign: true,
   block: true,
+  unblock: true,
   complete: false,
   archive: true,
 };
@@ -22,6 +23,7 @@ const noRequestWrites: HermesCapabilities['requests'] = {
   comment: false,
   reassign: false,
   block: false,
+  unblock: false,
   complete: false,
   archive: false,
 };
@@ -29,6 +31,11 @@ const noRequestWrites: HermesCapabilities['requests'] = {
 const commentOnlyRequestWrites: HermesCapabilities['requests'] = {
   ...noRequestWrites,
   comment: true,
+};
+
+const holdAndCommentRequestWrites: HermesCapabilities['requests'] = {
+  ...commentOnlyRequestWrites,
+  block: true,
 };
 
 const agents: HermesAgent[] = [
@@ -40,6 +47,7 @@ const adapter: DesktopWriteAdapter = {
   comment: vi.fn(async () => undefined),
   block: vi.fn(async () => undefined),
   unblock: vi.fn(async () => undefined),
+  stop: vi.fn(async () => ({ terminationMethod: 'reclaim_then_block', finalStatus: 'blocked' })),
   assign: vi.fn(async () => undefined),
   archive: vi.fn(async () => undefined),
 };
@@ -51,6 +59,7 @@ describe('Phase 2 control visibility', () => {
     const html = renderToStaticMarkup(createElement(DesktopPhaseTwoControls, {
       source: 'desktop',
       isLive: true,
+      stopEnabled: false,
       capabilities: noRequestWrites,
       requestId: 'task-1',
       requestStatus: 'todo',
@@ -78,6 +87,7 @@ describe('Phase 2 control visibility', () => {
     const html = renderToStaticMarkup(createElement(DesktopPhaseTwoControls, {
       source: 'desktop',
       isLive: true,
+      stopEnabled: false,
       capabilities: commentOnlyRequestWrites,
       requestId: 'task-1',
       requestStatus: 'todo',
@@ -98,6 +108,94 @@ describe('Phase 2 control visibility', () => {
     expect(html).not.toContain('phase2-new-request');
   });
 
+  it('renders Hold while keeping Stop and the other disabled write controls hidden', () => {
+    const html = renderToStaticMarkup(createElement(DesktopPhaseTwoControls, {
+      source: 'desktop',
+      isLive: true,
+      stopEnabled: false,
+      capabilities: holdAndCommentRequestWrites,
+      requestId: 'task-1',
+      requestStatus: 'todo',
+      requestAssignee: 'editor',
+      agents,
+      adapter,
+      perform,
+    }));
+
+    expect(html).toContain('phase2-action-hold');
+    expect(html).toContain('phase2-action-comment');
+    expect(html).not.toContain('phase2-action-stop');
+    expect(html).not.toContain('phase2-action-retry');
+    expect(html).not.toContain('phase2-action-approve-resume');
+    expect(html).not.toContain('phase2-action-reassign');
+    expect(html).not.toContain('phase2-action-withdraw');
+  });
+
+  it('does not render Stop for a running task while the Stop capability is false', () => {
+    const html = renderToStaticMarkup(createElement(DesktopPhaseTwoControls, {
+      source: 'desktop',
+      isLive: true,
+      stopEnabled: false,
+      capabilities: holdAndCommentRequestWrites,
+      requestId: 'task-running',
+      requestStatus: 'running',
+      requestAssignee: 'editor',
+      agents,
+      adapter,
+      perform,
+    }));
+
+    expect(html).toContain('phase2-action-comment');
+    expect(html).not.toContain('phase2-action-stop');
+    expect(html).not.toContain('phase2-action-hold');
+    expect(html).not.toContain('phase2-action-retry');
+    expect(html).not.toContain('phase2-action-approve-resume');
+    expect(html).not.toContain('phase2-action-reassign');
+    expect(html).not.toContain('phase2-action-withdraw');
+  });
+
+  it('renders Stop as a distinct action only when the Stop capability is enabled', () => {
+    const html = renderToStaticMarkup(createElement(DesktopPhaseTwoControls, {
+      source: 'desktop',
+      isLive: true,
+      stopEnabled: true,
+      capabilities: holdAndCommentRequestWrites,
+      requestId: 'task-running',
+      requestStatus: 'running',
+      requestAssignee: 'editor',
+      agents,
+      adapter,
+      perform,
+    }));
+
+    expect(html).toContain('phase2-action-stop');
+    expect(html).toContain('btn-stop');
+    expect(html).not.toContain('phase2-action-hold');
+  });
+
+  it('keeps Approve & resume hidden for review-required tasks while unblock is unsupported', () => {
+    const html = renderToStaticMarkup(createElement(DesktopPhaseTwoControls, {
+      source: 'desktop',
+      isLive: true,
+      stopEnabled: false,
+      capabilities: holdAndCommentRequestWrites,
+      requestId: 'task-review',
+      requestStatus: 'blocked',
+      requestAssignee: 'editor',
+      reviewReason: 'Owner approval is needed.',
+      agents,
+      adapter,
+      perform,
+    }));
+
+    expect(html).toContain('Awaiting review');
+    expect(html).toContain('phase2-action-comment');
+    expect(html).not.toContain('phase2-action-approve-resume');
+    expect(html).not.toContain('phase2-action-stop');
+    expect(html).not.toContain('phase2-action-withdraw');
+    expect(html).not.toContain('phase2-action-reassign');
+  });
+
   it('reuses an idempotency key until the submission is acknowledged and reset', () => {
     const generate = vi.fn().mockReturnValueOnce('submission-1').mockReturnValueOnce('submission-2');
     const lease = new IdempotencyKeyLease(generate);
@@ -114,6 +212,7 @@ describe('Phase 2 control visibility', () => {
     const detailHtml = renderToStaticMarkup(createElement(DesktopPhaseTwoControls, {
       source: 'demo',
       isLive: true,
+      stopEnabled: true,
       capabilities: allRequestWrites,
       requestId: 'req-demo',
       requestStatus: 'todo',
@@ -140,6 +239,7 @@ describe('Phase 2 control visibility', () => {
     const detailHtml = renderToStaticMarkup(createElement(DesktopPhaseTwoControls, {
       source: 'desktop',
       isLive: false,
+      stopEnabled: true,
       capabilities: allRequestWrites,
       requestId: 'task-1',
       requestStatus: 'todo',
@@ -165,6 +265,7 @@ describe('Phase 2 control visibility', () => {
     const html = renderToStaticMarkup(createElement(DesktopPhaseTwoControls, {
       source: 'desktop',
       isLive: true,
+      stopEnabled: true,
       capabilities: allRequestWrites,
       requestId: 'task-1',
       requestStatus: 'blocked',

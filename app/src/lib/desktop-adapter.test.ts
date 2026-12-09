@@ -236,9 +236,9 @@ describe('DesktopAdapter connection states and capabilities', () => {
     const capabilities = await createAdapter().getCapabilities();
 
     expect(capabilities).toEqual({
-      requests: { read: true, create: false, comment: true, reassign: false, block: false, complete: false, archive: false },
+      requests: { read: true, create: false, comment: true, reassign: false, block: true, unblock: false, complete: false, archive: false },
       agents: { list: true, status: true, activity: true },
-      execution: { history: true, cancel: false, events: true },
+      execution: { history: true, cancel: false, stop: false, events: true },
       outputs: { list: false, preview: false, approve: false },
     });
   });
@@ -408,11 +408,33 @@ describe('DesktopAdapter Phase 2 write methods', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it('posts Stop without a body and maps termination method and final status evidence', async () => {
+    const fetchMock = stubFetch(async () => jsonResponse({
+      ok: true,
+      evidence: {
+        termination_method: 'reclaim_then_block',
+        final_status: 'blocked',
+      },
+    }));
+
+    const evidence = await createAdapter().stop('task-42');
+
+    expect(evidence).toEqual({
+      terminationMethod: 'reclaim_then_block',
+      finalStatus: 'blocked',
+    });
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe(`${bridgeUrl}/api/tasks/task-42/stop`);
+    expect(fetchMock.mock.calls[0]?.[1]?.method).toBe('POST');
+    expect(fetchMock.mock.calls[0]?.[1]?.body).toBeUndefined();
+    expect(new Headers(fetchMock.mock.calls[0]?.[1]?.headers).get('X-Bridge-Token')).toBe('test-bridge-token');
+  });
+
   const writeMethods: Array<{ name: string; invoke: (adapter: DesktopAdapter) => Promise<unknown> }> = [
     { name: 'createTask', invoke: (adapter) => adapter.createTask({ title: 'Task', assignee: 'writer', idempotencyKey: 'retry-key' }) },
     { name: 'comment', invoke: (adapter) => adapter.comment('task-1', 'Note', 'Mission Control') },
     { name: 'block', invoke: (adapter) => adapter.block('task-1', 'Hold') },
     { name: 'unblock', invoke: (adapter) => adapter.unblock('task-1') },
+    { name: 'stop', invoke: (adapter) => adapter.stop('task-1') },
     { name: 'assign', invoke: (adapter) => adapter.assign('task-1', 'writer') },
     { name: 'archive', invoke: (adapter) => adapter.archive('task-1') },
   ];

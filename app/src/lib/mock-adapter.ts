@@ -18,9 +18,9 @@ import type {
 const now = '2025-02-18T14:30:00.000Z';
 
 const capabilities: HermesCapabilities = {
-  requests: { read: true, create: true, comment: true, reassign: true, block: true, complete: true, archive: false },
+  requests: { read: true, create: true, comment: true, reassign: true, block: true, unblock: true, complete: true, archive: false },
   agents: { list: true, status: true, activity: true },
-  execution: { history: true, cancel: false, events: true },
+  execution: { history: true, cancel: false, stop: false, events: true },
   outputs: { list: true, preview: true, approve: false },
 };
 

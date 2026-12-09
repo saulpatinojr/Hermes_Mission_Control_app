@@ -105,6 +105,7 @@ export type HermesCapabilities = {
     comment: boolean;
     reassign: boolean;
     block: boolean;
+    unblock: boolean;
     complete: boolean;
     archive: boolean;
   };
@@ -116,6 +117,7 @@ export type HermesCapabilities = {
   execution: {
     history: boolean;
     cancel: boolean;
+    stop: boolean;
     events: boolean;
   };
   outputs: {

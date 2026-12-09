@@ -12,7 +12,7 @@ import {
 } from './lib/desktop-adapter';
 import {
   DesktopNewRequestForm, DesktopPhaseTwoControls,
-  type DesktopActionPerformer, type DesktopActionResult,
+  type DesktopActionPerformer, type DesktopActionResult, type DesktopActionSuccessMessage,
 } from './components/desktop-phase-two-controls';
 import type {
   HermesAdapter, HermesAgent, HermesCapabilities, HermesComment, HermesDemoActions, HermesEnvironment,
@@ -138,13 +138,17 @@ function App() {
   const performDesktopAction = useCallback<DesktopActionPerformer>(async (action, confirmation, successMessage): Promise<DesktopActionResult> => {
     if (source !== 'desktop' || !window.confirm(confirmation)) return 'cancelled';
     try {
-      await action();
+      const actionResult = await action();
+      const formatMessage = (message: DesktopActionSuccessMessage) =>
+        typeof message === 'function' ? message(actionResult) : message;
       const refreshed = await workspace.refresh();
       if (refreshed) {
-        showToast(successMessage);
+        showToast(formatMessage(successMessage));
         return 'success';
       }
-      showToast('The bridge accepted the action, but refreshing state failed. Check the connection before retrying.');
+      showToast(typeof successMessage === 'function'
+        ? `${formatMessage(successMessage)} Bridge state refresh failed; check the connection.`
+        : 'The bridge accepted the action, but refreshing state failed. Check the connection before retrying.');
       return 'failed';
     } catch (reason) {
       showToast(reason instanceof Error ? reason.message : 'The bridge action failed.');
@@ -658,6 +662,7 @@ function RequestDetailPage({
       <DesktopPhaseTwoControls
         source={source}
         isLive={isLive}
+        stopEnabled={capabilities.execution.stop}
         capabilities={capabilities.requests}
         requestId={request.id}
         requestStatus={request.status}
@@ -742,7 +747,7 @@ function RequestDetailPage({
           </section>
         </div>
         <aside className="stack">
-          <section className="panel">
+          {source === 'demo' && <section className="panel">
             <div className="panel-heading"><div className="panel-title">Controls</div><ShieldAlert size={14} color="#d8ad71" /></div>
             <div className="panel-content">
               <form onSubmit={reassign}>
@@ -758,7 +763,7 @@ function RequestDetailPage({
               <div className="section-label">WORKFLOW</div>
               <div style={{ display: 'grid', gap: 8 }}>
                 {request.status === 'blocked' ? (
-                  <button className="btn" onClick={() => void runAction(block, 'Request unblocked')} disabled={!capabilities.requests.block} data-testid="button-unblock"><CheckCircle2 size={14} /> Unblock request</button>
+                  <button className="btn" onClick={() => void runAction(block, 'Request unblocked')} disabled={!capabilities.requests.unblock} data-testid="button-unblock"><CheckCircle2 size={14} /> Unblock request</button>
                 ) : (
                   <button className="btn" onClick={() => void runAction(block, 'Request blocked')} disabled={!capabilities.requests.block || request.status === 'done' || request.status === 'archived'} data-testid="button-block"><ShieldAlert size={14} /> Block request</button>
                 )}
@@ -766,7 +771,7 @@ function RequestDetailPage({
               </div>
               {(!capabilities.requests.block || !capabilities.requests.complete) && <div className="tiny muted" style={{ marginTop: 10 }}>Unsupported controls are disabled by adapter capabilities.</div>}
             </div>
-          </section>
+          </section>}
           <section className="panel">
             <div className="panel-heading"><div className="panel-title">Attachments</div><span className="metric">{request.attachments.length}</span></div>
             <div className="panel-content">
