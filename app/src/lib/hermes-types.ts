@@ -96,6 +96,20 @@ export type HermesOutput = {
   requestId: string;
   status: 'draft' | 'ready' | 'approved';
   preview: string;
+  available: boolean;
+  kind: 'file' | 'text' | 'log' | 'attachment';
+  contentType: string;
+  size: number | null;
+  createdAt: string;
+};
+
+export type HermesOutputContent = {
+  content: string | null;
+  preview: string | null;
+  truncated: boolean;
+  previewTruncated: boolean;
+  metadataOnly: boolean;
+  missing: boolean;
 };
 
 export type HermesCapabilities = {

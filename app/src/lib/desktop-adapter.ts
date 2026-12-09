@@ -6,6 +6,7 @@ import type {
   HermesEnvironment,
   HermesHealth,
   HermesOutput,
+  HermesOutputContent,
   HermesRequest,
   HermesRequestStatus,
   HermesRun,
@@ -686,7 +687,138 @@ export class DesktopAdapter implements HermesAdapter, DesktopWriteAdapter {
   }
 
   async listOutputs(): Promise<HermesOutput[]> {
-    return [];
+    const items: Record<string, unknown>[] = [];
+    const runCache = new Map<string, Promise<HermesRun[]>>();
+    let before: string | null = null;
+
+    for (let page = 0; page < 10; page += 1) {
+      const query = new URLSearchParams({ limit: '100' });
+      if (before !== null) query.set('before', before);
+      const payload = await this.fetchJson(`/api/outputs?${query.toString()}`, true);
+      if (!isRecord(payload) || payload.ok !== true) {
+        throw new Error('Bridge /api/outputs response is invalid.');
+      }
+      items.push(...responseArray(payload, 'outputs', '/api/outputs'));
+      if (payload.next_before === null) {
+        return this.mapBridgeOutputItems(items, runCache);
+      }
+      if (typeof payload.next_before !== 'string') {
+        throw new Error('Bridge /api/outputs response has an invalid next_before cursor.');
+      }
+      before = payload.next_before;
+    }
+
+    throw new Error('Bridge /api/outputs exceeded the 10-page limit.');
+  }
+
+  async listTaskOutputs(requestId: string): Promise<HermesOutput[] | null> {
+    try {
+      const payload = await this.fetchJson(`/api/task/${encodeURIComponent(requestId)}/outputs`, true);
+      if (!isRecord(payload) || payload.ok !== true) {
+        throw new Error('Bridge /api/task/:id/outputs response is invalid.');
+      }
+      const items = responseArray(payload, 'outputs', '/api/task/:id/outputs');
+      return this.mapBridgeOutputItems(items, new Map<string, Promise<HermesRun[]>>());
+    } catch (error) {
+      if (error instanceof BridgeHttpError && error.status === 404) return null;
+      throw error;
+    }
+  }
+
+  async getOutputContent(requestId: string, outputId: string): Promise<HermesOutputContent> {
+    try {
+      const payload = await this.fetchJson(
+        `/api/task/${encodeURIComponent(requestId)}/outputs/${encodeURIComponent(outputId)}`,
+        true,
+      );
+      if (!isRecord(payload) || payload.ok !== true) {
+        throw new Error('Bridge output content response is invalid.');
+      }
+      if (
+        (payload.content !== null && typeof payload.content !== 'string')
+        || (payload.preview !== null && typeof payload.preview !== 'string')
+        || typeof payload.truncated !== 'boolean'
+        || typeof payload.preview_truncated !== 'boolean'
+        || typeof payload.metadata_only !== 'boolean'
+      ) {
+        throw new Error('Bridge output content response is invalid.');
+      }
+      return {
+        content: payload.content,
+        preview: payload.preview,
+        truncated: payload.truncated,
+        previewTruncated: payload.preview_truncated,
+        metadataOnly: payload.metadata_only,
+        missing: false,
+      };
+    } catch (error) {
+      if (error instanceof BridgeHttpError && error.status === 410) {
+        return {
+          content: null,
+          preview: null,
+          truncated: false,
+          previewTruncated: false,
+          metadataOnly: false,
+          missing: true,
+        };
+      }
+      throw error;
+    }
+  }
+
+  private async mapBridgeOutputItems(
+    items: Record<string, unknown>[],
+    runCache: Map<string, Promise<HermesRun[]>>,
+  ): Promise<HermesOutput[]> {
+    return Promise.all(items.map(async (item) => {
+      const id = nonEmptyString(item.id);
+      const requestId = nonEmptyString(item.task_id);
+      const title = nonEmptyString(item.title);
+      const kind = item.kind;
+      const contentType = nonEmptyString(item.content_type);
+      const createdAt = timestampString(item.created_at);
+      const runId = item.run_id;
+      const size = item.size;
+      if (
+        !id
+        || !requestId
+        || !title
+        || (kind !== 'file' && kind !== 'text' && kind !== 'log' && kind !== 'attachment')
+        || !contentType
+        || !createdAt
+        || typeof item.available !== 'boolean'
+        || (runId !== null && (typeof runId !== 'number' || !Number.isFinite(runId)))
+        || (size !== null && (typeof size !== 'number' || !Number.isFinite(size)))
+      ) {
+        throw new Error('Bridge output item is invalid.');
+      }
+
+      const parentRequest = this.requests.find((request) => request.id === requestId);
+      let producingAgent: string | undefined;
+      if (runId !== null) {
+        let runsPromise = runCache.get(requestId);
+        if (!runsPromise) {
+          runsPromise = this.listRuns(requestId);
+          runCache.set(requestId, runsPromise);
+        }
+        const run = (await runsPromise).find((candidate) => candidate.id === String(runId));
+        producingAgent = run?.profile;
+      }
+
+      return {
+        id,
+        title,
+        producingAgent: producingAgent ?? parentRequest?.assignee ?? 'Unknown',
+        requestId,
+        status: parentRequest?.status === 'done' ? 'ready' : 'draft',
+        preview: '',
+        available: item.available,
+        kind,
+        contentType,
+        size,
+        createdAt,
+      };
+    }));
   }
 
   private async postJson(path: string, body?: Record<string, unknown>): Promise<unknown> {

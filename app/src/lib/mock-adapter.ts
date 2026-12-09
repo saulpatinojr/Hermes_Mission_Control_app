@@ -96,10 +96,17 @@ const outputs: HermesOutput[] = [
   {
     id: 'out-runway', title: 'Leave the next person a runway', producingAgent: 'writer', requestId: 'req-writer', status: 'draft',
     preview: 'A good handoff does more than announce that work moved. It gives the next person a runway: enough context to understand what changed, enough confidence to know what is solid, and one clear first step.\\n\\nTry this: “The signup review is ready. I checked the mobile flow and the copy is final. The open question is pricing language; please confirm with Jo before sending the test.”',
+    available: true, kind: 'text', contentType: 'text/plain', size: null, createdAt: '2025-02-18T11:42:00.000Z',
   },
   {
     id: 'out-field-notes', title: 'A field note on work that waits', producingAgent: 'default', requestId: 'req-triage', status: 'draft',
     preview: 'When work has to wait, make the wait legible. Name what is blocked, who or what can unblock it, and the last safe thing someone can do in the meantime. A queue becomes easier to trust when “waiting” is a real state with a next move.',
+    available: true, kind: 'text', contentType: 'text/plain', size: null, createdAt: '2025-02-18T13:04:00.000Z',
+  },
+  {
+    id: 'out-missing-note', title: 'The margin note that wandered off', producingAgent: 'writer', requestId: 'req-writer', status: 'draft',
+    preview: '',
+    available: false, kind: 'file', contentType: 'text/markdown', size: 2048, createdAt: '2025-02-18T11:40:00.000Z',
   },
 ];
 

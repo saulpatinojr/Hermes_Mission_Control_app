@@ -21,7 +21,17 @@ describe('MockAdapter', () => {
 
     expect(requests).toHaveLength(8);
     expect(agents.map(({ name }) => name)).toEqual(['strategist', 'writer', 'editor', 'social', 'default']);
-    expect(outputs).toHaveLength(2);
+    expect(outputs).toHaveLength(3);
+    expect(outputs.filter((output) => output.available)).toHaveLength(2);
+    expect(outputs.find((output) => !output.available)).toMatchObject({
+      kind: 'file',
+      available: false,
+      contentType: 'text/markdown',
+      createdAt: expect.any(String),
+    });
+    expect(await adapter.getCapabilities()).toMatchObject({
+      outputs: { list: true, preview: true, approve: false },
+    });
     expect(health).toMatchObject({ state: 'healthy', simulated: true });
     expect(fetchMock).not.toHaveBeenCalled();
   });

@@ -348,6 +348,206 @@ describe('DesktopAdapter task detail endpoints', () => {
   });
 });
 
+describe('DesktopAdapter output endpoints', () => {
+  it('maps board outputs across pages and resolves run profiles with assignee fallback', async () => {
+    const fileOutput = {
+      id: 'art:12:0', task_id: 'req-done', run_id: 41, title: 'Final article',
+      kind: 'file', content_type: 'text/markdown', size: 4200, created_at: 1796724000, available: false,
+    };
+    const textOutput = {
+      id: 'sum:12', task_id: 'req-done', run_id: 42, title: 'Short summary',
+      kind: 'text', content_type: 'text/plain', size: null, created_at: 1796724100, available: true,
+    };
+    const attachmentOutput = {
+      id: 'att:3', task_id: 'req-todo', run_id: null, title: 'Source attachment',
+      kind: 'attachment', content_type: 'application/pdf', size: 800, created_at: 1796724200, available: true,
+    };
+    const missingRunOutput = {
+      id: 'art:missing-run', task_id: 'req-todo', run_id: 99, title: 'Recovered note',
+      kind: 'text', content_type: 'text/plain', size: 120, created_at: 1796724300, available: true,
+    };
+    const fetchMock = stubFetch(async (url) => {
+      const parsed = new URL(url);
+      if (parsed.pathname === '/api/board') {
+        return jsonResponse({ tasks: [
+          { id: 'req-done', title: 'Completed article', status: 'done', assignee: 'strategist' },
+          { id: 'req-todo', title: 'Queued review', status: 'todo', assignee: 'social' },
+        ] });
+      }
+      if (parsed.pathname === '/api/outputs' && !parsed.searchParams.has('before')) {
+        return jsonResponse({ ok: true, outputs: [fileOutput, textOutput], next_before: 'cursor:2' });
+      }
+      if (parsed.pathname === '/api/outputs' && parsed.searchParams.get('before') === 'cursor:2') {
+        return jsonResponse({ ok: true, outputs: [attachmentOutput, missingRunOutput], next_before: null });
+      }
+      if (parsed.pathname === '/api/task/req-done/runs') {
+        return jsonResponse({ ok: true, runs: [
+          { id: 41, task_id: 'req-done', profile: 'writer', status: 'succeeded' },
+          { id: 42, task_id: 'req-done', profile: 'editor', status: 'succeeded' },
+        ] });
+      }
+      if (parsed.pathname === '/api/task/req-todo/runs') return jsonResponse({ ok: true, runs: [] });
+      throw new Error(`Unexpected bridge request: ${url}`);
+    });
+    const adapter = createAdapter();
+    await adapter.listRequests();
+
+    const outputs = await adapter.listOutputs();
+
+    expect(outputs).toHaveLength(4);
+    expect(outputs).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        id: 'art:12:0',
+        title: 'Final article',
+        requestId: 'req-done',
+        producingAgent: 'writer',
+        status: 'ready',
+        preview: '',
+        available: false,
+        kind: 'file',
+        contentType: 'text/markdown',
+        size: 4200,
+        createdAt: '2026-12-08T10:00:00.000Z',
+      }),
+      expect.objectContaining({
+        id: 'sum:12',
+        producingAgent: 'editor',
+        status: 'ready',
+        available: true,
+        kind: 'text',
+        contentType: 'text/plain',
+        size: null,
+      }),
+      expect.objectContaining({
+        id: 'att:3',
+        producingAgent: 'social',
+        status: 'draft',
+        available: true,
+        kind: 'attachment',
+        contentType: 'application/pdf',
+      }),
+      expect.objectContaining({
+        id: 'art:missing-run',
+        producingAgent: 'social',
+        status: 'draft',
+      }),
+    ]));
+    const outputCalls = fetchMock.mock.calls.filter(([url]) => new URL(String(url)).pathname === '/api/outputs');
+    expect(outputCalls).toHaveLength(2);
+    expect(new URL(String(outputCalls[0]?.[0])).search).toBe('?limit=100');
+    expect(new URL(String(outputCalls[1]?.[0])).search).toBe('?limit=100&before=cursor%3A2');
+    expect(fetchMock.mock.calls.filter(([url]) => new URL(String(url)).pathname === '/api/task/req-done/runs')).toHaveLength(1);
+    expect(fetchMock.mock.calls.filter(([url]) => new URL(String(url)).pathname === '/api/task/req-todo/runs')).toHaveLength(1);
+    expect(fetchMock.mock.calls.every(([, init]) => new Headers(init?.headers).get('X-Bridge-Token') === 'test-bridge-token')).toBe(true);
+  });
+
+  it('maps per-task output lists, including log items, and returns null for a missing task', async () => {
+    const logOutput = {
+      id: 'log:t_abc', task_id: 'task/7', run_id: null, title: 'Run log',
+      kind: 'log', content_type: 'text/plain', size: 512, created_at: 1796724000, available: true,
+    };
+    const fetchMock = stubFetch(async (url) => {
+      if (url.endsWith('/api/task/task%2F7/outputs')) return jsonResponse({ ok: true, outputs: [logOutput] });
+      return jsonResponse({ ok: false, error: 'task not found' }, 404);
+    });
+    const adapter = createAdapter();
+
+    const outputs = await adapter.listTaskOutputs('task/7');
+
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe(`${bridgeUrl}/api/task/task%2F7/outputs`);
+    expect(new Headers(fetchMock.mock.calls[0]?.[1]?.headers).get('X-Bridge-Token')).toBe('test-bridge-token');
+    expect(outputs).toEqual([expect.objectContaining({
+      id: 'log:t_abc',
+      requestId: 'task/7',
+      producingAgent: 'Unknown',
+      kind: 'log',
+      preview: '',
+      status: 'draft',
+    })]);
+    await expect(adapter.listTaskOutputs('missing')).resolves.toBeNull();
+  });
+
+  it('encodes output ids and maps bounded text and metadata-only content', async () => {
+    const fetchMock = stubFetchSequence([
+      jsonResponse({
+        ok: true,
+        output: { id: 'art:12:0' },
+        content: 'bounded content',
+        preview: 'bounded preview',
+        truncated: true,
+        preview_truncated: true,
+        metadata_only: false,
+      }),
+      jsonResponse({
+        ok: true,
+        output: { id: 'att:3' },
+        content: null,
+        preview: null,
+        truncated: false,
+        preview_truncated: false,
+        metadata_only: true,
+      }),
+    ]);
+    const adapter = createAdapter();
+
+    await expect(adapter.getOutputContent('task/7', 'art:12:0')).resolves.toEqual({
+      content: 'bounded content',
+      preview: 'bounded preview',
+      truncated: true,
+      previewTruncated: true,
+      metadataOnly: false,
+      missing: false,
+    });
+    await expect(adapter.getOutputContent('task/7', 'att:3')).resolves.toEqual({
+      content: null,
+      preview: null,
+      truncated: false,
+      previewTruncated: false,
+      metadataOnly: true,
+      missing: false,
+    });
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe(`${bridgeUrl}/api/task/task%2F7/outputs/art%3A12%3A0`);
+    expect(new Headers(fetchMock.mock.calls[0]?.[1]?.headers).get('X-Bridge-Token')).toBe('test-bridge-token');
+  });
+
+  it('returns the missing-file result for HTTP 410', async () => {
+    stubFetch(async () => jsonResponse({
+      ok: false,
+      error: 'recorded output file is missing',
+      output: { id: 'art:12:0' },
+    }, 410));
+
+    await expect(createAdapter().getOutputContent('req-1', 'art:12:0')).resolves.toEqual({
+      content: null,
+      preview: null,
+      truncated: false,
+      previewTruncated: false,
+      metadataOnly: false,
+      missing: true,
+    });
+  });
+
+  it.each([403, 404, 503])('throws the bridge error for content HTTP %s', async (status) => {
+    stubFetch(async () => jsonResponse({ ok: false, error: 'output access refused' }, status));
+
+    await expect(createAdapter().getOutputContent('req-1', 'art:12:0')).rejects.toMatchObject({
+      name: 'BridgeHttpError',
+      status,
+      message: `Bridge returned HTTP ${status}: output access refused`,
+    });
+  });
+
+  it('throws when the board-level output list fetch fails', async () => {
+    stubFetch(async () => jsonResponse({ ok: false, error: 'output service unavailable' }, 503));
+
+    await expect(createAdapter().listOutputs()).rejects.toMatchObject({
+      name: 'BridgeHttpError',
+      status: 503,
+      message: 'Bridge returned HTTP 503: output service unavailable',
+    });
+  });
+});
+
 describe('DesktopAdapter Phase 2 write methods', () => {
   it('sends authenticated POST requests with the designed bodies and required idempotency key', async () => {
     const responses = [
