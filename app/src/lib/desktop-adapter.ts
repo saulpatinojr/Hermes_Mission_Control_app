@@ -444,7 +444,7 @@ const capabilities: HermesCapabilities = {
   requests: { read: true, create: true, comment: true, reassign: true, block: true, unblock: true, complete: false, archive: true },
   agents: { list: true, status: true, activity: true },
   execution: { history: true, cancel: false, stop: true, events: true },
-  outputs: { list: false, preview: false, approve: false },
+  outputs: { list: true, preview: true, approve: false },
 };
 
 export class DesktopAdapter implements HermesAdapter, DesktopWriteAdapter {
