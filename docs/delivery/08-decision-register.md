@@ -12,12 +12,10 @@ Per the project's operating rule, this register holds **only** items where advan
 - **Alternatives:** Leave it (a known blind spot over the whole codebase); fold it into a future app-workspace change without a separate decision.
 - **Impact:** Security scanning coverage (G-S4). **Urgency:** Low–Medium — nothing blocking Sprint 1 is being missed today, but the gap should not survive Phase 2.
 
-### D-02 — Bridge credential model (security boundary)
-- **Question:** Approve the target model the hardening design (S1-04) specifies: per-device tokens, header-only auth for the API (retire query-string auth), and the fate of the bridge's built-in status page (keep behind auth, or remove now that the app exists)?
-- **Recommendation:** Per-device tokens + header-only API auth; keep the status page only until Phase 1 acceptance, then remove it. (Phase 1 is now accepted, so removal can be scheduled with implementation.)
-- **Alternatives:** Keep the single shared token with a documented rotation procedure (simpler, weaker); per-device tokens but keep query auth for the page.
-- **Impact:** The only authentication boundary between the private network and the agent ecosystem (G-S1, G-S2). Implementation is a security-boundary change — the design is complete; **implementation does not start without this decision.**
-- **Urgency:** Medium — must be settled before Phase 2 adds write controls.
+### D-02 — Bridge credential model (security boundary) — ✅ DECIDED (December 8, 2026)
+- **Decision:** The project owner approved the bridge credential model: the bridge token moves out of the production launcher into the environment (fail-closed), and the single token — reachable only over the private network — gates both reads and the Phase 2 write controls. This also closes the S1-01 launcher deviation (the repo launcher's environment-variable model becomes the production model).
+- **Impact:** S1-04 hardening implementation and deployment of the Phase 2 bridge write endpoints are unlocked, following the recorded deploy sequence: set the token as an environment variable on the host by an on-machine, value-blind copy; sync the verified bridge implementation and environment-based launcher to production with a dated backup; restart the bridge and re-probe; exercise each write endpoint once against a scratch tenant; then enable the app's capability flags one control at a time, each verified in-app by the project owner.
+- **Note:** The approved model keeps a single token rather than the design's per-device table; per-device tokens remain a documented future hardening option in the S1-04 design, not a blocker for Phase 2.
 
 ### D-03 — Phase 1 acceptance — ✅ DECIDED (December 8, 2026)
 - **Decision:** The project owner signed off Phase 1 to avoid gating Phase 2. Phase 1 is **accepted**, with the named exceptions carried in the acceptance pack (deliverable 10): the R-09 offline leg and the V-03/R-10 PWA install check remain UNVERIFIED, and S1-02 startup automation stays deferred at the owner's word.
