@@ -35,6 +35,12 @@ Per the project's operating rule, this register holds **only** items where advan
 - **Impact:** Phase 4 (Multiple Environments) cannot advance at all without it; the second environment is also the planned always-on host for the bridge and the future phone gateway.
 - **Urgency:** Low for Sprint 1; it is the long pole for Phase 4.
 
+### D-06 — Web Push for notifications (Phase 3 enhancement gate)
+- **Question:** After the Phase 3 in-app notification feed (S3-04) is live, should background Web Push be added so notifications arrive while the app is closed?
+- **Recommendation:** Feed first. Push adds a push key pair (a new credential), an always-on sender component, and a platform permission flow that only the owner can complete on-device; it is an enhancement to R-16, not a requirement for it. Decide once the feed's signal quality is proven in daily use (deliverable 18 §5).
+- **Impact:** Notification reach (R-16) only; nothing else in Phase 3 depends on it.
+- **Urgency:** Low — the V1 feed build (S3-02/S3-04) proceeds without it.
+
 ## Validation gates (owner actions — not decisions; tracked here so they are never lost)
 
 | ID | Validation | Unlocks | State |
