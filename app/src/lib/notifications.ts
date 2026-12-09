@@ -9,7 +9,7 @@ export function deriveNotifications(events: HermesBoardEvent[]): HermesNotificat
 
     if (event.type === 'completed') {
       notificationClass = 'completed';
-    } else if (['crashed', 'gave_up', 'worker_lost', 'protocol_violation'].includes(event.type)) {
+    } else if (['gave_up', 'worker_lost', 'protocol_violation'].includes(event.type)) {
       notificationClass = 'failed';
     } else if (event.type === 'blocked') {
       notificationClass = REVIEW_REQUIRED_PATTERN.test(event.message)

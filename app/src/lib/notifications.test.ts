@@ -28,7 +28,6 @@ describe('deriveNotifications', () => {
       event(24, 'protocol_violation'),
       event(23, 'worker_lost'),
       event(22, 'gave_up'),
-      event(21, 'crashed'),
       event(20, 'blocked'),
       event(19, 'blocked', { message: 'REVIEW-REQUIRED: confirm the release note.' }),
       event(18, 'blocked', { payloadText: '{"reason":"review-required: owner signoff"}' }),
@@ -41,12 +40,24 @@ describe('deriveNotifications', () => {
       [24, 'failed'],
       [23, 'failed'],
       [22, 'failed'],
-      [21, 'failed'],
       [20, 'blocked'],
       [19, 'approval-required'],
       [18, 'approval-required'],
     ]);
     expect(notifications.map(({ id }) => id)).toEqual(events.map(({ id }) => id));
+  });
+
+  it('excludes retryable crashed runs and keeps terminal failures', () => {
+    const notifications = deriveNotifications([
+      event(15, 'crashed'),
+      event(14, 'gave_up'),
+      event(13, 'worker_lost'),
+    ]);
+
+    expect(notifications.map(({ eventId, class: notificationClass }) => [eventId, notificationClass])).toEqual([
+      [14, 'failed'],
+      [13, 'failed'],
+    ]);
   });
 
   it('excludes heartbeat, rate-limited, lifecycle, and unlisted event types', () => {

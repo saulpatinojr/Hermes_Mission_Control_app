@@ -79,14 +79,13 @@ describe('MockAdapter', () => {
     });
   });
 
-  it('provides demo board events through the shared notification derivation path', async () => {
+  it('keeps crashed Demo events in the feed without deriving a notification for them', async () => {
     const { events } = await new MockAdapter().listBoardEvents();
     const notifications = deriveNotifications(events);
 
     expect(events).toHaveLength(6);
     expect(notifications.map(({ class: notificationClass }) => notificationClass)).toEqual([
       'completed',
-      'failed',
       'blocked',
       'approval-required',
     ]);
@@ -96,5 +95,7 @@ describe('MockAdapter', () => {
     });
     expect(events.map(({ type }) => type)).toContain('heartbeat');
     expect(events.map(({ type }) => type)).toContain('rate_limited');
+    expect(events.map(({ type }) => type)).toContain('crashed');
+    expect(notifications.some(({ class: notificationClass }) => notificationClass === 'failed')).toBe(false);
   });
 });
