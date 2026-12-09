@@ -26,6 +26,22 @@ export type DesktopConnectionConfig = {
   token: string;
 };
 
+export type DesktopCreateTaskInput = {
+  title: string;
+  assignee: string;
+  tenant?: string;
+  idempotencyKey: string;
+};
+
+export interface DesktopWriteAdapter {
+  createTask(input: DesktopCreateTaskInput): Promise<string>;
+  comment(taskId: string, text: string, author: string): Promise<void>;
+  block(taskId: string, reason: string): Promise<void>;
+  unblock(taskId: string): Promise<void>;
+  assign(taskId: string, assignee: string): Promise<void>;
+  archive(taskId: string): Promise<void>;
+}
+
 type CachedBoard = {
   fetchedAt: string;
   requests: HermesRequest[];
@@ -43,8 +59,8 @@ type BridgeTask = Record<string, unknown>;
 export class BridgeHttpError extends Error {
   readonly status: number;
 
-  constructor(status: number) {
-    super(`Bridge returned HTTP ${status}.`);
+  constructor(status: number, detail?: string) {
+    super(detail ? `Bridge returned HTTP ${status}: ${detail}` : `Bridge returned HTTP ${status}.`);
     this.name = 'BridgeHttpError';
     this.status = status;
   }
@@ -179,6 +195,12 @@ function responseArray(payload: unknown, key: string, label: string): Record<str
   return values;
 }
 
+function assertWriteSuccess(payload: unknown, action: string): void {
+  if (isRecord(payload) && payload.ok === false) {
+    throw new Error(nonEmptyString(payload.error) ?? `Bridge rejected ${action}.`);
+  }
+}
+
 function mapBridgeRun(run: Record<string, unknown>, requestId: string, index: number): HermesRun {
   const rawStatus = nonEmptyString(firstValue(run, ['status', 'outcome', 'state']))?.toLowerCase();
   const status: HermesRun['status'] = rawStatus === 'queued' || rawStatus === 'pending'
@@ -239,6 +261,7 @@ function mapBridgeTaskDetail(payload: unknown): HermesTaskDetail {
   const request = mapBridgeTask(task);
   const result = readableValue(firstValue(task, ['result', 'result_text', 'output', 'output_text']));
   const failureInfo = readableValue(firstValue(task, ['last_failure_error', 'failure_info', 'failure_reason', 'error_message', 'error']));
+  const blockReason = readableValue(firstValue(task, ['block_reason', 'blocked_reason', 'block_kind']));
   const taskFieldLabels: Array<[string, string]> = [
     ['priority', 'Priority'],
     ['created_by', 'Created by'],
@@ -258,6 +281,7 @@ function mapBridgeTaskDetail(payload: unknown): HermesTaskDetail {
     children: readIdList(payload.children),
     result,
     failureInfo,
+    blockReason,
     taskFields,
     commentCount: countValue(payload.comment_count),
     runCount: countValue(payload.run_count),
@@ -381,13 +405,13 @@ function readCachedBoard(baseUrl: string): CachedBoard | null {
 }
 
 const capabilities: HermesCapabilities = {
-  requests: { read: true, create: false, comment: false, reassign: false, block: false, complete: false },
+  requests: { read: true, create: false, comment: false, reassign: false, block: false, complete: false, archive: false },
   agents: { list: true, status: true, activity: true },
   execution: { history: true, cancel: false, events: true },
   outputs: { list: false, preview: false, approve: false },
 };
 
-export class DesktopAdapter implements HermesAdapter {
+export class DesktopAdapter implements HermesAdapter, DesktopWriteAdapter {
   private readonly config: DesktopConnectionConfig;
   private readonly baseUrl: string;
   private readonly configurationError: string | null;
@@ -577,13 +601,76 @@ export class DesktopAdapter implements HermesAdapter {
       .map((comment, index) => mapBridgeComment(comment, requestId, index));
   }
 
+  async createTask(input: DesktopCreateTaskInput): Promise<string> {
+    const title = input.title.trim();
+    const assignee = input.assignee.trim();
+    const idempotencyKey = input.idempotencyKey.trim();
+    if (!title) throw new Error('A task title is required.');
+    if (!assignee) throw new Error('An assignee is required.');
+    if (!idempotencyKey) throw new Error('An idempotency key is required for task creation.');
+    const payload = await this.postJson('/api/tasks', {
+      title,
+      assignee,
+      ...(input.tenant?.trim() ? { tenant: input.tenant.trim() } : {}),
+      idempotency_key: idempotencyKey,
+    });
+    assertWriteSuccess(payload, 'task creation');
+    const task = isRecord(payload) && isRecord(payload.task) ? payload.task : {};
+    const id = isRecord(payload)
+      ? displayValue(payload.task_id) ?? displayValue(payload.id) ?? displayValue(task.id)
+      : undefined;
+    if (!id) throw new Error('Bridge task creation response did not include a task id.');
+    return id;
+  }
+
+  async comment(taskId: string, text: string, author: string): Promise<void> {
+    if (!text.trim()) throw new Error('A comment is required.');
+    if (!author.trim()) throw new Error('A comment author is required.');
+    const payload = await this.postJson(`/api/tasks/${encodeURIComponent(taskId)}/comment`, {
+      text: text.trim(),
+      author: author.trim(),
+    });
+    assertWriteSuccess(payload, 'comment');
+  }
+
+  async block(taskId: string, reason: string): Promise<void> {
+    if (!reason.trim()) throw new Error('A hold reason is required.');
+    const payload = await this.postJson(`/api/tasks/${encodeURIComponent(taskId)}/block`, { reason: reason.trim() });
+    assertWriteSuccess(payload, 'hold');
+  }
+
+  async unblock(taskId: string): Promise<void> {
+    const payload = await this.postJson(`/api/tasks/${encodeURIComponent(taskId)}/unblock`);
+    assertWriteSuccess(payload, 'unblock');
+  }
+
+  async assign(taskId: string, assignee: string): Promise<void> {
+    if (!assignee.trim()) throw new Error('An assignee is required.');
+    const payload = await this.postJson(`/api/tasks/${encodeURIComponent(taskId)}/assign`, { assignee: assignee.trim() });
+    assertWriteSuccess(payload, 'assignment');
+  }
+
+  async archive(taskId: string): Promise<void> {
+    const payload = await this.postJson(`/api/tasks/${encodeURIComponent(taskId)}/archive`);
+    assertWriteSuccess(payload, 'archive');
+  }
+
   async listOutputs(): Promise<HermesOutput[]> {
     return [];
   }
 
-  private async fetchJson(path: string, authenticated: boolean): Promise<unknown> {
+  private async postJson(path: string, body?: Record<string, unknown>): Promise<unknown> {
+    return this.fetchJson(path, true, {
+      method: 'POST',
+      headers: body ? { 'Content-Type': 'application/json' } : undefined,
+      body: body ? JSON.stringify(body) : undefined,
+    });
+  }
+
+  private async fetchJson(path: string, authenticated: boolean, init: RequestInit = {}): Promise<unknown> {
     if (this.configurationError) throw new Error(this.configurationError);
-    const headers = new Headers({ Accept: 'application/json' });
+    const headers = new Headers(init.headers);
+    headers.set('Accept', 'application/json');
     if (authenticated && this.config.token.trim()) {
       headers.set('X-Bridge-Token', this.config.token.trim());
     }
@@ -591,15 +678,26 @@ export class DesktopAdapter implements HermesAdapter {
     const timeout = window.setTimeout(() => controller.abort(), 8000);
     try {
       const response = await fetch(new URL(path.replace(/^\//, ''), `${this.baseUrl}/`), {
-        method: 'GET',
+        ...init,
+        method: init.method ?? 'GET',
         headers,
         cache: 'no-store',
         credentials: 'omit',
         redirect: 'error',
         signal: controller.signal,
       });
-      if (!response.ok) throw new BridgeHttpError(response.status);
-      return await response.json() as unknown;
+      let payload: unknown;
+      try {
+        payload = await response.json() as unknown;
+      } catch (error) {
+        if (!response.ok) throw new BridgeHttpError(response.status);
+        throw error;
+      }
+      if (!response.ok) {
+        const detail = isRecord(payload) ? nonEmptyString(payload.error) : undefined;
+        throw new BridgeHttpError(response.status, detail);
+      }
+      return payload;
     } finally {
       window.clearTimeout(timeout);
     }

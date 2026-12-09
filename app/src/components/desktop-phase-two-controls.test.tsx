@@ -1,0 +1,157 @@
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it, vi } from 'vitest';
+import type { HermesAgent, HermesCapabilities } from '../lib/hermes-types';
+import type { DesktopWriteAdapter } from '../lib/desktop-adapter';
+import { DesktopNewRequestForm, DesktopPhaseTwoControls } from './desktop-phase-two-controls';
+import { IdempotencyKeyLease } from '../lib/idempotency-key';
+
+const allRequestWrites: HermesCapabilities['requests'] = {
+  read: true,
+  create: true,
+  comment: true,
+  reassign: true,
+  block: true,
+  complete: false,
+  archive: true,
+};
+
+const noRequestWrites: HermesCapabilities['requests'] = {
+  read: true,
+  create: false,
+  comment: false,
+  reassign: false,
+  block: false,
+  complete: false,
+  archive: false,
+};
+
+const agents: HermesAgent[] = [
+  { name: 'editor', role: 'Editorial review', description: 'Reviews drafts.', availability: 'available', currentRequestId: null },
+];
+
+const adapter: DesktopWriteAdapter = {
+  createTask: vi.fn(async () => 'task-1'),
+  comment: vi.fn(async () => undefined),
+  block: vi.fn(async () => undefined),
+  unblock: vi.fn(async () => undefined),
+  assign: vi.fn(async () => undefined),
+  archive: vi.fn(async () => undefined),
+};
+
+const perform = vi.fn(async () => 'success' as const);
+
+describe('Phase 2 control visibility', () => {
+  it('renders no Request Detail controls when Desktop write capabilities are false', () => {
+    const html = renderToStaticMarkup(createElement(DesktopPhaseTwoControls, {
+      source: 'desktop',
+      isLive: true,
+      capabilities: noRequestWrites,
+      requestId: 'task-1',
+      requestStatus: 'todo',
+      requestAssignee: 'editor',
+      agents,
+      adapter,
+      perform,
+    }));
+
+    expect(html).toBe('');
+    expect(html).not.toContain('phase2-control-surface');
+
+    const createHtml = renderToStaticMarkup(createElement(DesktopNewRequestForm, {
+      source: 'desktop',
+      isLive: true,
+      canCreate: noRequestWrites.create,
+      agents,
+      adapter,
+      perform,
+    }));
+    expect(createHtml).toBe('');
+  });
+
+  it('reuses an idempotency key until the submission is acknowledged and reset', () => {
+    const generate = vi.fn().mockReturnValueOnce('submission-1').mockReturnValueOnce('submission-2');
+    const lease = new IdempotencyKeyLease(generate);
+
+    expect(lease.getOrCreate()).toBe('submission-1');
+    expect(lease.getOrCreate()).toBe('submission-1');
+    expect(generate).toHaveBeenCalledTimes(1);
+    lease.reset();
+    expect(lease.getOrCreate()).toBe('submission-2');
+    expect(generate).toHaveBeenCalledTimes(2);
+  });
+
+  it('never renders Phase 2 Request Detail or New Request controls in Demo mode', () => {
+    const detailHtml = renderToStaticMarkup(createElement(DesktopPhaseTwoControls, {
+      source: 'demo',
+      isLive: true,
+      capabilities: allRequestWrites,
+      requestId: 'req-demo',
+      requestStatus: 'todo',
+      requestAssignee: 'editor',
+      agents,
+      adapter,
+      perform,
+    }));
+    const createHtml = renderToStaticMarkup(createElement(DesktopNewRequestForm, {
+      source: 'demo',
+      isLive: true,
+      canCreate: true,
+      agents,
+      adapter,
+      perform,
+    }));
+
+    expect(detailHtml).toBe('');
+    expect(createHtml).toBe('');
+    expect(`${detailHtml}${createHtml}`).not.toContain('phase2-');
+  });
+
+  it('keeps Desktop write controls hidden unless the board connection is LIVE', () => {
+    const detailHtml = renderToStaticMarkup(createElement(DesktopPhaseTwoControls, {
+      source: 'desktop',
+      isLive: false,
+      capabilities: allRequestWrites,
+      requestId: 'task-1',
+      requestStatus: 'todo',
+      requestAssignee: 'editor',
+      agents,
+      adapter,
+      perform,
+    }));
+    const createHtml = renderToStaticMarkup(createElement(DesktopNewRequestForm, {
+      source: 'desktop',
+      isLive: false,
+      canCreate: true,
+      agents,
+      adapter,
+      perform,
+    }));
+
+    expect(detailHtml).toBe('');
+    expect(createHtml).toBe('');
+  });
+
+  it('shows Awaiting review with only the supported review actions', () => {
+    const html = renderToStaticMarkup(createElement(DesktopPhaseTwoControls, {
+      source: 'desktop',
+      isLive: true,
+      capabilities: allRequestWrites,
+      requestId: 'task-1',
+      requestStatus: 'blocked',
+      requestAssignee: 'editor',
+      reviewReason: 'Owner approval is needed.',
+      agents,
+      adapter,
+      perform,
+    }));
+
+    expect(html).toContain('Awaiting review');
+    expect(html).toContain('Owner approval is needed.');
+    expect(html).toContain('phase2-action-comment');
+    expect(html).toContain('phase2-action-approve-resume');
+    expect(html).not.toContain('phase2-action-hold');
+    expect(html).not.toContain('phase2-action-withdraw');
+    expect(html).not.toContain('phase2-action-reassign');
+  });
+});

@@ -236,7 +236,7 @@ describe('DesktopAdapter connection states and capabilities', () => {
     const capabilities = await createAdapter().getCapabilities();
 
     expect(capabilities).toEqual({
-      requests: { read: true, create: false, comment: false, reassign: false, block: false, complete: false },
+      requests: { read: true, create: false, comment: false, reassign: false, block: false, complete: false, archive: false },
       agents: { list: true, status: true, activity: true },
       execution: { history: true, cancel: false, events: true },
       outputs: { list: false, preview: false, approve: false },
@@ -345,5 +345,86 @@ describe('DesktopAdapter task detail endpoints', () => {
     await expect(adapter.listRuns('missing')).rejects.toMatchObject({ status: 404, message: 'Bridge returned HTTP 404.' });
     await expect(adapter.listAgents()).rejects.toMatchObject({ status: 401, message: 'Bridge returned HTTP 401.' });
     expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe('DesktopAdapter Phase 2 write methods', () => {
+  it('sends authenticated POST requests with the designed bodies and required idempotency key', async () => {
+    const responses = [
+      jsonResponse({ ok: true, task_id: 84 }),
+      jsonResponse({ ok: true }),
+      jsonResponse({ ok: true }),
+      jsonResponse({ ok: true }),
+      jsonResponse({ ok: true }),
+      jsonResponse({ ok: true }),
+    ];
+    const fetchMock = stubFetch(async () => responses.shift() ?? jsonResponse({ ok: true }));
+    const adapter = createAdapter();
+
+    await expect(adapter.createTask({
+      title: '  Create an editorial checklist  ',
+      assignee: ' editor ',
+      tenant: ' content ',
+      idempotencyKey: ' submission-key-1 ',
+    })).resolves.toBe('84');
+    await adapter.comment('task-1', ' Leave a note ', ' Mission Control ');
+    await adapter.block('task-1', ' Wait for review ');
+    await adapter.unblock('task-1');
+    await adapter.assign('task-1', 'writer');
+    await adapter.archive('task-1');
+
+    expect(fetchMock).toHaveBeenCalledTimes(6);
+    for (const [, init] of fetchMock.mock.calls) {
+      expect(init?.method).toBe('POST');
+      expect(new Headers(init?.headers).get('X-Bridge-Token')).toBe('test-bridge-token');
+    }
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe(`${bridgeUrl}/api/tasks`);
+    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({
+      title: 'Create an editorial checklist',
+      assignee: 'editor',
+      tenant: 'content',
+      idempotency_key: 'submission-key-1',
+    });
+    expect(String(fetchMock.mock.calls[1]?.[0])).toBe(`${bridgeUrl}/api/tasks/task-1/comment`);
+    expect(JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body))).toEqual({ text: 'Leave a note', author: 'Mission Control' });
+    expect(String(fetchMock.mock.calls[2]?.[0])).toBe(`${bridgeUrl}/api/tasks/task-1/block`);
+    expect(JSON.parse(String(fetchMock.mock.calls[2]?.[1]?.body))).toEqual({ reason: 'Wait for review' });
+    expect(String(fetchMock.mock.calls[3]?.[0])).toBe(`${bridgeUrl}/api/tasks/task-1/unblock`);
+    expect(fetchMock.mock.calls[3]?.[1]?.body).toBeUndefined();
+    expect(String(fetchMock.mock.calls[4]?.[0])).toBe(`${bridgeUrl}/api/tasks/task-1/assign`);
+    expect(JSON.parse(String(fetchMock.mock.calls[4]?.[1]?.body))).toEqual({ assignee: 'writer' });
+    expect(String(fetchMock.mock.calls[5]?.[0])).toBe(`${bridgeUrl}/api/tasks/task-1/archive`);
+    expect(fetchMock.mock.calls[5]?.[1]?.body).toBeUndefined();
+  });
+
+  it('rejects task creation without an idempotency key before making a request', async () => {
+    const fetchMock = stubFetch(async () => jsonResponse({ ok: true, task_id: 'task-1' }));
+
+    await expect(createAdapter().createTask({
+      title: 'Create a task',
+      assignee: 'writer',
+      idempotencyKey: '   ',
+    })).rejects.toThrow('An idempotency key is required for task creation.');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  const writeMethods: Array<{ name: string; invoke: (adapter: DesktopAdapter) => Promise<unknown> }> = [
+    { name: 'createTask', invoke: (adapter) => adapter.createTask({ title: 'Task', assignee: 'writer', idempotencyKey: 'retry-key' }) },
+    { name: 'comment', invoke: (adapter) => adapter.comment('task-1', 'Note', 'Mission Control') },
+    { name: 'block', invoke: (adapter) => adapter.block('task-1', 'Hold') },
+    { name: 'unblock', invoke: (adapter) => adapter.unblock('task-1') },
+    { name: 'assign', invoke: (adapter) => adapter.assign('task-1', 'writer') },
+    { name: 'archive', invoke: (adapter) => adapter.archive('task-1') },
+  ];
+
+  it.each(writeMethods)('$name maps an HTTP error without hiding its status or bridge message', async ({ invoke }) => {
+    const fetchMock = stubFetch(async () => jsonResponse({ ok: false, error: 'unauthorized' }, 401));
+
+    await expect(invoke(createAdapter())).rejects.toMatchObject({
+      name: 'BridgeHttpError',
+      status: 401,
+      message: 'Bridge returned HTTP 401: unauthorized',
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

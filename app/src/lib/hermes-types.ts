@@ -64,6 +64,7 @@ export type HermesTaskDetail = {
   children: string[];
   result: string | null;
   failureInfo: string | null;
+  blockReason: string | null;
   taskFields: Array<{ label: string; value: string }>;
   commentCount: number;
   runCount: number;
@@ -105,6 +106,7 @@ export type HermesCapabilities = {
     reassign: boolean;
     block: boolean;
     complete: boolean;
+    archive: boolean;
   };
   agents: {
     list: boolean;

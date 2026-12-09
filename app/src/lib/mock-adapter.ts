@@ -18,7 +18,7 @@ import type {
 const now = '2025-02-18T14:30:00.000Z';
 
 const capabilities: HermesCapabilities = {
-  requests: { read: true, create: true, comment: true, reassign: true, block: true, complete: true },
+  requests: { read: true, create: true, comment: true, reassign: true, block: true, complete: true, archive: false },
   agents: { list: true, status: true, activity: true },
   execution: { history: true, cancel: false, events: true },
   outputs: { list: true, preview: true, approve: false },
@@ -157,6 +157,7 @@ export class MockAdapter implements HermesAdapter, HermesDemoActions {
       children: relations[id]?.children ?? [],
       result: output?.preview ?? (request.status === 'done' ? request.comments.at(-1)?.body ?? null : null),
       failureInfo: request.status === 'blocked' ? 'Waiting on owner confirmation before this task can continue.' : null,
+      blockReason: null,
       taskFields: [],
       commentCount: request.comments.length,
       runCount: request.runs.length,

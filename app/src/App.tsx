@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Link, Route, Switch, Router as WouterRouter, useLocation } from 'wouter';
 import {
   Activity, AlertCircle, Archive, ArrowLeft, ArrowUpRight, Bot, Check, CheckCircle2,
@@ -8,8 +8,12 @@ import {
 import { MockAdapter } from './lib/mock-adapter';
 import {
   clearDesktopBoardCache, DesktopAdapter, loadDesktopConnectionConfig,
-  saveDesktopConnectionConfig, type DesktopConnectionConfig,
+  saveDesktopConnectionConfig, type DesktopConnectionConfig, type DesktopWriteAdapter,
 } from './lib/desktop-adapter';
+import {
+  DesktopNewRequestForm, DesktopPhaseTwoControls,
+  type DesktopActionPerformer, type DesktopActionResult,
+} from './components/desktop-phase-two-controls';
 import type {
   HermesAdapter, HermesAgent, HermesCapabilities, HermesComment, HermesDemoActions, HermesEnvironment,
   HermesHealth, HermesOutput, HermesRequest, HermesRequestStatus, HermesRun, HermesTaskDetail, HermesTaskEvent,
@@ -53,30 +57,35 @@ function useWorkspace(adapter: HermesAdapter, source: DataSource) {
   const [data, setData] = useState<WorkspaceData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [revision, setRevision] = useState(0);
-  const refresh = useCallback(() => setRevision((value) => value + 1), []);
-  useEffect(() => {
-    let active = true;
-    const load = async () => {
-      setLoading(true);
-      setError('');
-      try {
-        await adapter.connect();
-        const [requests, health] = await Promise.all([adapter.listRequests(), adapter.getHealth()]);
-        const [agents, outputs, capabilities] = await Promise.all([
-          adapter.listAgents(), adapter.listOutputs(), adapter.getCapabilities(),
-        ]);
-        const environment = await adapter.getEnvironment();
-        if (active) setData({ adapter, source, requests, agents, outputs, capabilities, environment, health });
-      } catch (reason) {
-        if (active) setError(reason instanceof Error ? reason.message : 'Unable to load the adapter data.');
-      } finally {
-        if (active) setLoading(false);
+  const generation = useRef(0);
+  const refresh = useCallback(async (): Promise<boolean> => {
+    const currentGeneration = generation.current + 1;
+    generation.current = currentGeneration;
+    setLoading(true);
+    setError('');
+    try {
+      await adapter.connect();
+      const [requests, health] = await Promise.all([adapter.listRequests(), adapter.getHealth()]);
+      const [agents, outputs, capabilities] = await Promise.all([
+        adapter.listAgents(), adapter.listOutputs(), adapter.getCapabilities(),
+      ]);
+      const environment = await adapter.getEnvironment();
+      if (generation.current !== currentGeneration) return false;
+      setData({ adapter, source, requests, agents, outputs, capabilities, environment, health });
+      return true;
+    } catch (reason) {
+      if (generation.current === currentGeneration) {
+        setError(reason instanceof Error ? reason.message : 'Unable to load the adapter data.');
       }
-    };
-    void load();
-    return () => { active = false; };
-  }, [adapter, revision, source]);
+      return false;
+    } finally {
+      if (generation.current === currentGeneration) setLoading(false);
+    }
+  }, [adapter, source]);
+  useEffect(() => {
+    void refresh();
+    return () => { generation.current += 1; };
+  }, [refresh]);
   const visibleData = data?.adapter === adapter && data.source === source ? data : null;
   return { data: visibleData, loading: loading || !visibleData, error, refresh, adapter, source };
 }
@@ -126,6 +135,23 @@ function App() {
     }
   }, [source, workspace.refresh, showToast]);
 
+  const performDesktopAction = useCallback<DesktopActionPerformer>(async (action, confirmation, successMessage): Promise<DesktopActionResult> => {
+    if (source !== 'desktop' || !window.confirm(confirmation)) return 'cancelled';
+    try {
+      await action();
+      const refreshed = await workspace.refresh();
+      if (refreshed) {
+        showToast(successMessage);
+        return 'success';
+      }
+      showToast('The bridge accepted the action, but refreshing state failed. Check the connection before retrying.');
+      return 'failed';
+    } catch (reason) {
+      showToast(reason instanceof Error ? reason.message : 'The bridge action failed.');
+      return 'failed';
+    }
+  }, [source, workspace.refresh, showToast]);
+
   return (
     <WouterRouter base={import.meta.env.BASE_URL.replace(/\/$/, '')}>
       <div className="app-shell noise">
@@ -137,7 +163,15 @@ function App() {
           ) : workspace.data ? (
             <Switch>
               <Route path="/">
-                <RequestsPage data={workspace.data} source={source} refresh={workspace.refresh} runAction={runAction} />
+                <RequestsPage
+                  data={workspace.data}
+                  source={source}
+                  isLive={workspace.data.environment.connection === 'live'}
+                  desktopAdapter={source === 'desktop' && workspace.adapter instanceof DesktopAdapter ? workspace.adapter : null}
+                  refresh={workspace.refresh}
+                  runAction={runAction}
+                  performDesktopAction={performDesktopAction}
+                />
               </Route>
               <Route path="/board">
                 <BoardPage requests={workspace.data.requests} source={source} />
@@ -166,10 +200,13 @@ function App() {
                     id={params.id}
                     adapter={workspace.adapter}
                     source={source}
+                    isLive={workspace.data!.environment.connection === 'live'}
                     agents={workspace.data!.agents}
                     requests={workspace.data!.requests}
                     outputs={workspace.data!.outputs}
                     capabilities={workspace.data!.capabilities}
+                    desktopAdapter={source === 'desktop' && workspace.adapter instanceof DesktopAdapter ? workspace.adapter : null}
+                    performDesktopAction={performDesktopAction}
                     refreshKey={`${workspace.data!.environment.fetchedAt ?? ''}|${workspace.data!.requests.map((request) => `${request.id}:${request.status}:${request.comments.length}:${request.assignee}`).join('|')}`}
                     refresh={workspace.refresh}
                     runAction={runAction}
@@ -302,11 +339,14 @@ function RequestCard({ request }: { request: HermesRequest }) {
   );
 }
 
-function RequestsPage({ data, source, refresh, runAction }: {
+function RequestsPage({ data, source, isLive, desktopAdapter, refresh, runAction, performDesktopAction }: {
   data: WorkspaceData;
   source: DataSource;
-  refresh: () => void;
+  isLive: boolean;
+  desktopAdapter: DesktopWriteAdapter | null;
+  refresh: () => Promise<boolean>;
   runAction: (action: () => Promise<unknown>, message: string) => Promise<void>;
+  performDesktopAction: DesktopActionPerformer;
 }) {
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState<HermesRequestStatus | 'all'>('all');
@@ -336,7 +376,13 @@ function RequestsPage({ data, source, refresh, runAction }: {
           ? 'Every assignment, visible from intake through completion. All records below are local sample data.'
           : 'Read-only tasks from the connected Desktop bridge. Refreshes run automatically while Desktop mode is active.'}
       >
-        <button className="btn btn-primary" onClick={() => setDialog(true)} disabled={!canCreate} data-testid="button-create-request"><Plus size={15} /> {source === 'demo' ? 'New request' : 'Read only'}</button>
+        {source === 'demo' ? (
+          <button className="btn btn-primary" onClick={() => setDialog(true)} disabled={!canCreate} data-testid="button-create-request"><Plus size={15} /> New request</button>
+        ) : desktopAdapter && canCreate && isLive ? (
+          <DesktopNewRequestForm source={source} isLive={isLive} canCreate={canCreate} agents={data.agents} adapter={desktopAdapter} perform={performDesktopAction} />
+        ) : (
+          <button className="btn btn-primary" disabled data-testid="button-create-request"><Plus size={15} /> Read only</button>
+        )}
       </PageHead>
       <div className="toolbar">
         <div className="searchbox"><Search size={15} /><input className="input" type="search" placeholder="Search requests…" value={search} onChange={(event) => setSearch(event.target.value)} aria-label="Search requests" data-testid="input-search-requests" /></div>
@@ -353,7 +399,7 @@ function RequestsPage({ data, source, refresh, runAction }: {
       {filtered.length ? <div className="request-list">{filtered.map((request) => <RequestCard key={request.id} request={request} />)}</div> : (
         <div className="empty-state"><Search size={19} /><strong>No matching requests</strong><p>Try another status, agent, or search term.</p></div>
       )}
-      {dialog && <div className="dialog-backdrop" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && setDialog(false)}>
+      {dialog && source === 'demo' && <div className="dialog-backdrop" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && setDialog(false)}>
         <form className="dialog" onSubmit={create} aria-labelledby="create-title">
           <div className="dialog-head"><div><div className="eyebrow">New intake · local demo</div><h2 className="dialog-title" id="create-title">Add a request</h2></div><button type="button" className="btn btn-quiet btn-sm" onClick={() => setDialog(false)} aria-label="Close dialog" data-testid="button-close-create"><X size={16} /></button></div>
           <div className="field"><label htmlFor="request-title">Title</label><input id="request-title" autoFocus required maxLength={120} className="input" value={title} onChange={(event) => setTitle(event.target.value)} placeholder="What needs to get done?" data-testid="input-request-title" /></div>
@@ -488,11 +534,15 @@ function OutputsPage({ outputs, requests, capabilities, source }: {
 }
 
 function RequestDetailPage({
-  id, adapter, source, agents, requests, outputs, capabilities, refreshKey, refresh, runAction,
+  id, adapter, source, isLive, agents, requests, outputs, capabilities, refreshKey, refresh,
+  runAction, desktopAdapter, performDesktopAction,
 }: {
-  id?: string; adapter: HermesAdapter; source: DataSource; agents: HermesAgent[]; requests: HermesRequest[]; outputs: HermesOutput[];
-  capabilities: HermesCapabilities; refreshKey: string; refresh: () => void;
+  id?: string; adapter: HermesAdapter; source: DataSource; isLive: boolean;
+  agents: HermesAgent[]; requests: HermesRequest[]; outputs: HermesOutput[];
+  capabilities: HermesCapabilities; refreshKey: string; refresh: () => Promise<boolean>;
   runAction: (action: () => Promise<unknown>, message: string) => Promise<void>;
+  desktopAdapter: DesktopWriteAdapter | null;
+  performDesktopAction: DesktopActionPerformer;
 }) {
   const [detail, setDetail] = useState<HermesTaskDetail | null>(null);
   const [request, setRequest] = useState<HermesRequest | null>(null);
@@ -574,6 +624,15 @@ function RequestDetailPage({
     <EmptyPanel icon={<AlertCircle size={20} />} title={detailError ? 'Task detail unavailable' : 'Request not found'} copy={detailError || (source === 'demo' ? 'This record is not present in the local demo dataset.' : 'This task is not present in the current bridge board.')} />
     <Link href="/" className="btn" style={{ marginTop: 16 }}><ArrowLeft size={14} /> Back to requests</Link>
   </div>;
+  const reviewReason = request.status === 'blocked'
+    ? findReviewRequiredReason([
+      detail?.blockReason,
+      detail?.failureInfo,
+      ...comments.map((item) => item.body),
+      ...events.map((item) => item.message),
+      request.body,
+    ])
+    : null;
   const submitComment = async (event: FormEvent) => {
     event.preventDefault();
     if (!comment.trim() || !capabilities.requests.comment) return;
@@ -596,6 +655,18 @@ function RequestDetailPage({
         <StatusBadge status={request.status} />
       </PageHead>
       {detailError && <div className="detail-error" role="status" data-testid="task-detail-error">Full task detail could not be loaded: {detailError} Showing the available board record.</div>}
+      <DesktopPhaseTwoControls
+        source={source}
+        isLive={isLive}
+        capabilities={capabilities.requests}
+        requestId={request.id}
+        requestStatus={request.status}
+        requestAssignee={request.assignee}
+        reviewReason={reviewReason}
+        agents={agents}
+        adapter={desktopAdapter}
+        perform={performDesktopAction}
+      />
       <div className="grid-2">
         <div className="stack">
           <section className="panel">
@@ -858,6 +929,15 @@ function formatDate(value: string) {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : 'The bridge request failed.';
+}
+
+function findReviewRequiredReason(values: Array<string | null | undefined>): string | null {
+  for (const value of values) {
+    if (!value) continue;
+    const match = value.match(/review-required:\s*([^\r\n]*)/i);
+    if (match) return match[1]?.trim() || 'Review is required before this task resumes.';
+  }
+  return null;
 }
 
 function formatTime(value?: string | null) {
