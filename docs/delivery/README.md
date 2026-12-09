@@ -23,10 +23,11 @@ Project Hermes has two products: the **Hermes Architect Team** — a team of spe
 | 13 | [Manifest Reconciliation](13-s1-09-manifest-reconciliation.md) |
 | 14 | [Dual-Model Reliability Policy](14-s1-11-dual-model-policy.md) |
 | 15 | [Phase 2 Design Package](15-s2-04-phase-2-design.md) |
+| 16 | [R-14 Worker-Stop Discovery Spike](16-r14-worker-stop-spike.md) |
 
 ## Project health: AMBER
 
-Verified progress with material risks. The foundations are proven: local inference serving two agent teams, the bridge path between the app and the agent host, the published app, an adapter test suite, and CI. Phase 1 (read-only Mission Control) is accepted. The remaining risks are concentrated and known: duplicate-dispatch safeguards are still being designed, service startup automation is a tracked hardening item, and the bridge's credential model hardening is designed but not yet implemented.
+Verified progress with material risks. The foundations are proven: local inference serving two agent teams, the bridge path between the app and the agent host, the published app, an adapter test suite, and CI. Phase 1 (read-only Mission Control) is accepted. The remaining risks are concentrated and known: duplicate-dispatch safeguards are still being designed, service startup automation is a tracked hardening item, and the bridge's credential model is approved with its deployment sequence recorded.
 
 ## Headline facts
 
