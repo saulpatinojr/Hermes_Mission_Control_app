@@ -232,13 +232,13 @@ describe('DesktopAdapter connection states and capabilities', () => {
     });
   });
 
-  it('keeps unsupported Desktop write and execution capabilities disabled', async () => {
+  it('enables the supported Phase 2 writes while keeping completion and cancellation disabled', async () => {
     const capabilities = await createAdapter().getCapabilities();
 
     expect(capabilities).toEqual({
-      requests: { read: true, create: false, comment: true, reassign: false, block: true, unblock: false, complete: false, archive: false },
+      requests: { read: true, create: true, comment: true, reassign: true, block: true, unblock: true, complete: false, archive: true },
       agents: { list: true, status: true, activity: true },
-      execution: { history: true, cancel: false, stop: false, events: true },
+      execution: { history: true, cancel: false, stop: true, events: true },
       outputs: { list: false, preview: false, approve: false },
     });
   });

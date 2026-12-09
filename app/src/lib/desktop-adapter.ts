@@ -429,9 +429,9 @@ function readCachedBoard(baseUrl: string): CachedBoard | null {
 }
 
 const capabilities: HermesCapabilities = {
-  requests: { read: true, create: false, comment: true, reassign: false, block: true, unblock: false, complete: false, archive: false },
+  requests: { read: true, create: true, comment: true, reassign: true, block: true, unblock: true, complete: false, archive: true },
   agents: { list: true, status: true, activity: true },
-  execution: { history: true, cancel: false, stop: false, events: true },
+  execution: { history: true, cancel: false, stop: true, events: true },
   outputs: { list: false, preview: false, approve: false },
 };
 

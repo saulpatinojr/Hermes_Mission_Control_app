@@ -1,7 +1,7 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
-import type { HermesAgent, HermesCapabilities } from '../lib/hermes-types';
+import type { HermesAgent, HermesCapabilities, HermesRequestStatus } from '../lib/hermes-types';
 import type { DesktopWriteAdapter } from '../lib/desktop-adapter';
 import { DesktopNewRequestForm, DesktopPhaseTwoControls } from './desktop-phase-two-controls';
 import { IdempotencyKeyLease } from '../lib/idempotency-key';
@@ -283,5 +283,45 @@ describe('Phase 2 control visibility', () => {
     expect(html).not.toContain('phase2-action-hold');
     expect(html).not.toContain('phase2-action-withdraw');
     expect(html).not.toContain('phase2-action-reassign');
+  });
+
+  it('renders the complete Phase 2 control set across Desktop task states', () => {
+    const renderDetail = (requestStatus: HermesRequestStatus, reviewReason?: string) => renderToStaticMarkup(
+      createElement(DesktopPhaseTwoControls, {
+        source: 'desktop',
+        isLive: true,
+        stopEnabled: true,
+        capabilities: allRequestWrites,
+        requestId: `task-${requestStatus}`,
+        requestStatus,
+        requestAssignee: 'editor',
+        reviewReason,
+        agents,
+        adapter,
+        perform,
+      }),
+    );
+    const todoHtml = renderDetail('todo');
+    const runningHtml = renderDetail('running');
+    const blockedHtml = renderDetail('blocked');
+    const reviewHtml = renderDetail('blocked', 'Owner approval is needed.');
+    const createHtml = renderToStaticMarkup(createElement(DesktopNewRequestForm, {
+      source: 'desktop',
+      isLive: true,
+      canCreate: allRequestWrites.create,
+      agents,
+      adapter,
+      perform,
+    }));
+
+    expect(todoHtml).toContain('phase2-action-comment');
+    expect(todoHtml).toContain('phase2-action-hold');
+    expect(todoHtml).toContain('phase2-action-reassign');
+    expect(todoHtml).toContain('phase2-action-withdraw');
+    expect(runningHtml).toContain('phase2-action-stop');
+    expect(blockedHtml).toContain('phase2-action-retry');
+    expect(reviewHtml).toContain('phase2-action-approve-resume');
+    expect(createHtml).toContain('phase2-new-request');
+    expect(createHtml).toContain('New request');
   });
 });
