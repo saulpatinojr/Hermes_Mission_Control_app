@@ -26,6 +26,11 @@ const noRequestWrites: HermesCapabilities['requests'] = {
   archive: false,
 };
 
+const commentOnlyRequestWrites: HermesCapabilities['requests'] = {
+  ...noRequestWrites,
+  comment: true,
+};
+
 const agents: HermesAgent[] = [
   { name: 'editor', role: 'Editorial review', description: 'Reviews drafts.', availability: 'available', currentRequestId: null },
 ];
@@ -67,6 +72,30 @@ describe('Phase 2 control visibility', () => {
       perform,
     }));
     expect(createHtml).toBe('');
+  });
+
+  it('renders only the Comment composer for LIVE Desktop when Comment is the sole enabled write', () => {
+    const html = renderToStaticMarkup(createElement(DesktopPhaseTwoControls, {
+      source: 'desktop',
+      isLive: true,
+      capabilities: commentOnlyRequestWrites,
+      requestId: 'task-1',
+      requestStatus: 'todo',
+      requestAssignee: 'editor',
+      agents,
+      adapter,
+      perform,
+    }));
+
+    expect(html).toContain('phase2-control-surface');
+    expect(html).toContain('phase2-comment-input');
+    expect(html).toContain('phase2-action-comment');
+    expect(html).not.toContain('phase2-action-hold');
+    expect(html).not.toContain('phase2-action-retry');
+    expect(html).not.toContain('phase2-action-withdraw');
+    expect(html).not.toContain('phase2-action-reassign');
+    expect(html).not.toContain('phase2-action-approve-resume');
+    expect(html).not.toContain('phase2-new-request');
   });
 
   it('reuses an idempotency key until the submission is acknowledged and reset', () => {

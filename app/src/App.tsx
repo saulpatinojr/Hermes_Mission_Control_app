@@ -707,12 +707,12 @@ function RequestDetailPage({
               {comments.length ? comments.map((item) => <div className="comment" key={item.id} data-testid={`comment-${item.id}`}>
                 <div className="comment-avatar">{item.author.split(' ').map((part) => part[0]).join('').slice(0, 2).toUpperCase()}</div>
                 <div><div className="comment-by">{item.author} <span className="muted mono" style={{ fontWeight: 400, marginLeft: 7 }}>{formatDate(item.createdAt)}</span></div><div className="comment-copy">{item.body}</div></div>
-              </div>) : !commentsError && <div className="tiny muted" style={{ padding: '2px 0 14px' }}>{capabilities.requests.comment ? 'No comments yet. Add context for the next person.' : 'No comments have been recorded for this task.'}</div>}
-              <form onSubmit={submitComment} style={{ borderTop: '1px solid #2a3138', paddingTop: 13 }}>
+              </div>) : !commentsError && <div className="tiny muted" style={{ padding: '2px 0 14px' }}>{source === 'demo' && capabilities.requests.comment ? 'No comments yet. Add context for the next person.' : 'No comments have been recorded for this task.'}</div>}
+              {source === 'demo' && <form onSubmit={submitComment} style={{ borderTop: '1px solid #2a3138', paddingTop: 13 }}>
                 <label htmlFor="comment-input" className="section-label" style={{ display: 'block' }}>Add a note</label>
                 <textarea id="comment-input" className="textarea" value={comment} onChange={(event) => setComment(event.target.value)} placeholder="Leave a useful update…" disabled={!capabilities.requests.comment} data-testid="input-comment" />
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 9 }}><span className="tiny muted">{capabilities.requests.comment ? 'Local demo comment' : 'Commenting unsupported by this read-only adapter'}</span><button className="btn btn-sm btn-primary" type="submit" disabled={!capabilities.requests.comment || !comment.trim()} data-testid="button-submit-comment"><MessageSquare size={12} /> Add comment</button></div>
-              </form>
+              </form>}
             </div>
           </section>
           <section className="panel">
