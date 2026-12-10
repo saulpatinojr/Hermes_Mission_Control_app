@@ -13,14 +13,25 @@ on:
 
 jobs:
   build-and-test:
-    name: Build and test (unsigned, simulator)
-    runs-on: macos-15
+    name: Build and test (unsigned, simulators)
+    runs-on: xcode-27
     defaults:
       run:
         working-directory: ios
     steps:
       - name: Check out the repository
         uses: actions/checkout@v4
+
+      - name: Select Xcode 27.2
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: "27.2"
+
+      - name: Show the selected toolchain and SDKs
+        run: |
+          xcodebuild -version
+          xcodebuild -showsdks
+          xcrun simctl list runtimes
 
       - name: Install XcodeGen
         run: brew install xcodegen
@@ -37,10 +48,10 @@ jobs:
             -destination 'generic/platform=iOS Simulator' \
             CODE_SIGNING_ALLOWED=NO
 
-      - name: Run unit tests (unsigned)
+      - name: Run unit tests on an iPhone simulator (unsigned)
         run: |
           set -o pipefail
-          UDID="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; devices=json.load(sys.stdin).get("devices",{}); print(next((device["udid"] for runtime_devices in devices.values() for device in runtime_devices if device.get("isAvailable") and device.get("name","").startswith("iPhone")), ""))')"
+          UDID="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; devices=json.load(sys.stdin).get("devices",{}); cands=sorted(((runtime,device["udid"]) for runtime,devs in devices.items() for device in devs if device.get("isAvailable") and device.get("name","").startswith("iPhone")), reverse=True); print(cands[0][1] if cands else "")')"
           if [ -z "$UDID" ]; then
             echo "No available iPhone simulator was found." >&2
             exit 1
@@ -49,4 +60,27 @@ jobs:
             -project MissionControl.xcodeproj \
             -scheme MissionControl \
             -destination "id=$UDID" \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Run unit tests on an iPad simulator (unsigned)
+        run: |
+          set -o pipefail
+          UDID="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; devices=json.load(sys.stdin).get("devices",{}); cands=sorted(((runtime,device["udid"]) for runtime,devs in devices.items() for device in devs if device.get("isAvailable") and device.get("name","").startswith("iPad")), reverse=True); print(cands[0][1] if cands else "")')"
+          if [ -z "$UDID" ]; then
+            echo "No available iPad simulator was found." >&2
+            exit 1
+          fi
+          xcodebuild test \
+            -project MissionControl.xcodeproj \
+            -scheme MissionControl \
+            -destination "id=$UDID" \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Build for the visionOS Simulator (unsigned)
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project MissionControl.xcodeproj \
+            -scheme MissionControlVision \
+            -destination 'generic/platform=visionOS Simulator' \
             CODE_SIGNING_ALLOWED=NO
