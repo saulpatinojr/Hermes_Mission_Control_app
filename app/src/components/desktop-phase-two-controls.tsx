@@ -14,10 +14,15 @@ export type DesktopActionPerformer = (
   successMessage: DesktopActionSuccessMessage,
 ) => Promise<DesktopActionResult>;
 
+export function buildEnvironmentWriteConfirmation(action: string, environmentName: string): string {
+  return `${action} on ${environmentName}?`;
+}
+
 type DesktopPhaseTwoControlsProps = {
   source: 'demo' | 'desktop';
   isLive: boolean;
   environmentName?: string;
+  identityMismatch?: boolean;
   stopEnabled: boolean;
   capabilities: HermesCapabilities['requests'];
   requestId: string;
@@ -33,6 +38,7 @@ export function DesktopPhaseTwoControls({
   source,
   isLive,
   environmentName = 'Desktop',
+  identityMismatch = false,
   stopEnabled,
   capabilities,
   requestId,
@@ -79,7 +85,7 @@ export function DesktopPhaseTwoControls({
     if (!adapter || !comment.trim()) return;
     const result = await runAction(
       () => adapter.comment(requestId, comment, 'Mission Control'),
-      'Add this comment to the task?',
+      buildEnvironmentWriteConfirmation('Add this comment to the task', environmentName),
       'Comment added; bridge state refreshed.',
     );
     if (result === 'success') setComment('');
@@ -90,7 +96,7 @@ export function DesktopPhaseTwoControls({
     if (!adapter || !holdReason.trim()) return;
     await runAction(
       () => adapter.block(requestId, holdReason),
-      `Hold this task on ${environmentName} with the reason: ${holdReason.trim()}?`,
+      `${buildEnvironmentWriteConfirmation('Hold this task', environmentName)} Reason: ${holdReason.trim()}`,
       'Task held; bridge state refreshed.',
     );
   };
@@ -100,12 +106,16 @@ export function DesktopPhaseTwoControls({
     if (!adapter || !assignee || assignee === requestAssignee) return;
     await runAction(
       () => adapter.assign(requestId, assignee),
-      `Reassign this task on ${environmentName} to ${assignee}?`,
+      buildEnvironmentWriteConfirmation(`Reassign this task to ${assignee}`, environmentName),
       'Assignment updated; bridge state refreshed.',
     );
   };
 
-  if (source !== 'desktop' || !isLive || !adapter || !hasActions) return null;
+  if (source !== 'desktop') return null;
+  if (identityMismatch) return <section className="panel phase-two-controls phase-two-identity-note" data-testid="phase2-identity-mismatch-note" role="status">
+    <strong>Writes are disabled because the bridge reports a different identity than expected.</strong>
+  </section>;
+  if (!isLive || !adapter || !hasActions) return null;
 
   return (
     <section className={`panel phase-two-controls${awaitingReview ? ' phase-two-review' : ''}`} data-testid="phase2-control-surface">
@@ -124,7 +134,7 @@ export function DesktopPhaseTwoControls({
               disabled={busy}
               onClick={() => void runAction(
                 () => adapter.unblock(requestId),
-                `Approve this review and resume the task on ${environmentName}?`,
+                buildEnvironmentWriteConfirmation('Approve this review and resume the task', environmentName),
                 'Task approved for resume; bridge state refreshed.',
               )}
               data-testid="phase2-action-approve-resume"
@@ -156,7 +166,7 @@ export function DesktopPhaseTwoControls({
               disabled={busy}
               onClick={() => void runAction(
                 () => adapter.stop(requestId),
-                `Stop this running worker on ${environmentName}? Stop terminates the running worker; Hold only pauses the task and does not stop the worker.`,
+                `${buildEnvironmentWriteConfirmation('Stop this running worker', environmentName)} Stop terminates the running worker; Hold only pauses the task and does not stop the worker.`,
                 (result) => {
                   const evidence = result as DesktopStopEvidence;
                   return `Stop evidence: termination method ${evidence.terminationMethod}; final status ${evidence.finalStatus}.`;
@@ -170,7 +180,7 @@ export function DesktopPhaseTwoControls({
               disabled={busy}
               onClick={() => void runAction(
                 () => adapter.unblock(requestId),
-                `Retry this blocked task on ${environmentName} by resuming it?`,
+                buildEnvironmentWriteConfirmation('Retry this blocked task by resuming it', environmentName),
                 'Task resumed; bridge state refreshed.',
               )}
               data-testid="phase2-action-retry"
@@ -181,7 +191,7 @@ export function DesktopPhaseTwoControls({
               disabled={busy}
               onClick={() => void runAction(
                 () => adapter.archive(requestId),
-                `Withdraw this task from ${environmentName} by archiving it?`,
+                buildEnvironmentWriteConfirmation('Withdraw this task by archiving it', environmentName),
                 'Task withdrawn; bridge state refreshed.',
               )}
               data-testid="phase2-action-withdraw"

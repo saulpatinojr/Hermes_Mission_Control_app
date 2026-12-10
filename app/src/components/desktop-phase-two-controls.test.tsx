@@ -3,7 +3,11 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import type { HermesAgent, HermesCapabilities, HermesRequestStatus } from '../lib/hermes-types';
 import type { DesktopWriteAdapter } from '../lib/desktop-adapter';
-import { DesktopNewRequestForm, DesktopPhaseTwoControls } from './desktop-phase-two-controls';
+import {
+  buildEnvironmentWriteConfirmation,
+  DesktopNewRequestForm,
+  DesktopPhaseTwoControls,
+} from './desktop-phase-two-controls';
 import { IdempotencyKeyLease } from '../lib/idempotency-key';
 
 const allRequestWrites: HermesCapabilities['requests'] = {
@@ -55,6 +59,30 @@ const adapter: DesktopWriteAdapter = {
 const perform = vi.fn(async () => 'success' as const);
 
 describe('Phase 2 control visibility', () => {
+  it('includes the target environment in write confirmations', () => {
+    expect(buildEnvironmentWriteConfirmation('Hold this task', 'Surface')).toBe('Hold this task on Surface?');
+  });
+
+  it('shows the identity mismatch warning when capabilities suppress every write control', () => {
+    const html = renderToStaticMarkup(createElement(DesktopPhaseTwoControls, {
+      source: 'desktop',
+      isLive: true,
+      identityMismatch: true,
+      stopEnabled: false,
+      capabilities: noRequestWrites,
+      requestId: 'task-1',
+      requestStatus: 'todo',
+      requestAssignee: 'editor',
+      agents,
+      adapter: null,
+      perform,
+    }));
+
+    expect(html).toContain('phase2-identity-mismatch-note');
+    expect(html).toContain('Writes are disabled because the bridge reports a different identity than expected.');
+    expect(html).not.toContain('phase2-action-hold');
+  });
+
   it('renders no Request Detail controls when Desktop write capabilities are false', () => {
     const html = renderToStaticMarkup(createElement(DesktopPhaseTwoControls, {
       source: 'desktop',

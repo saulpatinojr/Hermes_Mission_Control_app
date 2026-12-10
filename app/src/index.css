@@ -545,6 +545,8 @@ button:disabled { cursor: not-allowed; opacity: .42; }
 .source-switcher button { border:0;border-radius:5px;background:transparent;color:#84909b;padding:5px 10px;font:9px var(--app-font-mono);text-transform:uppercase;letter-spacing:.06em;white-space:nowrap; }
 .source-switcher button.selected { background:rgba(239,179,100,.14);color:#f2bf78;box-shadow:inset 0 0 0 1px rgba(239,179,100,.22); }
 .connection-state { margin-left:auto;padding:5px 8px;border:1px solid #303842;border-radius:5px;color:#a0a8b0;white-space:nowrap; }
+.connection-state.state-identity-mismatch { display:inline-flex;align-items:center;gap:8px;white-space:normal; }
+.identity-warning-badge { padding:3px 6px;border:1px solid #7a3939;border-radius:4px;background:rgba(160,54,54,.14);color:#f0aaa0;font-size:8px;letter-spacing:.035em;white-space:normal; }
 .connection-state.state-live,.connection-summary.state-live { color:#9bd1b4;border-color:#315340;background:rgba(76,144,113,.09); }
 .connection-state.state-cached,.connection-summary.state-cached { color:#e2b874;border-color:#624b35;background:rgba(164,112,52,.1); }
 .connection-state.state-offline,.connection-summary.state-offline { color:#d49c8c;border-color:#55403a;background:rgba(140,78,58,.1); }
@@ -585,6 +587,8 @@ button:disabled { cursor: not-allowed; opacity: .42; }
 .demo-banner span { white-space:normal;line-height:1.45 }
 .environment-card { margin:8px clamp(18px,3.4vw,48px) 0; min-height:42px; padding:8px 12px; border:1px solid #303740; border-radius:8px; background:rgba(20,25,31,.9); flex-wrap:wrap; white-space:normal; overflow:visible; gap:8px 16px; }
 .environment-card span:first-child { color:#d9a965; }
+.identity-qualifier { color:#b7a27f!important;font:9px var(--app-font-mono);letter-spacing:.025em; }
+.phase-two-identity-note { padding:12px 14px;border-color:#7a3939;background:rgba(160,54,54,.1);color:#f0aaa0;font-size:11px;line-height:1.5; }
 .environment-connection { margin-left:auto; padding:3px 7px; border:1px solid #3b4c43; border-radius:5px; color:#a8c8b9; background:rgba(76,144,113,.08); }
 .environment-connection.connection-offline { border-color:#55403a; color:#d29d82; background:rgba(140,78,58,.1); }
 .crumb { color:#74808d;font:11px var(--app-font-mono);letter-spacing:.03em; }.crumb strong { color:#dbe0e5;font-weight:500; }

@@ -7,7 +7,7 @@ import {
 } from 'lucide-react';
 import { MockAdapter } from './lib/mock-adapter';
 import {
-  createEnvironmentAdapter, DesktopAdapter,
+  createEnvironmentAdapter, DesktopAdapter, normalizeBaseUrl, readDesktopBoardCacheFetchedAt,
   type BridgeIdentity, type DesktopWriteAdapter,
 } from './lib/desktop-adapter';
 import {
@@ -429,6 +429,7 @@ function App() {
                   data={workspace.data}
                   source={source === 'demo' ? 'demo' : 'desktop'}
                   environmentName={desktopLabel}
+                  identityMismatch={workspace.data.environment.identityState === 'mismatch'}
                   isLive={workspace.data.environment.connection === 'live'}
                   desktopAdapter={source !== 'demo' && workspace.adapter instanceof DesktopAdapter ? workspace.adapter : null}
                   refresh={workspace.refresh}
@@ -486,6 +487,7 @@ function App() {
                     outputReader={workspace.adapter}
                     source={source}
                     environmentName={desktopLabel}
+                    identityMismatch={workspace.data!.environment.identityState === 'mismatch'}
                     isLive={workspace.data!.environment.connection === 'live'}
                     agents={workspace.data!.agents}
                     requests={workspace.data!.requests}
@@ -565,7 +567,7 @@ function Shell({ children, data, source, desktopLabel, hasEnvironment, loading, 
           </div>
           {source !== 'demo' && <span className={`connection-state ${identityMismatch ? 'state-identity-mismatch' : `state-${data?.environment.connection ?? (loading ? 'connecting' : 'offline')}`}`} data-testid="status-desktop-connection">
             {identityMismatch
-              ? `${desktopLabel} · IDENTITY MISMATCH · NOT LIVE · WRITES DISABLED`
+              ? <><span>{desktopLabel}</span><strong className="identity-warning-badge" data-testid="status-identity-mismatch">IDENTITY MISMATCH · NOT LIVE · WRITES DISABLED</strong></>
               : data?.environment.connection === 'live'
                 ? `${desktopLabel} · LIVE · ${formatTime(data.environment.fetchedAt)}`
                 : data?.environment.connection === 'cached'
@@ -594,6 +596,7 @@ function Shell({ children, data, source, desktopLabel, hasEnvironment, loading, 
               ? 'IDENTITY MISMATCH · NOT LIVE'
               : data.environment.connection === 'live' ? 'LIVE' : data.environment.connection === 'cached' ? 'CACHED' : 'OFFLINE'}
           </span>
+          {data.environment.identityState === 'unverified' && <span className="identity-qualifier" data-testid="status-identity-unverified">Bridge identity as configured on this device</span>}
           <span className="runtime-health">{data.environment.fetchedAt ? `FETCHED ${formatDate(data.environment.fetchedAt)}` : 'NO BOARD FETCH'}</span>
         </section>)}
         <main>{children}</main>
@@ -640,10 +643,11 @@ function RequestCard({ request }: { request: HermesRequest }) {
   );
 }
 
-function RequestsPage({ data, source, environmentName, isLive, desktopAdapter, refresh, runAction, performDesktopAction }: {
+function RequestsPage({ data, source, environmentName, identityMismatch, isLive, desktopAdapter, refresh, runAction, performDesktopAction }: {
   data: WorkspaceData;
   source: DataSource;
   environmentName: string;
+  identityMismatch: boolean;
   isLive: boolean;
   desktopAdapter: DesktopWriteAdapter | null;
   refresh: () => Promise<boolean>;
@@ -686,6 +690,9 @@ function RequestsPage({ data, source, environmentName, isLive, desktopAdapter, r
           <button className="btn btn-primary" disabled data-testid="button-create-request"><Plus size={15} /> Read only</button>
         )}
       </PageHead>
+      {source !== 'demo' && identityMismatch && <div className="phase-two-identity-note" role="status" data-testid="requests-identity-mismatch-note">
+        Writes are disabled because the bridge reports a different identity than expected.
+      </div>}
       <div className="toolbar">
         <div className="searchbox"><Search size={15} /><input className="input" type="search" placeholder="Search requests…" value={search} onChange={(event) => setSearch(event.target.value)} aria-label="Search requests" data-testid="input-search-requests" /></div>
         <div style={{ display: 'flex', gap: 5, overflowX: 'auto', maxWidth: '100%' }} aria-label="Filter by status">
@@ -856,10 +863,10 @@ function NotificationsPage({ notifications, feed, source, unreadCount, onOpen }:
 }
 
 function RequestDetailPage({
-  id, adapter, outputReader, source, environmentName, isLive, agents, requests, capabilities, refreshKey, refresh,
+  id, adapter, outputReader, source, environmentName, identityMismatch, isLive, agents, requests, capabilities, refreshKey, refresh,
   runAction, desktopAdapter, performDesktopAction,
 }: {
-  id?: string; adapter: HermesAdapter; outputReader: OutputContentReader & TaskOutputsReader; source: DataSource; environmentName: string; isLive: boolean;
+  id?: string; adapter: HermesAdapter; outputReader: OutputContentReader & TaskOutputsReader; source: DataSource; environmentName: string; identityMismatch: boolean; isLive: boolean;
   agents: HermesAgent[]; requests: HermesRequest[];
   capabilities: HermesCapabilities; refreshKey: string; refresh: () => Promise<boolean>;
   runAction: (action: () => Promise<unknown>, message: string) => Promise<void>;
@@ -993,6 +1000,7 @@ function RequestDetailPage({
         source={source === 'demo' ? 'demo' : 'desktop'}
         isLive={isLive}
         environmentName={environmentName}
+        identityMismatch={identityMismatch}
         stopEnabled={capabilities.execution.stop}
         capabilities={capabilities.requests}
         requestId={request.id}
@@ -1276,7 +1284,7 @@ function PushNotificationsSection({
   </section>;
 }
 
-function SettingsPage({
+export function SettingsPage({
   source, onSourceChange, environments, activeEnvironmentId, onSaveEnvironment, onRemoveEnvironment,
   desktopLabel, environment, health, capabilities, desktopAdapter, refresh,
 }: {
@@ -1293,7 +1301,7 @@ function SettingsPage({
   desktopAdapter: DesktopAdapter | null;
   refresh: () => void;
 }) {
-  const [formOpen, setFormOpen] = useState(false);
+  const [formOpen, setFormOpen] = useState(environments.length === 0);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [name, setName] = useState('');
   const [bridgeUrl, setBridgeUrl] = useState('');
@@ -1334,15 +1342,19 @@ function SettingsPage({
     try {
       const cleanName = name.trim();
       if (!cleanName) throw new Error('Enter a name for this environment.');
-      const parsed = new URL(bridgeUrl.trim());
-      if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('Use an http or https bridge URL.');
-      if (parsed.username || parsed.password) throw new Error('Do not include credentials in the Bridge URL.');
-      if (parsed.searchParams.has('token')) throw new Error('Do not put the token in the URL. Use the token field.');
-      if (parsed.search) throw new Error('Remove query parameters from the Bridge URL.');
-      parsed.hash = '';
+      const normalizedBridgeUrl = normalizeBaseUrl(bridgeUrl);
+      const existing = editingId ? environments.find((entry) => entry.id === editingId) : undefined;
+      let savedBridgeUrl = normalizedBridgeUrl;
+      if (existing) {
+        try {
+          if (normalizeBaseUrl(existing.bridgeUrl) === normalizedBridgeUrl) savedBridgeUrl = existing.bridgeUrl;
+        } catch {
+          // Keep the newly validated URL if the saved endpoint is malformed.
+        }
+      }
       onSaveEnvironment({
         name: cleanName,
-        bridgeUrl: parsed.toString().replace(/\/+$/, ''),
+        bridgeUrl: savedBridgeUrl,
         token,
       }, editingId ?? undefined);
       setFormOpen(false);
@@ -1357,20 +1369,39 @@ function SettingsPage({
     if (!window.confirm(`Remove ${entry.name} from this device? Its cached board and notification cursor will also be deleted.`)) return;
     onRemoveEnvironment(entry.id);
     if (editingId === entry.id) closeForm();
+    if (environments.length === 1) {
+      setEditingId(null);
+      setName('');
+      setBridgeUrl('');
+      setToken('');
+      setError('');
+      setFormOpen(true);
+    }
     setFeedback(`${entry.name} removed from this device.`);
   };
 
-  const environmentIdentityState = (entry: Pick<EnvironmentEntry, 'id'>) => (
-    source === entry.id ? environment.identityState ?? 'unverified' : 'unverified'
-  );
-  const identityLabel = (entry: Pick<EnvironmentEntry, 'id'>) => {
-    const identityState = environmentIdentityState(entry);
-    if (identityState === 'mismatch') return 'Mismatch · writes disabled';
-    if (identityState === 'verified') {
-      const reportedName = source === entry.id ? environment.bridgeIdentity?.name : undefined;
-      return `Verified${reportedName ? ` · ${reportedName}` : ''}`;
+  const environmentIdentityState = (entry: Pick<EnvironmentEntry, 'id' | 'identity'>) => source === entry.id
+    ? environment.identityState ?? 'unverified'
+    : entry.identity ? 'recorded' as const : 'unverified' as const;
+  const identityLabel = (entry: Pick<EnvironmentEntry, 'id' | 'identity'>) => {
+    if (source !== entry.id) return entry.identity ? 'Identity recorded' : 'As configured on this device';
+    const identityState = environment.identityState ?? 'unverified';
+    if (identityState === 'mismatch') return 'Identity mismatch';
+    if (identityState === 'verified') return 'Verified';
+    return 'As configured on this device';
+  };
+  const connectionLabel = (entry: EnvironmentEntry) => {
+    if (source === entry.id) {
+      const fetchedAt = environment.fetchedAt ?? readDesktopBoardCacheFetchedAt(entry.id);
+      if (environment.identityState === 'mismatch') {
+        return fetchedAt ? `IDENTITY MISMATCH · NOT LIVE · LAST FETCH ${formatDate(fetchedAt)}` : 'IDENTITY MISMATCH · NOT LIVE';
+      }
+      if (environment.connection === 'live') return `LIVE${fetchedAt ? ` · ${formatDate(fetchedAt)}` : ''}`;
+      if (environment.connection === 'cached' || fetchedAt) return `CACHED${fetchedAt ? ` · ${formatDate(fetchedAt)}` : ''}`;
+      return 'NOT CHECKED YET';
     }
-    return 'Unverified · as configured on this device';
+    const fetchedAt = readDesktopBoardCacheFetchedAt(entry.id);
+    return fetchedAt ? `CACHED · ${formatDate(fetchedAt)}` : 'NOT CHECKED YET';
   };
 
   return (
@@ -1414,9 +1445,6 @@ function SettingsPage({
               : environments.map((entry) => {
                 const isActive = entry.id === activeEnvironmentId;
                 const isSelected = source === entry.id;
-                const entryState = isSelected
-                  ? identityMismatch ? 'IDENTITY MISMATCH · NOT LIVE' : environment.connection.toUpperCase()
-                  : 'NOT CHECKED THIS SESSION';
                 const identityState = environmentIdentityState(entry);
                 return <article className={`environment-row${isActive ? ' environment-row-active' : ''}`} key={entry.id} data-testid={`environment-row-${entry.id}`}>
                   <div className="environment-row-main">
@@ -1424,7 +1452,7 @@ function SettingsPage({
                       <strong>{entry.name}</strong>
                       {isActive && <span className="status-badge status-ready">ACTIVE</span>}
                     </div>
-                    <div className={`environment-row-connection${identityState === 'mismatch' ? ' identity-mismatch' : ''}`} data-testid={`environment-connection-${entry.id}`}>{entryState}</div>
+                    <div className={`environment-row-connection${identityState === 'mismatch' ? ' identity-mismatch' : ''}`} data-testid={`environment-connection-${entry.id}`}>{connectionLabel(entry)}</div>
                     <div className={`environment-row-identity identity-${identityState}`} data-testid={`environment-identity-${entry.id}`}>Identity · {identityLabel(entry)}</div>
                   </div>
                   <div className="environment-row-actions">
@@ -1453,6 +1481,7 @@ function SettingsPage({
               </div>
               <p className="settings-copy">The URL and token are stored only in this device’s local storage. The token is sent in the <span className="mono">X-Bridge-Token</span> header, never in the URL.</p>
               <p className="settings-warning">Browser access requires the bridge to allow this app’s origin. If this app is opened over HTTPS, use an HTTPS bridge or secure tunnel.</p>
+              {editingId && <p className="settings-warning" data-testid="environment-edit-consequence">Changing the URL or token clears this environment’s saved identity, verified capabilities, board cache, and notification cursor. The environment returns to read-only posture until it is verified again.</p>}
               {error && <div className="settings-error" role="alert" data-testid="settings-save-error">{error}</div>}
               <div className="dialog-actions">
                 <button type="button" className="btn" onClick={closeForm}>Cancel</button>

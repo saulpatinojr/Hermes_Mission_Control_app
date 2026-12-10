@@ -128,7 +128,11 @@ export function clearDesktopBoardCache(environmentId?: string): void {
   }
 }
 
-function normalizeBaseUrl(value: string): string {
+export function readDesktopBoardCacheFetchedAt(environmentId: string): string | null {
+  return readCachedBoard('', `${DESKTOP_CACHE_KEY}:${environmentId}`)?.fetchedAt ?? null;
+}
+
+export function normalizeBaseUrl(value: string): string {
   const url = new URL(value.trim());
   if (!['http:', 'https:'].includes(url.protocol)) {
     throw new Error('Bridge URL must use http or https.');
