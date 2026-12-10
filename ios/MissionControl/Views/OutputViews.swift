@@ -9,7 +9,7 @@ struct OutputsView: View {
                 Section {
                     FeedStatusView(feed: state.outputsFeed)
                     if let error = state.outputsFeed.error {
-                        Text(error)
+                        Text("We couldn't load outputs: \(error)")
                             .font(.caption)
                             .foregroundStyle(.red)
                     }
@@ -17,7 +17,7 @@ struct OutputsView: View {
 
                 if state.outputsFeed.status == .capabilityOff {
                     Section {
-                        Text("Output listing is not enabled for this environment.")
+                        Text("Turn on controls to see outputs for this environment.")
                             .foregroundStyle(.secondary)
                     }
                 } else if state.boardOutputs.isEmpty {
@@ -26,15 +26,17 @@ struct OutputsView: View {
                             ProgressView("Loading outputs…")
                         } else {
                             Text(state.outputsFeed.status == .offline
-                                 ? "Outputs are unavailable while the bridge is offline."
-                                 : "No outputs have been recorded.")
+                                 ? "We couldn't reach the bridge to load outputs."
+                                 : "No outputs have been saved for these tasks.")
                                 .foregroundStyle(.secondary)
                         }
                     }
                 }
 
-                ForEach(state.boardOutputs) { output in
-                    OutputCard(output: output)
+                if state.source == .demo || state.capabilities.outputs.list {
+                    ForEach(state.boardOutputs) { output in
+                        OutputCard(output: output)
+                    }
                 }
 
                 if state.outputsNextBefore != nil {
@@ -69,8 +71,8 @@ struct OutputsView: View {
             .onChange(of: state.source) { _, _ in
                 Task { await state.loadBoardOutputs() }
             }
-            .onChange(of: state.capabilities.outputs.list) { _, enabled in
-                if enabled { Task { await state.loadBoardOutputs() } }
+            .onChange(of: state.capabilities.outputs.list) { _, _ in
+                Task { await state.loadBoardOutputs() }
             }
             .refreshable { await state.loadBoardOutputs() }
         }
@@ -111,7 +113,7 @@ struct OutputCard: View {
             Text("\(output.kind.label) · \(output.contentType)")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            Text("From \(output.producingAgent) · \(output.createdAt)")
+            Text("From \(output.producingAgent) · \(HumanTimeFormatter.label(output.createdAt))")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             if let size = output.size {
@@ -136,13 +138,13 @@ struct OutputCard: View {
             }
 
             if !output.available {
-                Text("This output is recorded, but its file is no longer available on the bridge.")
+                Text("This output is listed, but its file is no longer on the bridge.")
                     .font(.caption)
                     .foregroundStyle(.red)
             } else if let content {
                 OutputContentView(content: content)
             } else if let error {
-                Text(error)
+                Text("We couldn't load this preview: \(error)")
                     .font(.caption)
                     .foregroundStyle(.red)
             } else if canRequestPreview {
@@ -154,7 +156,7 @@ struct OutputCard: View {
                 }
                 .disabled(state.connection != .live && state.source != .demo)
             } else if state.source != .demo {
-                Text("Preview is not enabled or the bridge is not LIVE.")
+                Text("Previews aren't available for this environment right now.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -205,15 +207,20 @@ struct FeedStatusView: View {
     let feed: NativeFeedState
 
     var body: some View {
-        HStack(spacing: 8) {
-            Text(statusLabel)
-                .font(.caption.bold())
-                .foregroundStyle(statusColor)
-            if let fetchedAt = feed.fetchedAt {
-                Text("Checked \(fetchedAt)")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 8) {
+                Text(statusLabel)
+                    .font(.caption.bold())
+                    .foregroundStyle(statusColor)
+                if let fetchedAt = feed.fetchedAt {
+                    Text("Checked \(HumanTimeFormatter.label(fetchedAt))")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
             }
+            Text(NativeHumanCopy.feedExplanation(feed.status))
+                .font(.caption2)
+                .foregroundStyle(.secondary)
         }
     }
 
@@ -223,18 +230,12 @@ struct FeedStatusView: View {
         case .cached: "CACHED"
         case .offline: "OFFLINE"
         case .demo: "DEMO"
-        case .capabilityOff: "NOT ENABLED"
+        case .capabilityOff: "OFF"
         }
     }
 
     private var statusColor: Color {
-        switch feed.status {
-        case .live: .green
-        case .cached: .orange
-        case .offline: .red
-        case .demo: .secondary
-        case .capabilityOff: .secondary
-        }
+        feed.status.semanticTint
     }
 }
 

@@ -3,16 +3,20 @@ import SwiftUI
 /// The app shell keeps the active source visible above every destination.
 struct RootView: View {
     @EnvironmentObject private var state: AppState
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         VStack(spacing: 0) {
             if state.source == .demo {
-                Text("DEMO DATA — simulated environment")
+                Text("Demo data — not your real board.")
                     .font(.caption.bold())
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 6)
-                    .background(Color.orange)
-                    .foregroundStyle(Color.black)
+                    .background(demoTint.opacity(0.17))
+                    .foregroundStyle(demoTint)
+                    .overlay(alignment: .bottom) {
+                        Rectangle().fill(demoTint.opacity(0.35)).frame(height: 1)
+                    }
             } else {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack {
@@ -23,8 +27,17 @@ struct RootView: View {
                             .font(.caption.bold())
                             .padding(.horizontal, 8)
                             .padding(.vertical, 3)
-                            .background(Capsule().fill(state.identityState == .mismatch ? Color.red : connectionColor))
-                            .foregroundStyle(.white)
+                            .background(Capsule().fill(state.identityState == .mismatch
+                                                        ? Color.red.opacity(0.16)
+                                                        : state.connection.badgeFill))
+                            .foregroundStyle(state.identityState == .mismatch ? Color.red : Color.primary)
+                            .overlay {
+                                Capsule().strokeBorder(
+                                    state.identityState == .mismatch
+                                        ? Color.red.opacity(0.45)
+                                        : connectionColor.opacity(0.45),
+                                    lineWidth: 0.75)
+                            }
                     }
                     HStack(spacing: 5) {
                         if state.identityState == .mismatch {
@@ -66,11 +79,12 @@ struct RootView: View {
     }
 
     private var connectionColor: Color {
-        switch state.connection {
-        case .live: .green
-        case .cached: .orange
-        case .offline: .red
-        case .simulated: .gray
-        }
+        state.connection.semanticTint
+    }
+
+    private var demoTint: Color {
+        colorScheme == .dark
+            ? Color(red: 1.0, green: 0.66, blue: 0.23)
+            : Color(red: 0.58, green: 0.25, blue: 0.02)
     }
 }

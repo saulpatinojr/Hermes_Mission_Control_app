@@ -87,8 +87,8 @@ struct HermesCapabilities: Codable, Equatable {
     /// - effective = contract baseline ∩ the environment's verified set;
     /// - no verified set → read posture (reads, agents, run history and
     ///   events only; no writes, no outputs, no push);
-    /// - identity mismatch forces writes, outputs, and push off while
-    ///   reads continue.
+    /// - unverified or mismatched identity forces writes, outputs, and
+    ///   push off while reads continue.
     static func effective(verified: HermesCapabilities?, identityState: IdentityState) -> HermesCapabilities {
         let baseline = contractBaseline
         var result: HermesCapabilities
@@ -130,7 +130,7 @@ struct HermesCapabilities: Codable, Equatable {
                 push: Push(subscribe: false)
             )
         }
-        if identityState == .mismatch {
+        if identityState != .verified {
             result.requests.create = false
             result.requests.comment = false
             result.requests.reassign = false

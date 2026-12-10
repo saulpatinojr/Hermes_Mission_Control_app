@@ -258,6 +258,65 @@ describe('DesktopAdapter connection states and capabilities', () => {
     });
   });
 
+  it('summarizes completed, new, removed, and other status changes after cached fallback', async () => {
+    stubFetchSequence([
+      jsonResponse({ tasks: [
+        { id: 'completed', title: 'Finish report', status: 'running', assignee: 'writer' },
+        { id: 'status-change', title: 'Review draft', status: 'todo', assignee: 'editor' },
+        { id: 'removed', title: 'Old task', status: 'ready', assignee: 'writer' },
+      ] }),
+      new TypeError('simulated network failure'),
+      jsonResponse({ tasks: [
+        { id: 'completed', title: 'Finish report', status: 'done', assignee: 'writer' },
+        { id: 'status-change', title: 'Review draft', status: 'blocked', assignee: 'editor' },
+        { id: 'new', title: 'New task', status: 'todo', assignee: 'writer' },
+      ] }),
+    ]);
+    const adapter = createAdapter(bridgeUrl, 'reconnect-env');
+
+    await adapter.listRequests();
+    await adapter.listRequests();
+    await expect(adapter.getEnvironment()).resolves.toMatchObject({ connection: 'cached' });
+    await adapter.listRequests();
+
+    expect(adapter.getReconnectDelta()).toEqual({
+      completed: 1,
+      added: 1,
+      removed: 1,
+      statusChanged: 1,
+    });
+    await expect(adapter.getEnvironment()).resolves.toMatchObject({ connection: 'live' });
+  });
+
+  it('shows no reconnect delta when the fresh board is unchanged', async () => {
+    const sameBoard = { tasks: [{ id: 'same', title: 'Unchanged task', status: 'todo', assignee: 'writer' }] };
+    stubFetchSequence([
+      jsonResponse(sameBoard),
+      new TypeError('simulated network failure'),
+      jsonResponse(sameBoard),
+    ]);
+    const adapter = createAdapter(bridgeUrl, 'unchanged-reconnect-env');
+
+    await adapter.listRequests();
+    await adapter.listRequests();
+    await adapter.listRequests();
+
+    expect(adapter.getReconnectDelta()).toBeNull();
+  });
+
+  it('does not label a live-to-live board refresh as an offline change', async () => {
+    stubFetchSequence([
+      jsonResponse({ tasks: [{ id: 'live', title: 'Live task', status: 'todo', assignee: 'writer' }] }),
+      jsonResponse({ tasks: [{ id: 'live', title: 'Live task', status: 'done', assignee: 'writer' }] }),
+    ]);
+    const adapter = createAdapter(bridgeUrl, 'live-refresh-env');
+
+    await adapter.listRequests();
+    await adapter.listRequests();
+
+    expect(adapter.getReconnectDelta()).toBeNull();
+  });
+
   it('reports OFFLINE after a refresh fails with no cached board', async () => {
     stubFetch(async () => { throw new TypeError('simulated network failure'); });
     const adapter = createAdapter();

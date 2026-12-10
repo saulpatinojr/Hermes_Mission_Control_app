@@ -23,7 +23,8 @@ func deriveNotifications(events: [HermesBoardEvent]) -> [HermesNotification] {
             taskTitle: event.taskTitle,
             notificationClass: notificationClass,
             message: event.message,
-            createdAt: event.createdAt)
+            createdAt: event.createdAt,
+            eventType: event.type)
     }
 }
 

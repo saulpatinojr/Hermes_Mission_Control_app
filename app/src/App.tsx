@@ -8,7 +8,7 @@ import {
 import { MockAdapter } from './lib/mock-adapter';
 import {
   createEnvironmentAdapter, DesktopAdapter, normalizeBaseUrl, readDesktopBoardCacheFetchedAt,
-  type BridgeIdentity, type DesktopWriteAdapter,
+  type BoardReconnectDelta, type BridgeIdentity, type DesktopWriteAdapter,
 } from './lib/desktop-adapter';
 import {
   addEnvironment, loadEnvironmentRegistry, saveEnvironmentRegistry, setActiveEnvironment,
@@ -62,6 +62,7 @@ type WorkspaceData = {
   capabilities: HermesCapabilities;
   environment: HermesEnvironment;
   health: HermesHealth;
+  reconnectDelta: BoardReconnectDelta | null;
 };
 
 type BoardEventsReader = {
@@ -76,6 +77,10 @@ type TaskOutputsReader = {
 };
 
 type WorkspaceAdapter = HermesAdapter & BoardEventsReader & TaskOutputsReader & OutputContentReader;
+type ReconnectDeltaAdapter = {
+  getReconnectDelta?(): BoardReconnectDelta | null;
+  dismissReconnectDelta?(): void;
+};
 
 type NotificationFeedState = {
   status: 'live' | 'cached' | 'offline' | 'demo';
@@ -149,6 +154,7 @@ function useWorkspace(adapter: WorkspaceAdapter, source: DataSource) {
     try {
       await adapter.connect();
       const [requests, health] = await Promise.all([adapter.listRequests(), adapter.getHealth()]);
+      const reconnectDelta = (adapter as WorkspaceAdapter & ReconnectDeltaAdapter).getReconnectDelta?.() ?? null;
       const eventsResult = fetchBoardEventHistory(adapter, seenEventCursorRef.current)
         .then((events) => ({ ok: true as const, events }))
         .catch((reason: unknown) => ({ ok: false as const, reason }));
@@ -226,6 +232,7 @@ function useWorkspace(adapter: WorkspaceAdapter, source: DataSource) {
       if (generation.current !== currentGeneration) return false;
       setData({
         adapter, source, requests, agents, outputs, capabilities, environment, health,
+        reconnectDelta,
         outputFeed,
         boardEvents,
         notifications: deriveNotifications(boardEvents),
@@ -251,8 +258,15 @@ function useWorkspace(adapter: WorkspaceAdapter, source: DataSource) {
     return () => { generation.current += 1; };
   }, [refresh]);
   const visibleData = data?.adapter === adapter && data.source === source ? data : null;
+  const dismissReconnectDelta = useCallback(() => {
+    (adapter as WorkspaceAdapter & ReconnectDeltaAdapter).dismissReconnectDelta?.();
+    setData((current) => current?.adapter === adapter && current.source === source
+      ? { ...current, reconnectDelta: null }
+      : current);
+  }, [adapter, source]);
   return {
     data: visibleData, loading: loading || !visibleData, error, refresh, adapter, source,
+    dismissReconnectDelta,
     seenEventCursor, markNotificationsSeen,
   };
 }
@@ -417,6 +431,7 @@ function App() {
           loading={workspace.loading}
           unreadCount={unreadCount}
           onSourceChange={setSource}
+          onDismissReconnectDelta={workspace.dismissReconnectDelta}
         >
           {workspace.error ? (
             <ErrorState message={workspace.error} onRetry={workspace.refresh} />
@@ -510,7 +525,7 @@ function App() {
   );
 }
 
-function Shell({ children, data, source, desktopLabel, hasEnvironment, loading, unreadCount, onSourceChange }: {
+function Shell({ children, data, source, desktopLabel, hasEnvironment, loading, unreadCount, onSourceChange, onDismissReconnectDelta }: {
   children: ReactNode;
   data: WorkspaceData | null;
   source: DataSource;
@@ -519,6 +534,7 @@ function Shell({ children, data, source, desktopLabel, hasEnvironment, loading, 
   loading: boolean;
   unreadCount: number;
   onSourceChange: (source: DataSource) => void;
+  onDismissReconnectDelta: () => void;
 }) {
   const [location] = useLocation();
   const requestCount = data?.requests.filter((request) => !['done', 'archived'].includes(request.status)).length ?? 0;
@@ -599,6 +615,23 @@ function Shell({ children, data, source, desktopLabel, hasEnvironment, loading, 
           {data.environment.identityState === 'unverified' && <span className="identity-qualifier" data-testid="status-identity-unverified">Bridge identity as configured on this device</span>}
           <span className="runtime-health">{data.environment.fetchedAt ? `FETCHED ${formatDate(data.environment.fetchedAt)}` : 'NO BOARD FETCH'}</span>
         </section>)}
+        {source !== 'demo' && data?.reconnectDelta && <section className="reconnect-delta" role="status" data-testid="reconnect-delta">
+          <div className="reconnect-delta-copy">
+            <strong>{data.reconnectDelta.completed > 0
+              ? `${data.reconnectDelta.completed} task${data.reconnectDelta.completed === 1 ? '' : 's'} completed while you were offline.`
+              : 'The board changed while you were offline.'}</strong>
+            {(data.reconnectDelta.added > 0 || data.reconnectDelta.removed > 0 || data.reconnectDelta.statusChanged > 0) && <span>
+              {[
+                data.reconnectDelta.added > 0 && `${data.reconnectDelta.added} new`,
+                data.reconnectDelta.removed > 0 && `${data.reconnectDelta.removed} removed`,
+                data.reconnectDelta.statusChanged > 0 && `${data.reconnectDelta.statusChanged} other status change${data.reconnectDelta.statusChanged === 1 ? '' : 's'}`,
+              ].filter(Boolean).join(' · ')}
+            </span>}
+          </div>
+          <button type="button" className="reconnect-delta-dismiss" onClick={onDismissReconnectDelta} aria-label="Dismiss board changes">
+            <X size={15} />
+          </button>
+        </section>}
         <main>{children}</main>
       </div>
       <nav className="mobile-tabs" aria-label="Mobile navigation">
