@@ -21,10 +21,7 @@
 	<key>CFBundleIcons</key>
 	<dict>
 		<key>CFBundlePrimaryIcon</key>
-		<dict>
-			<key>CFBundleIconName</key>
-			<string>AppIcon</string>
-		</dict>
+		<string>AppIcon</string>
 	</dict>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
