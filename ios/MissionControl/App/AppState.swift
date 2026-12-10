@@ -21,6 +21,9 @@ final class AppState: ObservableObject {
     @Published private(set) var fetchedAt: String?
     @Published private(set) var statusDetail: String = "No board data has been loaded."
     @Published private(set) var isRefreshing = false
+    @Published private(set) var isWriting = false
+    @Published private(set) var writeNotice: String?
+    @Published private(set) var writeError: String?
 
     private let store = RegistryStore()
 
@@ -62,20 +65,76 @@ final class AppState: ObservableObject {
         return .effective(verified: entry.verifiedCapabilities?.flags, identityState: identityState)
     }
 
+    func canWrite(_ action: NativeWriteAction) -> Bool {
+        NativeWriteGate.allows(
+            action,
+            source: source,
+            connection: connection,
+            identityState: identityState,
+            capabilities: capabilities)
+            && !isRefreshing
+            && !isWriting
+    }
+
+    var writeReadinessMessage: String {
+        if source == .demo {
+            return "Demo mode is read-only; no bridge writes are sent."
+        }
+        if identityState == .mismatch {
+            return "Writes are disabled because the bridge reports a different identity than expected."
+        }
+        if identityState != .verified {
+            return "Writes are disabled until this environment's bridge identity is verified."
+        }
+        if connection != .live {
+            return "Writes require a LIVE bridge connection. Current state: \(connection.label)."
+        }
+        if isWriting {
+            return "A write is in progress."
+        }
+        if isRefreshing {
+            return "Writes are paused while the board refreshes."
+        }
+        if activeEnvironment?.verifiedCapabilities == nil {
+            return "This environment is in read-only posture until its write capabilities are verified."
+        }
+        return "This action is not enabled by this environment's verified capabilities."
+    }
+
+    func clearWriteFeedback() {
+        writeNotice = nil
+        writeError = nil
+    }
+
     // MARK: - Source selection
 
     func selectDemo() {
         source = .demo
+        clearWriteFeedback()
         store.saveDataSource(.demo)
         Task { await refresh() }
     }
 
     func selectEnvironment(id: String) {
-        guard registry.entry(id: id) != nil else { return }
+        guard let entry = registry.entry(id: id) else { return }
         source = .environment(id: id)
         registry.activeId = id
         store.saveRegistry(registry)
         store.saveDataSource(.environment(id: id))
+        clearWriteFeedback()
+        identityState = .unverified
+        bridgeIdentity = nil
+        if let cached = store.loadCachedBoard(environmentId: id) {
+            requests = cached.requests
+            fetchedAt = cached.fetchedAt
+            connection = .cached
+            statusDetail = "Showing the cached board for \(entry.name) while checking the bridge."
+        } else {
+            requests = []
+            fetchedAt = nil
+            connection = .offline
+            statusDetail = "No board data is available for \(entry.name) yet."
+        }
         Task { await refresh() }
     }
 
@@ -113,9 +172,13 @@ final class AppState: ObservableObject {
             entry.identity = nil
             entry.verifiedCapabilities = nil
             store.clearCachedBoard(environmentId: id)
+            clearWriteFeedback()
             if source == .environment(id: id) {
                 identityState = .unverified
                 bridgeIdentity = nil
+                connection = .offline
+                requests = []
+                fetchedAt = nil
             }
         }
         registry.environments[index] = entry
@@ -138,6 +201,7 @@ final class AppState: ObservableObject {
         store.saveRegistry(registry)
         KeychainStore.removeToken(for: id)
         store.clearCachedBoard(environmentId: id)
+        clearWriteFeedback()
         if source == .environment(id: id) {
             selectDemo()
         }
@@ -145,6 +209,107 @@ final class AppState: ObservableObject {
 
     func hasToken(for environmentId: String) -> Bool {
         !(KeychainStore.token(for: environmentId) ?? "").isEmpty
+    }
+
+    // MARK: - Verified bridge writes
+
+    func createRequest(
+        title: String,
+        assignee: String,
+        tenant: String?,
+        idempotencyKey: String,
+        environmentID: String
+    ) async {
+        await performWrite(.create, environmentID: environmentID) { client, token, environmentName in
+            let taskID = try await client.createTask(
+                title: title,
+                assignee: assignee,
+                tenant: tenant,
+                idempotencyKey: idempotencyKey,
+                token: token)
+            return "Request \(taskID) created on \(environmentName)."
+        }
+    }
+
+    func addComment(taskID: String, text: String, environmentID: String) async {
+        await performWrite(.comment, environmentID: environmentID) { client, token, environmentName in
+            try await client.addComment(taskID: taskID, text: text, token: token)
+            return "Comment added on \(environmentName)."
+        }
+    }
+
+    func holdTask(taskID: String, reason: String, environmentID: String) async {
+        await performWrite(.hold, environmentID: environmentID) { client, token, environmentName in
+            try await client.holdTask(taskID: taskID, reason: reason, token: token)
+            return "Task held on \(environmentName)."
+        }
+    }
+
+    func approveAndResume(taskID: String, comment: String, environmentID: String) async {
+        await performWrite(.approveAndResume, environmentID: environmentID) { client, token, environmentName in
+            try await client.approveAndResume(taskID: taskID, comment: comment, token: token)
+            return "Task approved and resumed on \(environmentName)."
+        }
+    }
+
+    func reassignTask(taskID: String, assignee: String, environmentID: String) async {
+        await performWrite(.reassign, environmentID: environmentID) { client, token, environmentName in
+            try await client.reassignTask(taskID: taskID, assignee: assignee, token: token)
+            return "Task reassigned on \(environmentName)."
+        }
+    }
+
+    func withdrawTask(taskID: String, environmentID: String) async {
+        await performWrite(.withdraw, environmentID: environmentID) { client, token, environmentName in
+            try await client.withdrawTask(taskID: taskID, token: token)
+            return "Task withdrawn on \(environmentName)."
+        }
+    }
+
+    func stopTask(taskID: String, environmentID: String) async {
+        await performWrite(.stop, environmentID: environmentID) { client, token, environmentName in
+            try await client.stopTask(taskID: taskID, token: token)
+            return "Task stopped on \(environmentName)."
+        }
+    }
+
+    private func performWrite(
+        _ action: NativeWriteAction,
+        environmentID: String,
+        operation: (BridgeClient, String, String) async throws -> String
+    ) async {
+        clearWriteFeedback()
+        guard activeEnvironment?.id == environmentID else {
+            writeError = "The selected environment changed. Reopen this action before confirming it."
+            return
+        }
+        guard canWrite(action), let entry = activeEnvironment else {
+            writeError = writeReadinessMessage
+            return
+        }
+        let token = KeychainStore.token(for: entry.id) ?? ""
+        guard !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            writeError = "No bridge token is saved for \(entry.name). Add its token in Settings before writing."
+            return
+        }
+
+        isWriting = true
+        defer { isWriting = false }
+        do {
+            let client = try BridgeClient(bridgeUrl: entry.bridgeUrl)
+            let successMessage = try await operation(client, token, entry.name)
+            guard source == .environment(id: entry.id) else { return }
+            await refresh()
+            guard source == .environment(id: entry.id) else { return }
+            if connection == .live {
+                writeNotice = successMessage
+            } else {
+                writeError = "The bridge accepted the write, but the updated board could not be confirmed: \(statusDetail)"
+            }
+        } catch {
+            guard source == .environment(id: entry.id) else { return }
+            writeError = (error as? BridgeError)?.description ?? error.localizedDescription
+        }
     }
 
     // MARK: - Read path

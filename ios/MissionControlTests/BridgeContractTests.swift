@@ -152,4 +152,121 @@ final class BridgeContractTests: XCTestCase {
         XCTAssertFalse(caps.outputs.list)
         XCTAssertFalse(caps.push.subscribe)
     }
+
+    // MARK: - Native write request construction
+
+    func testWriteRequestUsesPostRouteAndBridgeTokenHeader() throws {
+        let taskID = "task-42"
+        let paths = [
+            BridgeWriteRoute.create,
+            BridgeWriteRoute.comment(taskID: taskID),
+            BridgeWriteRoute.hold(taskID: taskID),
+            BridgeWriteRoute.unblock(taskID: taskID),
+            BridgeWriteRoute.assign(taskID: taskID),
+            BridgeWriteRoute.withdraw(taskID: taskID),
+            BridgeWriteRoute.stop(taskID: taskID),
+        ]
+
+        for path in paths {
+            let request = try BridgeClient.makeWriteRequest(
+                baseURLString: "https://bridge.example.test",
+                path: path,
+                token: "  device-token  ",
+                body: [:])
+            XCTAssertEqual(request.httpMethod, "POST")
+            XCTAssertEqual(request.url?.absoluteString, "https://bridge.example.test\(path)")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "X-Bridge-Token"), "device-token")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
+        }
+    }
+
+    func testCreateRequestCarriesClientGeneratedIdempotencyKey() throws {
+        let key = "ios-submission-\(UUID().uuidString)"
+        let request = try BridgeClient.makeWriteRequest(
+            baseURLString: "https://bridge.example.test",
+            path: BridgeWriteRoute.create,
+            token: "device-token",
+            body: [
+                "title": "Prepare release",
+                "assignee": "forge",
+                "tenant": "mobile",
+                "idempotency_key": key,
+            ])
+        let body = try XCTUnwrap(request.httpBody)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: String])
+
+        XCTAssertEqual(request.url?.path, "/api/tasks")
+        XCTAssertEqual(json["idempotency_key"], key)
+        XCTAssertEqual(json["title"], "Prepare release")
+        XCTAssertEqual(json["assignee"], "forge")
+    }
+
+    func testWriteRequestRequiresToken() {
+        XCTAssertThrowsError(try BridgeClient.makeWriteRequest(
+            baseURLString: "https://bridge.example.test",
+            path: BridgeWriteRoute.create,
+            token: "  ",
+            body: [:]))
+    }
+
+    func testApproveAndResumeIsCommentThenUnblock() {
+        XCTAssertEqual(
+            BridgeWriteRoute.approveAndResume(taskID: "task-42"),
+            [
+                "/api/tasks/task-42/comment",
+                "/api/tasks/task-42/unblock",
+            ])
+    }
+
+    // MARK: - Write access gate and supported verbs
+
+    func testWriteGateRequiresLiveVerifiedEnvironmentAndCapability() {
+        let full = HermesCapabilities.contractBaseline
+        let source = DataSource.environment(id: "env-a")
+
+        for action in NativeWriteAction.allCases {
+            XCTAssertTrue(NativeWriteGate.allows(
+                action, source: source, connection: .live,
+                identityState: .verified, capabilities: full))
+            XCTAssertFalse(NativeWriteGate.allows(
+                action, source: source, connection: .live,
+                identityState: .unverified, capabilities: full))
+            XCTAssertFalse(NativeWriteGate.allows(
+                action, source: source, connection: .live,
+                identityState: .mismatch, capabilities: full))
+            XCTAssertFalse(NativeWriteGate.allows(
+                action, source: source, connection: .cached,
+                identityState: .verified, capabilities: full))
+            XCTAssertFalse(NativeWriteGate.allows(
+                action, source: .demo, connection: .live,
+                identityState: .verified, capabilities: full))
+        }
+
+        var readPosture = full
+        readPosture.requests.create = false
+        XCTAssertFalse(NativeWriteGate.allows(
+            .create, source: source, connection: .live,
+            identityState: .verified, capabilities: readPosture))
+    }
+
+    func testNativeWriteSurfaceHasNoCancelCompleteOrApproveEndpoint() {
+        let taskID = "task-42"
+        let routes = BridgeWriteRoute.all(taskID: taskID)
+        let actionLabels = NativeWriteAction.allCases.map { $0.label.lowercased() }
+
+        XCTAssertEqual(routes, [
+            "/api/tasks",
+            "/api/tasks/task-42/comment",
+            "/api/tasks/task-42/block",
+            "/api/tasks/task-42/unblock",
+            "/api/tasks/task-42/assign",
+            "/api/tasks/task-42/archive",
+            "/api/tasks/task-42/stop",
+        ])
+        XCTAssertFalse(routes.contains { $0.contains("/cancel") || $0.contains("/complete") || $0.contains("/approve") })
+        XCTAssertFalse(actionLabels.contains { $0.contains("cancel") || $0.contains("complete") })
+        XCTAssertEqual(
+            BridgeWriteRoute.approveAndResume(taskID: taskID),
+            [BridgeWriteRoute.comment(taskID: taskID), BridgeWriteRoute.unblock(taskID: taskID)])
+    }
 }

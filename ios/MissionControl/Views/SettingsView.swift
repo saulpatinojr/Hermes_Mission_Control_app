@@ -103,7 +103,7 @@ struct SettingsView: View {
                     state.removeEnvironment(id: entry.id)
                     pendingRemoval = nil
                 }
-                Button("Cancel", role: .cancel) { pendingRemoval = nil }
+                Button("Close", role: .cancel) { pendingRemoval = nil }
             } message: { entry in
                 Text("Its saved token and cached board are deleted. If it is the active source, the app returns to Demo.")
             }
@@ -179,7 +179,7 @@ struct EnvironmentEditorView: View {
             .navigationTitle(entry == nil ? "Add environment" : "Edit environment")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    Button("Close") { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") { save() }

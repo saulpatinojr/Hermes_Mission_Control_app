@@ -2,17 +2,26 @@ import Foundation
 
 enum BridgeError: Error, CustomStringConvertible {
     case invalidURL(String)
+    case invalidRequest(String)
     case http(status: Int, detail: String?)
     case malformed(String)
+    case rejected(String)
+    case partial(String)
 
     var description: String {
         switch self {
         case .invalidURL(let message):
             return message
+        case .invalidRequest(let message):
+            return message
         case .http(let status, let detail):
             if let detail, !detail.isEmpty { return "Bridge returned HTTP \(status): \(detail)" }
             return "Bridge returned HTTP \(status)."
         case .malformed(let message):
+            return message
+        case .rejected(let message):
+            return message
+        case .partial(let message):
             return message
         }
     }
@@ -50,10 +59,38 @@ func normalizeBridgeURL(_ value: String) throws -> String {
     return normalized
 }
 
-/// The bridge read path: unauthenticated health (with the environment
-/// identity handshake object) and the token-authenticated board fetch.
-/// Read-only by construction in increment 1 — no write endpoints are
-/// called anywhere in this client.
+/// The native app uses these exact write routes. Approve & resume is a
+/// client-side sequence of comment then unblock; it has no distinct
+/// bridge endpoint. There are deliberately no cancel or complete routes.
+enum BridgeWriteRoute {
+    static let create = "/api/tasks"
+
+    static func comment(taskID: String) -> String { taskPath(taskID) + "/comment" }
+    static func hold(taskID: String) -> String { taskPath(taskID) + "/block" }
+    static func unblock(taskID: String) -> String { taskPath(taskID) + "/unblock" }
+    static func assign(taskID: String) -> String { taskPath(taskID) + "/assign" }
+    static func withdraw(taskID: String) -> String { taskPath(taskID) + "/archive" }
+    static func stop(taskID: String) -> String { taskPath(taskID) + "/stop" }
+
+    static func approveAndResume(taskID: String) -> [String] {
+        [comment(taskID: taskID), unblock(taskID: taskID)]
+    }
+
+    static func all(taskID: String) -> [String] {
+        [create, comment(taskID: taskID), hold(taskID: taskID),
+         unblock(taskID: taskID), assign(taskID: taskID),
+         withdraw(taskID: taskID), stop(taskID: taskID)]
+    }
+
+    private static func taskPath(_ taskID: String) -> String {
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+        let encoded = taskID.addingPercentEncoding(withAllowedCharacters: allowed) ?? taskID
+        return "/api/tasks/\(encoded)"
+    }
+}
+
+/// Authenticated bridge client for board reads and the verified Phase 2
+/// write routes. Every mutation requires the environment's Keychain token.
 struct BridgeClient {
     let baseURLString: String
 
@@ -66,6 +103,35 @@ struct BridgeClient {
             throw BridgeError.invalidURL("Bridge URL could not be parsed.")
         }
         return url
+    }
+
+    /// Pure request builder used by the live POST methods and contract
+    /// tests. Create's idempotency key is carried in the required JSON
+    /// field, so retrying the same submission returns the original task.
+    static func makeWriteRequest(
+        baseURLString: String,
+        path: String,
+        token: String,
+        body: [String: Any]
+    ) throws -> URLRequest {
+        let normalized = try normalizeBridgeURL(baseURLString)
+        guard let url = URL(string: normalized + path) else {
+            throw BridgeError.invalidURL("Bridge URL could not be parsed.")
+        }
+        let trimmedToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedToken.isEmpty else {
+            throw BridgeError.invalidRequest("A bridge token is required for writes.")
+        }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(trimmedToken, forHTTPHeaderField: "X-Bridge-Token")
+        request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        request.timeoutInterval = 20
+        request.httpBody = try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
+        return request
     }
 
     private func fetchJSON(path: String, token: String?) async throws -> Any {
@@ -93,6 +159,139 @@ struct BridgeClient {
             throw BridgeError.malformed("Bridge response was not valid JSON.")
         }
         return payload
+    }
+
+    private func postJSON(path: String, token: String, body: [String: Any], operation: String) async throws -> [String: Any] {
+        let request = try Self.makeWriteRequest(
+            baseURLString: baseURLString,
+            path: path,
+            token: token,
+            body: body)
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw BridgeError.malformed("Bridge response was not an HTTP response.")
+        }
+
+        let payload = try? JSONSerialization.jsonObject(with: data)
+        guard (200..<300).contains(http.statusCode) else {
+            let record = payload as? [String: Any]
+            let detail = record?["error"] as? String
+                ?? (record?["stop"] as? [String: Any])?["reason"] as? String
+            throw BridgeError.http(status: http.statusCode, detail: detail)
+        }
+        guard let payload, let record = payload as? [String: Any] else {
+            throw BridgeError.malformed("Bridge \(operation) response was not a JSON object.")
+        }
+        guard record["ok"] as? Bool == true else {
+            let detail = record["error"] as? String
+                ?? (record["stop"] as? [String: Any])?["reason"] as? String
+                ?? "The bridge rejected \(operation)."
+            throw BridgeError.rejected(detail)
+        }
+        return record
+    }
+
+    // MARK: - Verified write routes
+
+    func createTask(
+        title: String,
+        assignee: String,
+        tenant: String?,
+        idempotencyKey: String,
+        token: String
+    ) async throws -> String {
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanAssignee = assignee.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanKey = idempotencyKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanTitle.isEmpty else { throw BridgeError.invalidRequest("A task title is required.") }
+        guard !cleanAssignee.isEmpty else { throw BridgeError.invalidRequest("An assignee is required.") }
+        guard !cleanKey.isEmpty else { throw BridgeError.invalidRequest("A task idempotency key is required.") }
+
+        var body: [String: Any] = [
+            "title": cleanTitle,
+            "assignee": cleanAssignee,
+            "idempotency_key": cleanKey,
+        ]
+        if let tenant = tenant?.trimmingCharacters(in: .whitespacesAndNewlines), !tenant.isEmpty {
+            body["tenant"] = tenant
+        }
+        let response = try await postJSON(
+            path: BridgeWriteRoute.create, token: token, body: body, operation: "task creation")
+        guard let taskID = Self.displayValue(response["task_id"]) ?? Self.displayValue(response["id"]) else {
+            throw BridgeError.malformed("Bridge task creation response did not include a task id.")
+        }
+        return taskID
+    }
+
+    func addComment(taskID: String, text: String, token: String) async throws {
+        let cleanText = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanText.isEmpty else { throw BridgeError.invalidRequest("A comment is required.") }
+        _ = try await postJSON(
+            path: BridgeWriteRoute.comment(taskID: taskID),
+            token: token,
+            body: ["text": cleanText],
+            operation: "comment")
+    }
+
+    func holdTask(taskID: String, reason: String, token: String) async throws {
+        let cleanReason = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanReason.isEmpty else { throw BridgeError.invalidRequest("A Hold reason is required.") }
+        _ = try await postJSON(
+            path: BridgeWriteRoute.hold(taskID: taskID),
+            token: token,
+            body: ["reason": cleanReason],
+            operation: "Hold")
+    }
+
+    func unblockTask(taskID: String, token: String) async throws {
+        _ = try await postJSON(
+            path: BridgeWriteRoute.unblock(taskID: taskID),
+            token: token,
+            body: [:],
+            operation: "unblock")
+    }
+
+    /// The bridge has no approve endpoint. Approval is the documented
+    /// review-required comment followed by unblock, in that order.
+    func approveAndResume(taskID: String, comment: String, token: String) async throws {
+        let cleanComment = comment.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanComment.isEmpty else {
+            throw BridgeError.invalidRequest("An approval comment is required before resuming.")
+        }
+        let routes = BridgeWriteRoute.approveAndResume(taskID: taskID)
+        _ = try await postJSON(
+            path: routes[0], token: token, body: ["text": cleanComment], operation: "approval comment")
+        do {
+            _ = try await postJSON(path: routes[1], token: token, body: [:], operation: "resume")
+        } catch {
+            throw BridgeError.partial("The approval comment was recorded, but the task could not be resumed: \(error)")
+        }
+    }
+
+    func reassignTask(taskID: String, assignee: String, token: String) async throws {
+        let cleanAssignee = assignee.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanAssignee.isEmpty else { throw BridgeError.invalidRequest("An assignee is required.") }
+        _ = try await postJSON(
+            path: BridgeWriteRoute.assign(taskID: taskID),
+            token: token,
+            body: ["assignee": cleanAssignee],
+            operation: "assignment")
+    }
+
+    func withdrawTask(taskID: String, token: String) async throws {
+        _ = try await postJSON(
+            path: BridgeWriteRoute.withdraw(taskID: taskID),
+            token: token,
+            body: [:],
+            operation: "Withdraw")
+    }
+
+    func stopTask(taskID: String, token: String) async throws {
+        _ = try await postJSON(
+            path: BridgeWriteRoute.stop(taskID: taskID),
+            token: token,
+            body: [:],
+            operation: "Stop")
     }
 
     /// `GET /api/health` — public by design (counts + identity only).

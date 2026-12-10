@@ -6,6 +6,7 @@ import SwiftUI
 /// handshake state in the header. Read-only in increment 1.
 struct BoardView: View {
     @EnvironmentObject private var state: AppState
+    @State private var writeForm: NativeWriteForm?
 
     private var grouped: [(status: HermesRequestStatus, tasks: [HermesRequest])] {
         HermesRequestStatus.columnOrder.compactMap { status in
@@ -43,6 +44,11 @@ struct BoardView: View {
                         Text(state.statusDetail)
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                        if state.source == .demo || !state.canWrite(.create) {
+                            Text(state.writeReadinessMessage)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 }
 
@@ -57,25 +63,27 @@ struct BoardView: View {
                 ForEach(grouped, id: \.status) { group in
                     Section("\(group.status.label) · \(group.tasks.count)") {
                         ForEach(group.tasks) { task in
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(task.title)
-                                    .font(.body)
-                                HStack(spacing: 8) {
-                                    Text(task.assignee)
-                                    if task.tenant != "default" {
-                                        Text(task.tenant)
+                            NavigationLink(destination: RequestDetailView(task: task)) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(task.title)
+                                        .font(.body)
+                                    HStack(spacing: 8) {
+                                        Text(task.assignee)
+                                        if task.tenant != "default" {
+                                            Text(task.tenant)
+                                        }
+                                        if !task.createdAt.isEmpty {
+                                            Text(task.createdAt)
+                                        }
                                     }
-                                    if !task.createdAt.isEmpty {
-                                        Text(task.createdAt)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    if !task.body.isEmpty {
+                                        Text(task.body)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(2)
                                     }
-                                }
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                if !task.body.isEmpty {
-                                    Text(task.body)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(2)
                                 }
                             }
                         }
@@ -87,7 +95,21 @@ struct BoardView: View {
                 await state.refresh()
             }
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button {
+                        guard state.canWrite(.create), let environment = state.activeEnvironment else { return }
+                        state.clearWriteFeedback()
+                        writeForm = NativeWriteForm(
+                            kind: .newRequest,
+                            task: nil,
+                            environmentID: environment.id,
+                            environmentName: environment.name)
+                    } label: {
+                        Label("New Request", systemImage: "plus")
+                            .labelStyle(.iconOnly)
+                    }
+                    .disabled(!state.canWrite(.create))
+
                     Button {
                         Task { await state.refresh() }
                     } label: {
@@ -95,6 +117,10 @@ struct BoardView: View {
                     }
                     .disabled(state.isRefreshing)
                 }
+            }
+            .sheet(item: $writeForm) { form in
+                TaskWriteFormView(form: form)
+                    .environmentObject(state)
             }
         }
     }

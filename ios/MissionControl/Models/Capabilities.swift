@@ -1,5 +1,29 @@
 import Foundation
 
+/// Actions the native client can actually perform through the bridge.
+/// There is intentionally no cancel or complete action.
+enum NativeWriteAction: CaseIterable {
+    case create
+    case comment
+    case hold
+    case approveAndResume
+    case reassign
+    case withdraw
+    case stop
+
+    var label: String {
+        switch self {
+        case .create: return "New Request"
+        case .comment: return "Comment"
+        case .hold: return "Hold"
+        case .approveAndResume: return "Approve & resume"
+        case .reassign: return "Reassign"
+        case .withdraw: return "Withdraw"
+        case .stop: return "Stop"
+        }
+    }
+}
+
 /// Capability flags, mirroring the web client's `HermesCapabilities`.
 /// The native app never enables a capability the bridge contract does
 /// not offer, and — per environment — never more than the environment's
@@ -119,5 +143,37 @@ struct HermesCapabilities: Codable, Equatable {
             result.push.subscribe = false
         }
         return result
+    }
+
+    func allows(_ action: NativeWriteAction) -> Bool {
+        switch action {
+        case .create: return requests.create
+        case .comment: return requests.comment
+        case .hold: return requests.block
+        case .approveAndResume: return requests.comment && requests.unblock
+        case .reassign: return requests.reassign
+        case .withdraw: return requests.archive
+        case .stop: return execution.stop
+        }
+    }
+}
+
+/// Defense-in-depth gate used by both the UI and AppState before a POST.
+/// Capabilities alone are insufficient: the selected source must be a
+/// live environment with a verified bridge identity.
+enum NativeWriteGate {
+    static func allows(
+        _ action: NativeWriteAction,
+        source: DataSource,
+        connection: ConnectionState,
+        identityState: IdentityState,
+        capabilities: HermesCapabilities
+    ) -> Bool {
+        guard case .environment(_) = source,
+              connection == .live,
+              identityState == .verified else {
+            return false
+        }
+        return capabilities.allows(action)
     }
 }
