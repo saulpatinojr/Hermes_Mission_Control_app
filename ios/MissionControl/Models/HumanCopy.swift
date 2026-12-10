@@ -23,12 +23,12 @@ enum NativeHumanCopy {
     static func eventLabel(_ type: String?) -> String {
         guard let type, !type.isEmpty else { return "Update" }
         switch type {
-        case "completed": "Finished"
-        case "blocked": "Blocked"
-        case "gave_up": "Gave up"
-        case "worker_lost": "Work stopped unexpectedly"
-        case "protocol_violation": "Unexpected bridge response"
-        default: type.replacingOccurrences(of: "_", with: " ").capitalized
+        case "completed": return "Finished"
+        case "blocked": return "Blocked"
+        case "gave_up": return "Gave up"
+        case "worker_lost": return "Work stopped unexpectedly"
+        case "protocol_violation": return "Unexpected bridge response"
+        default: return type.replacingOccurrences(of: "_", with: " ").capitalized
         }
     }
 
