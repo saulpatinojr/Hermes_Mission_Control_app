@@ -32,6 +32,34 @@ export type PushEnvironmentNavigator = {
   standalone?: boolean;
 };
 
+export type PushSubscriptionData = {
+  endpoint: string;
+  keys: { p256dh: string; auth: string };
+};
+
+export type PushSubscribeDependencies = {
+  requestPermission(): Promise<string>;
+  getPublicKey(): Promise<string | null>;
+  subscribePushManager(applicationServerKey: Uint8Array): Promise<PushSubscriptionData | null>;
+  sendSubscription(subscription: PushSubscriptionData): Promise<void>;
+};
+
+export type PushSubscribeResult =
+  | { outcome: 'subscribed' }
+  | { outcome: 'permission-not-granted'; permission: string }
+  | { outcome: 'no-key' }
+  | { outcome: 'error'; message: string };
+
+export type PushUnsubscribeDependencies = {
+  endpoint: string;
+  removeFromBridge(endpoint: string): Promise<void>;
+  localUnsubscribe(): Promise<boolean>;
+};
+
+export type PushUnsubscribeResult =
+  | { outcome: 'unsubscribed' }
+  | { outcome: 'error'; message: string };
+
 export function urlBase64ToUint8Array(base64String: string): Uint8Array {
   const normalized = base64String.replace(/-/g, '+').replace(/_/g, '/');
   const padded = normalized + '='.repeat((4 - normalized.length % 4) % 4);
@@ -67,4 +95,50 @@ export function buildPushEnvironmentInput(
     isIOS,
     isStandalone: displayModeStandalone || navigatorValue.standalone === true,
   };
+}
+
+export async function runPushSubscribe(deps: PushSubscribeDependencies): Promise<PushSubscribeResult> {
+  try {
+    const permission = await deps.requestPermission();
+    if (permission !== 'granted') return { outcome: 'permission-not-granted', permission };
+
+    const key = await deps.getPublicKey();
+    if (!key) return { outcome: 'no-key' };
+
+    const subscription = await deps.subscribePushManager(urlBase64ToUint8Array(key));
+    if (!subscription
+      || !subscription.endpoint
+      || !subscription.keys?.p256dh
+      || !subscription.keys?.auth) {
+      return {
+        outcome: 'error',
+        message: 'The browser did not provide the required push subscription keys.',
+      };
+    }
+    await deps.sendSubscription(subscription);
+    return { outcome: 'subscribed' };
+  } catch (error) {
+    return {
+      outcome: 'error',
+      message: error instanceof Error ? error.message : 'The bridge request failed.',
+    };
+  }
+}
+
+export async function runPushUnsubscribe(deps: PushUnsubscribeDependencies): Promise<PushUnsubscribeResult> {
+  const [bridgeResult, localResult] = await Promise.allSettled([
+    Promise.resolve().then(() => deps.removeFromBridge(deps.endpoint)),
+    Promise.resolve().then(deps.localUnsubscribe),
+  ]);
+  const failures: string[] = [];
+  if (bridgeResult.status === 'rejected') failures.push(`Bridge: ${pushErrorMessage(bridgeResult.reason)}`);
+  if (localResult.status === 'rejected') failures.push(`This device: ${pushErrorMessage(localResult.reason)}`);
+  else if (!localResult.value) failures.push('This device did not remove the subscription.');
+  return failures.length
+    ? { outcome: 'error', message: failures.join(' ') }
+    : { outcome: 'unsubscribed' };
+}
+
+function pushErrorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : 'The bridge request failed.';
 }

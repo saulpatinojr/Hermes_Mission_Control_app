@@ -28,8 +28,7 @@ import type {
 } from './lib/hermes-types';
 import { countUnread, deriveNotifications, readSeenEventCursor, writeSeenEventCursor } from './lib/notifications';
 import {
-  buildPushEnvironmentInput, classifyPushEnvironment, urlBase64ToUint8Array,
-  type PushUiState,
+  buildPushEnvironmentInput, classifyPushEnvironment, runPushSubscribe, runPushUnsubscribe, type PushUiState,
 } from './lib/push';
 
 const mockAdapter = new MockAdapter();
@@ -1135,44 +1134,45 @@ function PushNotificationsSection({
   const enable = async () => {
     setState('working');
     setError('');
-    try {
-      if (!adapter) throw new Error('The Desktop adapter is unavailable.');
-      const permission = Notification.permission === 'granted'
+    if (!adapter) {
+      setError('The Desktop adapter is unavailable.');
+      setState('error');
+      return;
+    }
+    let createdSubscription: PushSubscription | null = null;
+    const result = await runPushSubscribe({
+      requestPermission: async () => Notification.permission === 'granted'
         ? 'granted'
-        : await Notification.requestPermission();
-      if (permission !== 'granted') {
-        setState(permission === 'denied' ? 'permission-denied' : 'not-subscribed');
-        return;
-      }
-      const key = await adapter.getPushPublicKey();
-      if (!key) {
-        setError('The bridge did not return a push key. Push is not available yet.');
-        setState('error');
-        return;
-      }
-      const registration = registrationRef.current;
-      if (!registration) throw new Error('The service worker is not ready on this device.');
-      const keyBytes = urlBase64ToUint8Array(key);
-      const applicationServerKey = new ArrayBuffer(keyBytes.byteLength);
-      new Uint8Array(applicationServerKey).set(keyBytes);
-      const subscription = await registration.pushManager.subscribe({
-        userVisibleOnly: true,
-        applicationServerKey,
-      });
-      const subscriptionJson = subscription.toJSON();
-      const p256dh = subscriptionJson.keys?.p256dh;
-      const auth = subscriptionJson.keys?.auth;
-      if (!subscription.endpoint || !p256dh || !auth) {
-        throw new Error('The browser did not provide the required push subscription keys.');
-      }
-      await adapter.subscribePush({
-        endpoint: subscription.endpoint,
-        keys: { p256dh, auth },
-      });
-      subscriptionRef.current = subscription;
+        : Notification.requestPermission(),
+      getPublicKey: () => adapter.getPushPublicKey(),
+      subscribePushManager: async (keyBytes) => {
+        const registration = registrationRef.current;
+        if (!registration) throw new Error('The service worker is not ready on this device.');
+        const applicationServerKey = new ArrayBuffer(keyBytes.byteLength);
+        new Uint8Array(applicationServerKey).set(keyBytes);
+        const subscription = await registration.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey,
+        });
+        createdSubscription = subscription;
+        const subscriptionJson = subscription.toJSON();
+        const p256dh = subscriptionJson.keys?.p256dh;
+        const auth = subscriptionJson.keys?.auth;
+        if (!subscription.endpoint || !p256dh || !auth) return null;
+        return { endpoint: subscription.endpoint, keys: { p256dh, auth } };
+      },
+      sendSubscription: (subscription) => adapter.subscribePush(subscription),
+    });
+    if (result.outcome === 'subscribed') {
+      subscriptionRef.current = createdSubscription;
       setState('subscribed');
-    } catch (reason) {
-      setError(errorMessage(reason));
+    } else if (result.outcome === 'permission-not-granted') {
+      setState(result.permission === 'denied' ? 'permission-denied' : 'not-subscribed');
+    } else if (result.outcome === 'no-key') {
+      setError('The bridge did not return a push key. Push is not available yet.');
+      setState('error');
+    } else {
+      setError(result.message);
       setState('error');
     }
   };
@@ -1185,18 +1185,16 @@ function PushNotificationsSection({
       setState('not-subscribed');
       return;
     }
-    const bridgeRemoval = Promise.resolve().then(() => {
-      if (!adapter) throw new Error('The Desktop adapter is unavailable.');
-      return adapter.unsubscribePush(subscription.endpoint);
+    const result = await runPushUnsubscribe({
+      endpoint: subscription.endpoint,
+      removeFromBridge: (endpoint) => {
+        if (!adapter) throw new Error('The Desktop adapter is unavailable.');
+        return adapter.unsubscribePush(endpoint);
+      },
+      localUnsubscribe: () => subscription.unsubscribe(),
     });
-    const deviceRemoval = Promise.resolve().then(() => subscription.unsubscribe());
-    const [bridgeResult, deviceResult] = await Promise.allSettled([bridgeRemoval, deviceRemoval]);
-    const failures: string[] = [];
-    if (bridgeResult.status === 'rejected') failures.push(`Bridge: ${errorMessage(bridgeResult.reason)}`);
-    if (deviceResult.status === 'rejected') failures.push(`This device: ${errorMessage(deviceResult.reason)}`);
-    else if (!deviceResult.value) failures.push('This device did not remove the subscription.');
-    if (failures.length) {
-      setError(failures.join(' '));
+    if (result.outcome === 'error') {
+      setError(result.message);
       setState('error');
       return;
     }

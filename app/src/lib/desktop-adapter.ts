@@ -515,10 +515,19 @@ export class DesktopAdapter implements HermesAdapter, DesktopWriteAdapter {
   }
 
   async getPushPublicKey(): Promise<string | null> {
-    const payload = await this.fetchPushKeyPayload();
+    let payload: unknown;
+    try {
+      payload = await this.fetchPushKeyPayload();
+    } catch (error) {
+      if (error instanceof BridgeHttpError && error.status === 503) return null;
+      throw error;
+    }
     if (typeof payload === 'string') return nonEmptyString(payload) ?? null;
     if (!isRecord(payload)) return null;
-    return nonEmptyString(payload.publicKey) ?? nonEmptyString(payload.key) ?? null;
+    return nonEmptyString(payload.vapid_public_key)
+      ?? nonEmptyString(payload.publicKey)
+      ?? nonEmptyString(payload.key)
+      ?? null;
   }
 
   async subscribePush(subscription: { endpoint: string; keys: { p256dh: string; auth: string } }): Promise<void> {

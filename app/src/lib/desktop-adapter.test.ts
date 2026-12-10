@@ -276,6 +276,7 @@ describe('DesktopAdapter connection states and capabilities', () => {
 
 describe('DesktopAdapter push plumbing', () => {
   it.each([
+    ['vapid_public_key field', { ok: true, vapid_public_key: 'vapid-public-key' }],
     ['publicKey field', { publicKey: 'vapid-public-key' }],
     ['key field', { key: 'vapid-public-key' }],
     ['JSON string payload', 'vapid-public-key'],
@@ -298,6 +299,18 @@ describe('DesktopAdapter push plumbing', () => {
 
     stubFetch(async () => jsonResponse({ ok: true }));
     await expect(createAdapter().getPushPublicKey()).resolves.toBeNull();
+  });
+
+  it('returns null when the bridge reports push is not configured', async () => {
+    stubFetch(async () => jsonResponse({ ok: false, error: 'push is not configured' }, 503));
+
+    await expect(createAdapter().getPushPublicKey()).resolves.toBeNull();
+  });
+
+  it('continues throwing for push key HTTP errors other than 503', async () => {
+    stubFetch(async () => jsonResponse({ ok: false, error: 'bridge failed' }, 500));
+
+    await expect(createAdapter().getPushPublicKey()).rejects.toThrow('Bridge returned HTTP 500');
   });
 
   it('posts authenticated JSON to subscribe and unsubscribe routes', async () => {
