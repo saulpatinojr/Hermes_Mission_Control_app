@@ -102,9 +102,13 @@ export function saveDesktopConnectionConfig(config: DesktopConnectionConfig): vo
   storage.setItem(DESKTOP_CONFIG_KEY, JSON.stringify(config));
 }
 
-export function clearDesktopBoardCache(): void {
+export function clearDesktopBoardCache(environmentId?: string): void {
   const storage = localStorageOrNull();
   if (!storage) return;
+  if (environmentId !== undefined) {
+    storage.removeItem(`${DESKTOP_CACHE_KEY}:${environmentId}`);
+    return;
+  }
   for (let index = storage.length - 1; index >= 0; index -= 1) {
     const key = storage.key(index);
     if (key?.startsWith(DESKTOP_CACHE_KEY)) storage.removeItem(key);
@@ -420,11 +424,11 @@ function mapBridgeTask(task: BridgeTask): HermesRequest {
   };
 }
 
-function readCachedBoard(baseUrl: string): CachedBoard | null {
+function readCachedBoard(baseUrl: string, cacheKey = cacheKeyFor(baseUrl)): CachedBoard | null {
   const storage = localStorageOrNull();
   if (!storage) return null;
   try {
-    const value = JSON.parse(storage.getItem(cacheKeyFor(baseUrl)) ?? 'null') as Partial<CachedBoard> | null;
+    const value = JSON.parse(storage.getItem(cacheKey) ?? 'null') as Partial<CachedBoard> | null;
     if (
       !value
       || typeof value.fetchedAt !== 'string'
@@ -452,6 +456,7 @@ export class DesktopAdapter implements HermesAdapter, DesktopWriteAdapter {
   private readonly config: DesktopConnectionConfig;
   private readonly baseUrl: string;
   private readonly configurationError: string | null;
+  private readonly boardCacheKey: string;
   private requests: HermesRequest[] = [];
   private agentProfiles = new Map<string, BridgeProfile>();
   private connection: HermesEnvironment['connection'] = 'offline';
@@ -464,7 +469,7 @@ export class DesktopAdapter implements HermesAdapter, DesktopWriteAdapter {
     simulated: false,
   };
 
-  constructor(config: DesktopConnectionConfig) {
+  constructor(config: DesktopConnectionConfig, environmentId?: string) {
     this.config = config;
     try {
       this.baseUrl = normalizeBaseUrl(config.bridgeUrl);
@@ -474,6 +479,9 @@ export class DesktopAdapter implements HermesAdapter, DesktopWriteAdapter {
       this.configurationError = errorMessage(error);
       this.boardError = this.configurationError;
     }
+    this.boardCacheKey = environmentId === undefined
+      ? cacheKeyFor(this.baseUrl)
+      : `${DESKTOP_CACHE_KEY}:${environmentId}`;
   }
 
   async connect(): Promise<void> {
@@ -568,7 +576,7 @@ export class DesktopAdapter implements HermesAdapter, DesktopWriteAdapter {
       this.fetchedAt = new Date().toISOString();
       this.boardError = '';
       try {
-        localStorageOrNull()?.setItem(cacheKeyFor(this.baseUrl), JSON.stringify({
+        localStorageOrNull()?.setItem(this.boardCacheKey, JSON.stringify({
           fetchedAt: this.fetchedAt,
           requests: this.requests,
         } satisfies CachedBoard));
@@ -578,7 +586,7 @@ export class DesktopAdapter implements HermesAdapter, DesktopWriteAdapter {
       return structuredClone(this.requests);
     } catch (error) {
       this.boardError = errorMessage(error);
-      const cached = readCachedBoard(this.baseUrl);
+      const cached = readCachedBoard(this.baseUrl, this.boardCacheKey);
       if (cached) {
         this.requests = cached.requests;
         this.fetchedAt = cached.fetchedAt;

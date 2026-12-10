@@ -84,7 +84,7 @@ describe('notification unread cursor', () => {
     expect(countUnread(notifications, 13)).toBe(2);
   });
 
-  it('reads and writes the device-local cursor under the specified key', () => {
+  it('reads and writes the device-local cursor under its scoped key', () => {
     const values = new Map<string, string>();
     vi.stubGlobal('window', {
       localStorage: {
@@ -93,10 +93,27 @@ describe('notification unread cursor', () => {
       },
     });
 
-    expect(readSeenEventCursor()).toBeNull();
-    writeSeenEventCursor(321);
+    expect(readSeenEventCursor('demo')).toBeNull();
+    writeSeenEventCursor('demo', 321);
 
-    expect(values.get('hermes.desktop.notifications.v1')).toBe('321');
-    expect(readSeenEventCursor()).toBe(321);
+    expect(values.get('hermes.desktop.notifications.v1:demo')).toBe('321');
+    expect(readSeenEventCursor('demo')).toBe(321);
+  });
+
+  it('keeps notification cursors independent across environment scopes', () => {
+    const values = new Map<string, string>();
+    vi.stubGlobal('window', {
+      localStorage: {
+        getItem: (key: string) => values.get(key) ?? null,
+        setItem: (key: string, value: string) => values.set(key, value),
+      },
+    });
+
+    writeSeenEventCursor('environment-a', 111);
+    writeSeenEventCursor('environment-b', 222);
+
+    expect(readSeenEventCursor('environment-a')).toBe(111);
+    expect(readSeenEventCursor('environment-b')).toBe(222);
+    expect(readSeenEventCursor('demo')).toBeNull();
   });
 });

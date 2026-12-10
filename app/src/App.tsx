@@ -7,9 +7,12 @@ import {
 } from 'lucide-react';
 import { MockAdapter } from './lib/mock-adapter';
 import {
-  clearDesktopBoardCache, DesktopAdapter, loadDesktopConnectionConfig,
-  saveDesktopConnectionConfig, type DesktopConnectionConfig, type DesktopWriteAdapter,
+  DesktopAdapter, type DesktopConnectionConfig, type DesktopWriteAdapter,
 } from './lib/desktop-adapter';
+import {
+  addEnvironment, loadEnvironmentRegistry, saveEnvironmentRegistry, setActiveEnvironment,
+  updateEnvironment, type EnvironmentEntry, type EnvironmentRegistry,
+} from './lib/environments';
 import {
   DesktopNewRequestForm, DesktopPhaseTwoControls,
   type DesktopActionPerformer, type DesktopActionResult, type DesktopActionSuccessMessage,
@@ -33,7 +36,7 @@ const mockAdapter = new MockAdapter();
 const demoActions: HermesDemoActions = mockAdapter;
 const DATA_SOURCE_KEY = 'hermes.data-source.v1';
 const requestStatuses: HermesRequestStatus[] = ['triage', 'todo', 'ready', 'running', 'blocked', 'review', 'done', 'archived'];
-type DataSource = 'demo' | 'desktop';
+type DataSource = string;
 const navItems = [
   { href: '/', label: 'Requests', icon: ListTodo },
   { href: '/board', label: 'Board', icon: LayoutDashboard },
@@ -79,11 +82,16 @@ type NotificationFeedState = {
   error: string | null;
 };
 
-function readDataSource(): DataSource {
+function readDataSource(registry: EnvironmentRegistry): DataSource {
+  const activeEntry = registry.environments.find((entry) => entry.id === registry.activeId);
   try {
-    return window.localStorage.getItem(DATA_SOURCE_KEY) === 'desktop' ? 'desktop' : 'demo';
+    const stored = window.localStorage.getItem(DATA_SOURCE_KEY);
+    if (stored === 'demo') return 'demo';
+    if (stored === 'desktop') return activeEntry?.id ?? 'demo';
+    if (stored && registry.environments.some((entry) => entry.id === stored)) return stored;
+    return activeEntry?.id ?? 'demo';
   } catch {
-    return 'demo';
+    return activeEntry?.id ?? 'demo';
   }
 }
 
@@ -103,6 +111,7 @@ async function fetchBoardEventHistory(adapter: BoardEventsReader, cursor: number
 }
 
 function useWorkspace(adapter: WorkspaceAdapter, source: DataSource) {
+  const cursorScope = source === 'demo' ? 'demo' : source;
   const [data, setData] = useState<WorkspaceData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -119,7 +128,7 @@ function useWorkspace(adapter: WorkspaceAdapter, source: DataSource) {
     outputs: HermesOutput[];
     fetchedAt: string;
   } | null>(null);
-  const [seenEventCursor, setSeenEventCursor] = useState<number | null>(readSeenEventCursor);
+  const [seenEventCursor, setSeenEventCursor] = useState<number | null>(() => readSeenEventCursor(cursorScope));
   const seenEventCursorRef = useRef(seenEventCursor);
   const updateSeenEventCursor = useCallback((cursor: number) => {
     seenEventCursorRef.current = cursor;
@@ -128,9 +137,9 @@ function useWorkspace(adapter: WorkspaceAdapter, source: DataSource) {
   const markNotificationsSeen = useCallback((eventId: number) => {
     const current = seenEventCursorRef.current;
     if (current !== null && eventId <= current) return;
-    writeSeenEventCursor(eventId);
+    writeSeenEventCursor(cursorScope, eventId);
     updateSeenEventCursor(eventId);
-  }, [updateSeenEventCursor]);
+  }, [cursorScope, updateSeenEventCursor]);
   const refresh = useCallback(async (): Promise<boolean> => {
     const currentGeneration = generation.current + 1;
     generation.current = currentGeneration;
@@ -190,7 +199,7 @@ function useWorkspace(adapter: WorkspaceAdapter, source: DataSource) {
         if (seenEventCursorRef.current === null && boardEvents.length) {
           const newestEventId = Number(boardEvents[0]?.id);
           if (Number.isSafeInteger(newestEventId)) {
-            writeSeenEventCursor(newestEventId);
+            writeSeenEventCursor(cursorScope, newestEventId);
             updateSeenEventCursor(newestEventId);
           }
         }
@@ -230,7 +239,12 @@ function useWorkspace(adapter: WorkspaceAdapter, source: DataSource) {
     } finally {
       if (generation.current === currentGeneration) setLoading(false);
     }
-  }, [adapter, source]);
+  }, [adapter, cursorScope, source]);
+  useEffect(() => {
+    const cursor = readSeenEventCursor(cursorScope);
+    seenEventCursorRef.current = cursor;
+    setSeenEventCursor(cursor);
+  }, [cursorScope]);
   useEffect(() => {
     void refresh();
     return () => { generation.current += 1; };
@@ -243,11 +257,28 @@ function useWorkspace(adapter: WorkspaceAdapter, source: DataSource) {
 }
 
 function App() {
-  const [source, setSourceState] = useState<DataSource>(readDataSource);
-  const [connectionConfig, setConnectionConfig] = useState<DesktopConnectionConfig>(loadDesktopConnectionConfig);
-  const adapter = useMemo<WorkspaceAdapter>(() => source === 'desktop'
-    ? new DesktopAdapter(connectionConfig)
-    : mockAdapter, [source, connectionConfig.bridgeUrl, connectionConfig.token]);
+  const [registry, setRegistry] = useState<EnvironmentRegistry>(loadEnvironmentRegistry);
+  const [source, setSourceState] = useState<DataSource>(() => readDataSource(registry));
+  const sourceEnvironment = source === 'demo'
+    ? null
+    : registry.environments.find((entry) => entry.id === source) ?? null;
+  const selectedEnvironment = sourceEnvironment
+    ?? registry.environments.find((entry) => entry.id === registry.activeId)
+    ?? null;
+  const connectionConfig = useMemo<DesktopConnectionConfig>(() => selectedEnvironment
+    ? { bridgeUrl: selectedEnvironment.bridgeUrl, token: selectedEnvironment.token }
+    : { bridgeUrl: '', token: '' },
+  [selectedEnvironment?.id, selectedEnvironment?.bridgeUrl, selectedEnvironment?.token]);
+  const desktopLabel = selectedEnvironment?.name || 'Desktop';
+  const adapter = useMemo<WorkspaceAdapter>(() => source === 'demo'
+    ? mockAdapter
+    : sourceEnvironment
+      ? new DesktopAdapter(
+        { bridgeUrl: sourceEnvironment.bridgeUrl, token: sourceEnvironment.token },
+        sourceEnvironment.id,
+      )
+      : mockAdapter,
+  [source, sourceEnvironment?.id, sourceEnvironment?.bridgeUrl, sourceEnvironment?.token]);
   const workspace = useWorkspace(adapter, source);
   const unreadCount = countUnread(workspace.data?.notifications ?? [], workspace.seenEventCursor);
   const [toast, setToast] = useState('');
@@ -257,19 +288,53 @@ function App() {
   }, []);
 
   const setSource = useCallback((next: DataSource) => {
-    setSourceState(next);
-    try { window.localStorage.setItem(DATA_SOURCE_KEY, next); } catch { /* Mode remains available for this session. */ }
-  }, []);
+    const target = next === 'desktop'
+      ? registry.activeId ?? registry.environments[0]?.id ?? 'demo'
+      : next;
+    setSourceState(target);
+    try { window.localStorage.setItem(DATA_SOURCE_KEY, target); } catch { /* Mode remains available for this session. */ }
+    if (target !== 'demo' && registry.environments.some((entry) => entry.id === target)) {
+      const updated = setActiveEnvironment(registry, target);
+      try { saveEnvironmentRegistry(updated); } catch { /* The selected environment remains active for this session. */ }
+      if (updated.activeId !== registry.activeId) {
+        setRegistry(updated);
+      }
+    }
+  }, [registry]);
 
   const saveConnectionConfig = useCallback((next: DesktopConnectionConfig) => {
-    const changed = next.bridgeUrl !== connectionConfig.bridgeUrl || next.token !== connectionConfig.token;
-    saveDesktopConnectionConfig(next);
-    if (changed) clearDesktopBoardCache();
-    setConnectionConfig(next);
-  }, [connectionConfig]);
+    const current = registry.environments.find((entry) => entry.id === source)
+      ?? registry.environments.find((entry) => entry.id === registry.activeId)
+      ?? null;
+    let updated: EnvironmentRegistry;
+    let environmentId: string;
+    if (current) {
+      updated = updateEnvironment(registry, current.id, {
+        bridgeUrl: next.bridgeUrl,
+        token: next.token,
+      });
+      environmentId = current.id;
+    } else {
+      updated = addEnvironment(registry, { name: 'Desktop', ...next });
+      environmentId = updated.environments[updated.environments.length - 1]!.id;
+    }
+    updated = setActiveEnvironment(updated, environmentId);
+    saveEnvironmentRegistry(updated);
+    setRegistry(updated);
+    return environmentId;
+  }, [registry, source]);
 
   useEffect(() => {
-    if (source !== 'desktop') return undefined;
+    if (source === 'demo'
+      || registry.activeId === source
+      || !registry.environments.some((entry) => entry.id === source)) return;
+    const updated = setActiveEnvironment(registry, source);
+    setRegistry(updated);
+    try { saveEnvironmentRegistry(updated); } catch { /* The active environment remains selected for this session. */ }
+  }, [registry, source]);
+
+  useEffect(() => {
+    if (source === 'demo') return undefined;
     const timer = window.setInterval(workspace.refresh, 30_000);
     return () => window.clearInterval(timer);
   }, [source, workspace.refresh]);
@@ -289,7 +354,7 @@ function App() {
   }, [source, workspace.refresh, showToast]);
 
   const performDesktopAction = useCallback<DesktopActionPerformer>(async (action, confirmation, successMessage): Promise<DesktopActionResult> => {
-    if (source !== 'desktop' || !window.confirm(confirmation)) return 'cancelled';
+    if (source === 'demo' || !window.confirm(confirmation)) return 'cancelled';
     try {
       const actionResult = await action();
       const formatMessage = (message: DesktopActionSuccessMessage) =>
@@ -312,7 +377,15 @@ function App() {
   return (
     <WouterRouter base={import.meta.env.BASE_URL.replace(/\/$/, '')}>
       <div className="app-shell noise">
-        <Shell data={workspace.data} source={source} loading={workspace.loading} unreadCount={unreadCount} onSourceChange={setSource}>
+        <Shell
+          data={workspace.data}
+          source={source}
+          desktopLabel={desktopLabel}
+          hasEnvironment={registry.environments.length > 0}
+          loading={workspace.loading}
+          unreadCount={unreadCount}
+          onSourceChange={setSource}
+        >
           {workspace.error ? (
             <ErrorState message={workspace.error} onRetry={workspace.refresh} />
           ) : workspace.loading && !workspace.data ? (
@@ -322,9 +395,9 @@ function App() {
               <Route path="/">
                 <RequestsPage
                   data={workspace.data}
-                  source={source}
+                  source={source === 'demo' ? 'demo' : 'desktop'}
                   isLive={workspace.data.environment.connection === 'live'}
-                  desktopAdapter={source === 'desktop' && workspace.adapter instanceof DesktopAdapter ? workspace.adapter : null}
+                  desktopAdapter={source !== 'demo' && workspace.adapter instanceof DesktopAdapter ? workspace.adapter : null}
                   refresh={workspace.refresh}
                   runAction={runAction}
                   performDesktopAction={performDesktopAction}
@@ -341,7 +414,7 @@ function App() {
                   outputs={workspace.data.outputs}
                   requests={workspace.data.requests}
                   capabilities={workspace.data.capabilities}
-                  source={source}
+                  source={source === 'demo' ? 'demo' : 'desktop'}
                   feed={workspace.data.outputFeed}
                   reader={workspace.adapter}
                 />
@@ -362,10 +435,12 @@ function App() {
                   onSourceChange={setSource}
                   config={connectionConfig}
                   onSave={saveConnectionConfig}
+                  activeEnvironment={selectedEnvironment}
+                  desktopLabel={desktopLabel}
                   environment={workspace.data.environment}
                   health={workspace.data.health}
                   capabilities={workspace.data.capabilities}
-                  desktopAdapter={source === 'desktop' && workspace.adapter instanceof DesktopAdapter ? workspace.adapter : null}
+                  desktopAdapter={source !== 'demo' && workspace.adapter instanceof DesktopAdapter ? workspace.adapter : null}
                   refresh={workspace.refresh}
                 />
               </Route>
@@ -380,7 +455,7 @@ function App() {
                     agents={workspace.data!.agents}
                     requests={workspace.data!.requests}
                     capabilities={workspace.data!.capabilities}
-                    desktopAdapter={source === 'desktop' && workspace.adapter instanceof DesktopAdapter ? workspace.adapter : null}
+                    desktopAdapter={source !== 'demo' && workspace.adapter instanceof DesktopAdapter ? workspace.adapter : null}
                     performDesktopAction={performDesktopAction}
                     refreshKey={`${workspace.data!.environment.fetchedAt ?? ''}|${workspace.data!.requests.map((request) => `${request.id}:${request.status}:${request.comments.length}:${request.assignee}`).join('|')}`}
                     refresh={workspace.refresh}
@@ -398,10 +473,12 @@ function App() {
   );
 }
 
-function Shell({ children, data, source, loading, unreadCount, onSourceChange }: {
+function Shell({ children, data, source, desktopLabel, hasEnvironment, loading, unreadCount, onSourceChange }: {
   children: ReactNode;
   data: WorkspaceData | null;
   source: DataSource;
+  desktopLabel: string;
+  hasEnvironment: boolean;
   loading: boolean;
   unreadCount: number;
   onSourceChange: (source: DataSource) => void;
@@ -448,9 +525,9 @@ function Shell({ children, data, source, loading, unreadCount, onSourceChange }:
           <span className="source-label">DATA SOURCE</span>
           <div className="source-switcher">
             <button type="button" className={source === 'demo' ? 'selected' : ''} onClick={() => onSourceChange('demo')} aria-pressed={source === 'demo'} data-testid="source-demo">Demo</button>
-            <button type="button" className={source === 'desktop' ? 'selected' : ''} onClick={() => onSourceChange('desktop')} aria-pressed={source === 'desktop'} data-testid="source-desktop">Desktop</button>
+            <button type="button" className={source !== 'demo' ? 'selected' : ''} onClick={() => onSourceChange('desktop')} aria-pressed={source !== 'demo'} disabled={!hasEnvironment} data-testid="source-desktop">{desktopLabel}</button>
           </div>
-          {source === 'desktop' && <span className={`connection-state state-${data?.environment.connection ?? (loading ? 'connecting' : 'offline')}`} data-testid="status-desktop-connection">
+          {source !== 'demo' && <span className={`connection-state state-${data?.environment.connection ?? (loading ? 'connecting' : 'offline')}`} data-testid="status-desktop-connection">
             {data?.environment.connection === 'live' ? `LIVE · ${formatTime(data.environment.fetchedAt)}` : data?.environment.connection === 'cached' ? `CACHED · ${formatTime(data.environment.fetchedAt)}` : data?.environment.connection === 'offline' ? 'OFFLINE · NO DATA' : loading ? 'CONNECTING' : 'OFFLINE · NO DATA'}
           </span>}
         </div>
@@ -557,7 +634,7 @@ function RequestsPage({ data, source, isLive, desktopAdapter, refresh, runAction
         {source === 'demo' ? (
           <button className="btn btn-primary" onClick={() => setDialog(true)} disabled={!canCreate} data-testid="button-create-request"><Plus size={15} /> New request</button>
         ) : desktopAdapter && canCreate && isLive ? (
-          <DesktopNewRequestForm source={source} isLive={isLive} canCreate={canCreate} agents={data.agents} adapter={desktopAdapter} perform={performDesktopAction} />
+          <DesktopNewRequestForm source="desktop" isLive={isLive} canCreate={canCreate} agents={data.agents} adapter={desktopAdapter} perform={performDesktopAction} />
         ) : (
           <button className="btn btn-primary" disabled data-testid="button-create-request"><Plus size={15} /> Read only</button>
         )}
@@ -866,7 +943,7 @@ function RequestDetailPage({
       </PageHead>
       {detailError && <div className="detail-error" role="status" data-testid="task-detail-error">Full task detail could not be loaded: {detailError} Showing the available board record.</div>}
       <DesktopPhaseTwoControls
-        source={source}
+        source={source === 'demo' ? 'demo' : 'desktop'}
         isLive={isLive}
         stopEnabled={capabilities.execution.stop}
         capabilities={capabilities.requests}
@@ -1153,12 +1230,14 @@ function PushNotificationsSection({
 }
 
 function SettingsPage({
-  source, onSourceChange, config, onSave, environment, health, capabilities, desktopAdapter, refresh,
+  source, onSourceChange, config, onSave, activeEnvironment, desktopLabel, environment, health, capabilities, desktopAdapter, refresh,
 }: {
   source: DataSource;
   onSourceChange: (source: DataSource) => void;
   config: DesktopConnectionConfig;
-  onSave: (config: DesktopConnectionConfig) => void;
+  onSave: (config: DesktopConnectionConfig) => string;
+  activeEnvironment: EnvironmentEntry | null;
+  desktopLabel: string;
   environment: HermesEnvironment;
   health: HermesHealth;
   capabilities: HermesCapabilities;
@@ -1186,15 +1265,15 @@ function SettingsPage({
       if (parsed.searchParams.has('token')) throw new Error('Do not put the token in the URL. Use the token field.');
       if (parsed.search) throw new Error('Remove query parameters from the Bridge URL.');
       parsed.hash = '';
-      onSave({ bridgeUrl: parsed.toString().replace(/\/+$/, ''), token });
-      onSourceChange('desktop');
+      const environmentId = onSave({ bridgeUrl: parsed.toString().replace(/\/+$/, ''), token });
+      onSourceChange(environmentId);
       setSaved(true);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Unable to save connection settings.');
     }
   };
 
-  const state = source === 'desktop' ? environment.connection : 'offline';
+  const state = source === 'demo' ? 'offline' : environment.connection;
   return (
     <div className="content">
       <PageHead eyebrow="Device configuration" title="Settings" description="Choose the data source and configure this device’s read-only Desktop bridge connection." />
@@ -1204,23 +1283,23 @@ function SettingsPage({
           <div className="panel-content">
             <div className="source-switcher source-switcher-large" role="group" aria-label="Choose data source">
               <button type="button" className={source === 'demo' ? 'selected' : ''} onClick={() => onSourceChange('demo')} aria-pressed={source === 'demo'} data-testid="settings-source-demo">Demo</button>
-              <button type="button" className={source === 'desktop' ? 'selected' : ''} onClick={() => onSourceChange('desktop')} aria-pressed={source === 'desktop'} data-testid="settings-source-desktop">Desktop</button>
+              <button type="button" className={source !== 'demo' ? 'selected' : ''} onClick={() => onSourceChange('desktop')} aria-pressed={source !== 'demo'} disabled={!activeEnvironment} data-testid="settings-source-desktop">{desktopLabel}</button>
             </div>
             <p className="settings-copy">{source === 'demo'
               ? 'The local sample dataset is active. No live Hermes environment is connected.'
               : 'Desktop mode reads the bridge board only. Create, comment, reassign, block, complete, execution, approval, and publishing actions are disabled.'}</p>
             <div className={`connection-summary state-${state}`} data-testid="settings-connection-state">
               <span className="status-dot" />
-              <strong>{source === 'desktop' ? state.toUpperCase() : 'DEMO MODE'}</strong>
-              {source === 'desktop' && environment.fetchedAt && <span>Board fetched {formatDate(environment.fetchedAt)} UTC</span>}
-              {source === 'desktop' && !environment.fetchedAt && <span>No successful board fetch yet</span>}
+              <strong>{source !== 'demo' ? state.toUpperCase() : 'DEMO MODE'}</strong>
+              {source !== 'demo' && environment.fetchedAt && <span>Board fetched {formatDate(environment.fetchedAt)} UTC</span>}
+              {source !== 'demo' && !environment.fetchedAt && <span>No successful board fetch yet</span>}
             </div>
-            {source === 'desktop' && <p className="tiny muted settings-health" data-testid="settings-health-detail">{health.detail} {environment.detail}</p>}
-            {source === 'desktop' && <button className="btn" type="button" onClick={refresh} data-testid="button-refresh-bridge"><RefreshCw size={13} /> Refresh bridge now</button>}
+            {source !== 'demo' && <p className="tiny muted settings-health" data-testid="settings-health-detail">{health.detail} {environment.detail}</p>}
+            {source !== 'demo' && <button className="btn" type="button" onClick={refresh} data-testid="button-refresh-bridge"><RefreshCw size={13} /> Refresh bridge now</button>}
           </div>
         </section>
         <section className="panel">
-          <div className="panel-heading"><div className="panel-title">Desktop connection</div><span className="tiny mono muted">SAVED ON THIS DEVICE</span></div>
+          <div className="panel-heading"><div className="panel-title">{activeEnvironment ? `Desktop connection · ${activeEnvironment.name}` : 'Desktop connection'}</div><span className="tiny mono muted">SAVED ON THIS DEVICE</span></div>
           <form className="panel-content" onSubmit={save}>
             <div className="field">
               <label htmlFor="desktop-bridge-url">Bridge URL</label>
@@ -1238,7 +1317,7 @@ function SettingsPage({
           </form>
         </section>
       </div>
-      {source === 'desktop' && <PushNotificationsSection
+      {source !== 'demo' && <PushNotificationsSection
         capabilityEnabled={capabilities.push.subscribe}
         adapter={desktopAdapter}
       />}

@@ -51,8 +51,8 @@ function setAdapterWindow(): void {
   });
 }
 
-function createAdapter(url = bridgeUrl): DesktopAdapter {
-  return new DesktopAdapter({ bridgeUrl: url, token: 'test-bridge-token' });
+function createAdapter(url = bridgeUrl, environmentId?: string): DesktopAdapter {
+  return new DesktopAdapter({ bridgeUrl: url, token: 'test-bridge-token' }, environmentId);
 }
 
 const oneTaskBoard = {
@@ -218,6 +218,34 @@ describe('DesktopAdapter connection states and capabilities', () => {
       connection: 'cached',
       isLive: false,
       fetchedAt: expect.any(String),
+    });
+  });
+
+  it('uses an environment-id cache key when one is provided', async () => {
+    storage.setItem('hermes.desktop.board.v1:env-cache-test', JSON.stringify({
+      fetchedAt: '2026-12-10T10:00:00.000Z',
+      requests: [{
+        id: 'cached-request',
+        title: 'Cached environment board',
+        status: 'todo',
+        assignee: 'writer',
+        tenant: 'demo',
+        body: '',
+        comments: [],
+        runs: [],
+        attachments: [],
+        createdAt: '2026-12-10T09:00:00.000Z',
+      }],
+    }));
+    stubFetch(async () => { throw new TypeError('simulated network failure'); });
+    const adapter = createAdapter(bridgeUrl, 'env-cache-test');
+
+    await expect(adapter.listRequests()).resolves.toMatchObject([
+      expect.objectContaining({ id: 'cached-request', title: 'Cached environment board' }),
+    ]);
+    await expect(adapter.getEnvironment()).resolves.toMatchObject({
+      connection: 'cached',
+      fetchedAt: '2026-12-10T10:00:00.000Z',
     });
   });
 
