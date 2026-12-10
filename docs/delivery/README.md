@@ -8,6 +8,7 @@ Project Hermes has two products: the **Hermes Architect Team** — a team of spe
 
 | # | Document |
 |---|---|
+| — | [Living Status](status.md) |
 | 01 | [Executive Assessment](01-executive-assessment.md) |
 | 02 | [Requirements Traceability Matrix](02-requirements-traceability-matrix.md) |
 | 03 | [Architecture Assessment](03-architecture-assessment.md) |
@@ -30,11 +31,11 @@ Project Hermes has two products: the **Hermes Architect Team** — a team of spe
 
 ## Project health: AMBER
 
-Verified progress with material risks. The foundations are proven: local inference serving two agent teams, the bridge path between the app and the agent host, the published app, an adapter test suite, and CI. Phase 1 (read-only Mission Control) is accepted. Phase 2 (operational controls) is complete: the bridge write controls are deployed and live-verified, and the full Desktop control set is enabled in the app. Phase 3 (outputs & notifications) has started: its design package (deliverable 18) is complete, with the bridge leg as the next build. The remaining risks are concentrated and known: a local duplicate-decomposition safeguard is implemented with the upstream fix tracked separately, and service startup automation is a tracked hardening item.
+Verified progress with material risks. Phases 1–4 are built, with the owner/device validations named in the living status page still pending. The native universal iOS/iPadOS and visionOS apps have verified CI and TestFlight upload pipelines; on-device installs remain unverified. Phase 6 is gated and not started. See [Living Status](status.md) for classifications and open items.
 
 ## Headline facts
 
 - Local inference: two locally served models (a mid-size default model and a larger bounded-task model) power all agent work; no cloud inference is required for the core workflows.
 - The Hermes Architect Team: 11 specialist profiles installed from the Agent Packs catalog, holding no credentials by design; a separate 4-profile content team runs on the same kanban system.
-- Mission Control connects to the agent host through a small bridge service with a verified contract (public health check, authenticated board reads, one sanctioned write path); the app is read-only by construction in Phase 1.
+- Mission Control connects to each registered environment through a small bridge service with a verified contract (public health and identity, authenticated reads, and posture-gated write controls); unverified or mismatched environments stay read-only.
 - The app carries an automated adapter test suite, and CI runs install, tests, typecheck, and build on every push and pull request.
