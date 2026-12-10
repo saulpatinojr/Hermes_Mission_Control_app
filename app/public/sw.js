@@ -66,7 +66,11 @@ self.addEventListener('push', (event) => {
       icon,
       badge: icon,
       data: {
-        requestId: typeof payload.requestId === 'string' ? payload.requestId : null,
+        requestId: typeof payload.task_id === 'string'
+          ? payload.task_id
+          : typeof payload.requestId === 'string'
+            ? payload.requestId
+            : null,
         url: typeof payload.url === 'string' ? payload.url : null,
       },
     });

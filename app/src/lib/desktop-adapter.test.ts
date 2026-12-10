@@ -261,7 +261,7 @@ describe('DesktopAdapter connection states and capabilities', () => {
     });
   });
 
-  it('enables the supported Phase 2 writes while keeping completion and cancellation disabled', async () => {
+  it('enables supported Desktop writes and push while keeping completion and cancellation disabled', async () => {
     const capabilities = await createAdapter().getCapabilities();
 
     expect(capabilities).toEqual({
@@ -269,7 +269,7 @@ describe('DesktopAdapter connection states and capabilities', () => {
       agents: { list: true, status: true, activity: true },
       execution: { history: true, cancel: false, stop: true, events: true },
       outputs: { list: true, preview: true, approve: false },
-      push: { subscribe: false },
+      push: { subscribe: true },
     });
   });
 });
