@@ -158,6 +158,30 @@ final class NativeFeatureTests: XCTestCase {
         XCTAssertFalse(activity.contains { $0.event.type == "crashed" || $0.event.type == "heartbeat" })
     }
 
+    func testInsightsDeduplicateRepeatedTaskAndEventIDs() {
+        let requests = [
+            request("duplicate", status: .blocked, assignee: "cap"),
+            request("duplicate", status: .done, assignee: "cap"),
+        ]
+        let events = [
+            event(4, task: "duplicate", type: "blocked", message: "review-required: please review"),
+            event(4, task: "duplicate", type: "completed"),
+            event(5, task: "duplicate", type: "gave_up"),
+            event(5, task: "duplicate", type: "worker_lost"),
+        ]
+
+        let attention = NativeInsights.needsAttention(requests: requests, events: events)
+        XCTAssertEqual(attention.blocked.map(\.id), ["duplicate"])
+        XCTAssertEqual(attention.approvalRequired.map(\.id), ["duplicate"])
+        XCTAssertEqual(attention.terminalFailures.map(\.eventId), [5])
+        XCTAssertEqual(attention.loadedEventCount, events.count)
+
+        let activity = NativeInsights.worthyActivity(events)
+        XCTAssertEqual(activity.map(\.event.eventId), [5, 4])
+        XCTAssertEqual(activity.map(\.event.type), ["gave_up", "blocked"])
+        XCTAssertEqual(Set(activity.map(\.id)).count, activity.count)
+    }
+
     func testNativeVerificationEligibilityRejectsDemoOfflineMismatchAndUnknownIdentity() {
         let liveEnvironment = DataSource.environment(id: "env-a")
         let passingReport = verificationReport(

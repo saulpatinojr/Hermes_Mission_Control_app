@@ -90,15 +90,20 @@ enum NativeInsights {
         requests: [HermesRequest],
         events: [HermesBoardEvent]
     ) -> InsightNeedsAttention {
-        let blocked = requests.filter { $0.status == .blocked }
-        let review = requests.filter { $0.status == .review }
-        let currentByID = Dictionary(uniqueKeysWithValues: requests.map { ($0.id, $0) })
-        let approvalIDs = Set(deriveNotifications(events: events).compactMap { notification -> String? in
+        var seenRequestIDs = Set<String>()
+        let uniqueRequests = requests.filter { seenRequestIDs.insert($0.id).inserted }
+        let uniqueEvents = uniqueEventsByID(events)
+        let currentByID = Dictionary(
+            uniqueRequests.map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first })
+        let blocked = uniqueRequests.filter { $0.status == .blocked }
+        let review = uniqueRequests.filter { $0.status == .review }
+        let approvalIDs = Set(deriveNotifications(events: uniqueEvents).compactMap { notification -> String? in
             guard notification.notificationClass == .approvalRequired,
                   currentByID[notification.taskId]?.status == .blocked else { return nil }
             return notification.taskId
         })
-        let terminalFailures = events.filter { event in
+        let terminalFailures = uniqueEvents.filter { event in
             guard ["gave_up", "worker_lost", "protocol_violation"].contains(event.type),
                   let current = currentByID[event.taskId] else { return false }
             return current.status != .done && current.status != .archived
@@ -140,20 +145,30 @@ enum NativeInsights {
     }
 
     static func worthyActivity(_ events: [HermesBoardEvent]) -> [InsightActivity] {
-        let kindByID = Dictionary(uniqueKeysWithValues: deriveNotifications(events: events).compactMap { notification -> (Int, InsightActivityKind)? in
-            guard let eventID = Int(notification.id) else { return nil }
-            let kind: InsightActivityKind
-            switch notification.notificationClass {
-            case .completed: kind = .completed
-            case .blocked: kind = .blocked
-            case .approvalRequired: kind = .approvalRequired
-            case .failed: kind = .failed
-            }
-            return (eventID, kind)
-        })
-        return events.compactMap { event in
+        let uniqueEvents = uniqueEventsByID(events)
+        let kindByID = Dictionary(
+            deriveNotifications(events: uniqueEvents).compactMap { notification -> (Int, InsightActivityKind)? in
+                guard let eventID = Int(notification.id) else { return nil }
+                let kind: InsightActivityKind
+                switch notification.notificationClass {
+                case .completed: kind = .completed
+                case .blocked: kind = .blocked
+                case .approvalRequired: kind = .approvalRequired
+                case .failed: kind = .failed
+                }
+                return (eventID, kind)
+            },
+            uniquingKeysWith: { first, _ in first })
+        return uniqueEvents.compactMap { event in
             kindByID[event.eventId].map { InsightActivity(event: event, kind: $0) }
         }.sorted { $0.event.eventId > $1.event.eventId }
+    }
+
+    private static func uniqueEventsByID(_ events: [HermesBoardEvent]) -> [HermesBoardEvent] {
+        let eventsByID = Dictionary(
+            events.map { ($0.eventId, $0) },
+            uniquingKeysWith: { first, _ in first })
+        return eventsByID.values.sorted { $0.eventId < $1.eventId }
     }
 
     private static func workGroup(for status: HermesRequestStatus) -> InsightWorkGroup? {
