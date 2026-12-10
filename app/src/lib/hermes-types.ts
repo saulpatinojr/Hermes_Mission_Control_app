@@ -155,6 +155,9 @@ export type HermesCapabilities = {
     preview: boolean;
     approve: boolean;
   };
+  push: {
+    subscribe: boolean;
+  };
 };
 
 export type HermesEnvironment = {
@@ -188,6 +191,9 @@ export interface HermesAdapter {
   listTaskEvents(requestId: string, options?: HermesTaskEventOptions): Promise<HermesTaskEventPage>;
   listTaskComments(requestId: string): Promise<HermesComment[]>;
   listOutputs(): Promise<HermesOutput[]>;
+  getPushPublicKey(): Promise<string | null>;
+  subscribePush(subscription: { endpoint: string; keys: { p256dh: string; auth: string } }): Promise<void>;
+  unsubscribePush(endpoint: string): Promise<void>;
 }
 
 /** Mutations intentionally live outside the read-only HermesAdapter contract. */

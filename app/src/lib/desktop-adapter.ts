@@ -445,6 +445,7 @@ const capabilities: HermesCapabilities = {
   agents: { list: true, status: true, activity: true },
   execution: { history: true, cancel: false, stop: true, events: true },
   outputs: { list: true, preview: true, approve: false },
+  push: { subscribe: false },
 };
 
 export class DesktopAdapter implements HermesAdapter, DesktopWriteAdapter {
@@ -503,6 +504,26 @@ export class DesktopAdapter implements HermesAdapter, DesktopWriteAdapter {
 
   async getCapabilities(): Promise<HermesCapabilities> {
     return structuredClone(capabilities);
+  }
+
+  async getPushPublicKey(): Promise<string | null> {
+    const payload = await this.fetchPushKeyPayload();
+    if (typeof payload === 'string') return nonEmptyString(payload) ?? null;
+    if (!isRecord(payload)) return null;
+    return nonEmptyString(payload.publicKey) ?? nonEmptyString(payload.key) ?? null;
+  }
+
+  async subscribePush(subscription: { endpoint: string; keys: { p256dh: string; auth: string } }): Promise<void> {
+    const payload = await this.postJson('/api/push/subscribe', {
+      endpoint: subscription.endpoint,
+      keys: { p256dh: subscription.keys.p256dh, auth: subscription.keys.auth },
+    });
+    assertWriteSuccess(payload, 'push subscription');
+  }
+
+  async unsubscribePush(endpoint: string): Promise<void> {
+    const payload = await this.postJson('/api/push/unsubscribe', { endpoint });
+    assertWriteSuccess(payload, 'push unsubscription');
   }
 
   async getHealth(): Promise<HermesHealth> {
@@ -873,6 +894,40 @@ export class DesktopAdapter implements HermesAdapter, DesktopWriteAdapter {
       headers: body ? { 'Content-Type': 'application/json' } : undefined,
       body: body ? JSON.stringify(body) : undefined,
     });
+  }
+
+  private async fetchPushKeyPayload(): Promise<unknown> {
+    if (this.configurationError) throw new Error(this.configurationError);
+    const headers = new Headers({ Accept: 'application/json, text/plain' });
+    if (this.config.token.trim()) headers.set('X-Bridge-Token', this.config.token.trim());
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 8000);
+    try {
+      const response = await fetch(new URL('api/push/key', `${this.baseUrl}/`), {
+        method: 'GET',
+        headers,
+        cache: 'no-store',
+        credentials: 'omit',
+        redirect: 'error',
+        signal: controller.signal,
+      });
+      const text = await response.text();
+      let payload: unknown = null;
+      if (text.trim()) {
+        try {
+          payload = JSON.parse(text) as unknown;
+        } catch {
+          payload = text;
+        }
+      }
+      if (!response.ok) {
+        const detail = isRecord(payload) ? nonEmptyString(payload.error) : nonEmptyString(payload);
+        throw new BridgeHttpError(response.status, detail);
+      }
+      return payload;
+    } finally {
+      window.clearTimeout(timeout);
+    }
   }
 
   private async fetchJson(path: string, authenticated: boolean, init: RequestInit = {}): Promise<unknown> {

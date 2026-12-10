@@ -241,7 +241,57 @@ describe('DesktopAdapter connection states and capabilities', () => {
       agents: { list: true, status: true, activity: true },
       execution: { history: true, cancel: false, stop: true, events: true },
       outputs: { list: true, preview: true, approve: false },
+      push: { subscribe: false },
     });
+  });
+});
+
+describe('DesktopAdapter push plumbing', () => {
+  it.each([
+    ['publicKey field', { publicKey: 'vapid-public-key' }],
+    ['key field', { key: 'vapid-public-key' }],
+    ['JSON string payload', 'vapid-public-key'],
+  ])('reads the push public key from a %s', async (_label, payload) => {
+    const fetchMock = stubFetch(async () => jsonResponse(payload));
+    const adapter = createAdapter();
+
+    await expect(adapter.getPushPublicKey()).resolves.toBe('vapid-public-key');
+
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe(`${bridgeUrl}/api/push/key`);
+    expect(new Headers(fetchMock.mock.calls[0]?.[1]?.headers).get('X-Bridge-Token')).toBe('test-bridge-token');
+  });
+
+  it('accepts a raw text public key and returns null when the key is absent', async () => {
+    const rawTextFetch = stubFetch(async () => new Response('vapid-plain-text-key', {
+      headers: { 'Content-Type': 'text/plain' },
+    }));
+    await expect(createAdapter().getPushPublicKey()).resolves.toBe('vapid-plain-text-key');
+    expect(String(rawTextFetch.mock.calls[0]?.[0])).toBe(`${bridgeUrl}/api/push/key`);
+
+    stubFetch(async () => jsonResponse({ ok: true }));
+    await expect(createAdapter().getPushPublicKey()).resolves.toBeNull();
+  });
+
+  it('posts authenticated JSON to subscribe and unsubscribe routes', async () => {
+    const fetchMock = stubFetch(async () => jsonResponse({ ok: true }));
+    const adapter = createAdapter();
+    const subscription = {
+      endpoint: 'https://push.example/subscription/1',
+      keys: { p256dh: 'public-key-material', auth: 'auth-secret-material' },
+    };
+
+    await adapter.subscribePush(subscription);
+    await adapter.unsubscribePush(subscription.endpoint);
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe(`${bridgeUrl}/api/push/subscribe`);
+    expect(fetchMock.mock.calls[0]?.[1]?.method).toBe('POST');
+    expect(new Headers(fetchMock.mock.calls[0]?.[1]?.headers).get('X-Bridge-Token')).toBe('test-bridge-token');
+    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual(subscription);
+    expect(String(fetchMock.mock.calls[1]?.[0])).toBe(`${bridgeUrl}/api/push/unsubscribe`);
+    expect(fetchMock.mock.calls[1]?.[1]?.method).toBe('POST');
+    expect(new Headers(fetchMock.mock.calls[1]?.[1]?.headers).get('X-Bridge-Token')).toBe('test-bridge-token');
+    expect(JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body))).toEqual({ endpoint: subscription.endpoint });
   });
 });
 

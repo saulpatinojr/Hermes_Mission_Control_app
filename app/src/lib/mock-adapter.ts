@@ -24,6 +24,7 @@ const capabilities: HermesCapabilities = {
   agents: { list: true, status: true, activity: true },
   execution: { history: true, cancel: false, stop: false, events: true },
   outputs: { list: true, preview: true, approve: false },
+  push: { subscribe: false },
 };
 
 const agents: HermesAgent[] = [
@@ -126,6 +127,9 @@ export class MockAdapter implements HermesAdapter, HermesDemoActions {
     return { deployment: 'desktop', gateway: 'running', dispatcher: 'active', connection: this.connected ? 'cached' : 'offline', isLive: false };
   }
   async getCapabilities(): Promise<HermesCapabilities> { return structuredClone(capabilities); }
+  async getPushPublicKey(): Promise<string | null> { return null; }
+  async subscribePush(_subscription: { endpoint: string; keys: { p256dh: string; auth: string } }): Promise<void> {}
+  async unsubscribePush(_endpoint: string): Promise<void> {}
   async getHealth(): Promise<HermesHealth> {
     return { state: this.connected ? 'healthy' : 'offline', checkedAt: now, detail: 'MockAdapter only · no network or Hermes connection', simulated: true };
   }

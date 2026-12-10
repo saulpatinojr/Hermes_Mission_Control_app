@@ -42,3 +42,90 @@ self.addEventListener('fetch', (event) => {
     }
   })());
 });
+
+self.addEventListener('push', (event) => {
+  event.waitUntil((async () => {
+    let payload = {};
+    try {
+      const value = event.data?.json();
+      if (value && typeof value === 'object' && !Array.isArray(value)) payload = value;
+    } catch {
+      // Malformed or empty push data still produces the generic notification.
+    }
+
+    const title = typeof payload.title === 'string' && payload.title.trim()
+      ? payload.title.trim()
+      : 'Hermes Mission Control';
+    const body = typeof payload.body === 'string' && payload.body.trim()
+      ? payload.body.trim()
+      : 'New activity on your board';
+    const icon = new URL('icon-192.png', BASE).href;
+
+    await self.registration.showNotification(title, {
+      body,
+      icon,
+      badge: icon,
+      data: {
+        requestId: typeof payload.requestId === 'string' ? payload.requestId : null,
+        url: typeof payload.url === 'string' ? payload.url : null,
+      },
+    });
+  })());
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  event.waitUntil((async () => {
+    const data = event.notification.data && typeof event.notification.data === 'object'
+      ? event.notification.data
+      : {};
+    const requestId = typeof data.requestId === 'string' && data.requestId.trim()
+      ? data.requestId.trim()
+      : null;
+    const requestedPath = typeof data.url === 'string' && data.url.trim()
+      ? data.url.trim()
+      : requestId
+        ? `requests/${encodeURIComponent(requestId)}`
+        : 'notifications';
+    const basePath = BASE.pathname.endsWith('/') ? BASE.pathname : `${BASE.pathname}/`;
+
+    const resolveAppPath = (path) => {
+      try {
+        let target;
+        if (/^https?:\/\//i.test(path)) {
+          target = new URL(path);
+        } else {
+          const baseWithoutTrailingSlash = basePath.slice(0, -1);
+          const isBasePrefixed = path === baseWithoutTrailingSlash || path.startsWith(basePath);
+          const relativePath = isBasePrefixed
+            ? path.slice(basePath.length)
+            : path.replace(/^\/+/, '');
+          target = new URL(relativePath, BASE);
+        }
+        if (target.origin !== BASE.origin || !target.pathname.startsWith(basePath)) return null;
+        return target;
+      } catch {
+        return null;
+      }
+    };
+
+    const fallbackPath = requestId ? `requests/${encodeURIComponent(requestId)}` : 'notifications';
+    const target = resolveAppPath(requestedPath) ?? resolveAppPath(fallbackPath) ?? BASE;
+    const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    const appClient = clients.find((client) => {
+      try {
+        const clientUrl = new URL(client.url);
+        return clientUrl.origin === BASE.origin && clientUrl.pathname.startsWith(basePath);
+      } catch {
+        return false;
+      }
+    });
+
+    if (appClient) {
+      if (typeof appClient.navigate === 'function') await appClient.navigate(target.href);
+      await appClient.focus();
+      return;
+    }
+    await self.clients.openWindow(target.href);
+  })());
+});

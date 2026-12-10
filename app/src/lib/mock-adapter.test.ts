@@ -32,7 +32,14 @@ describe('MockAdapter', () => {
     });
     expect(await adapter.getCapabilities()).toMatchObject({
       outputs: { list: true, preview: true, approve: false },
+      push: { subscribe: false },
     });
+    await expect(adapter.getPushPublicKey()).resolves.toBeNull();
+    await adapter.subscribePush({
+      endpoint: 'https://push.example/demo',
+      keys: { p256dh: 'demo-public-key', auth: 'demo-auth-value' },
+    });
+    await adapter.unsubscribePush('https://push.example/demo');
     expect(health).toMatchObject({ state: 'healthy', simulated: true });
     expect(fetchMock).not.toHaveBeenCalled();
   });
