@@ -113,12 +113,18 @@ enum BridgeReadRoute {
     }
 
     private static func page(_ path: String, limit: Int, before: String?) -> String {
-        var components = URLComponents()
-        components.queryItems = [URLQueryItem(name: "limit", value: String(max(1, min(200, limit))))]
+        let boundedLimit = max(1, min(200, limit))
+        var query = "limit=\(formEncoded(String(boundedLimit)))"
         if let before {
-            components.queryItems?.append(URLQueryItem(name: "before", value: before))
+            query += "&before=\(formEncoded(before))"
         }
-        return "\(path)?\(components.percentEncodedQuery ?? "")"
+        return "\(path)?\(query)"
+    }
+
+    private static func formEncoded(_ value: String) -> String {
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789*-._")
+        return (value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value)
+            .replacingOccurrences(of: "%20", with: "+")
     }
 
     private static func component(_ value: String) -> String {
