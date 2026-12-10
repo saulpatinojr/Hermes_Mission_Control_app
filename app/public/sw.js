@@ -71,6 +71,9 @@ self.addEventListener('push', (event) => {
           : typeof payload.requestId === 'string'
             ? payload.requestId
             : null,
+        taskId: typeof payload.task_id === 'string' && payload.task_id.trim()
+          ? payload.task_id
+          : null,
         url: typeof payload.url === 'string' ? payload.url : null,
       },
     });
@@ -86,10 +89,14 @@ self.addEventListener('notificationclick', (event) => {
     const requestId = typeof data.requestId === 'string' && data.requestId.trim()
       ? data.requestId.trim()
       : null;
+    const taskId = typeof data.taskId === 'string' && data.taskId.trim()
+      ? data.taskId.trim()
+      : null;
+    const targetRequestId = taskId ?? requestId;
     const requestedPath = typeof data.url === 'string' && data.url.trim()
       ? data.url.trim()
-      : requestId
-        ? `requests/${encodeURIComponent(requestId)}`
+      : targetRequestId
+        ? `requests/${encodeURIComponent(targetRequestId)}`
         : 'notifications';
     const basePath = BASE.pathname.endsWith('/') ? BASE.pathname : `${BASE.pathname}/`;
 
@@ -113,7 +120,7 @@ self.addEventListener('notificationclick', (event) => {
       }
     };
 
-    const fallbackPath = requestId ? `requests/${encodeURIComponent(requestId)}` : 'notifications';
+    const fallbackPath = targetRequestId ? `requests/${encodeURIComponent(targetRequestId)}` : 'notifications';
     const target = resolveAppPath(requestedPath) ?? resolveAppPath(fallbackPath) ?? BASE;
     const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     const appClient = clients.find((client) => {
