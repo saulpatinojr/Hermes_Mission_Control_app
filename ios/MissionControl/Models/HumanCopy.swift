@@ -20,7 +20,8 @@ enum NativeHumanCopy {
         }
     }
 
-    static func eventLabel(_ type: String) -> String {
+    static func eventLabel(_ type: String?) -> String {
+        guard let type, !type.isEmpty else { return "Update" }
         switch type {
         case "completed": "Finished"
         case "blocked": "Blocked"

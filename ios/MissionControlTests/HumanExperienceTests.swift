@@ -170,6 +170,16 @@ final class HumanExperienceTests: XCTestCase {
         XCTAssertEqual(
             NativeHumanCopy.notificationMessage(approval),
             "This task needs your approval: Please check the change.")
+        let missingType = HermesNotification(
+            id: "4",
+            eventId: 4,
+            taskId: "task",
+            taskTitle: "Other task",
+            notificationClass: .failed,
+            message: "",
+            createdAt: "",
+            eventType: nil)
+        XCTAssertEqual(NativeHumanCopy.notificationMessage(missingType), "Update on this task.")
         XCTAssertEqual(NativeHumanCopy.assigneeDisplayName("cap"), "Cap")
         XCTAssertEqual(NativeHumanCopy.assigneeDisplayName("strategist"), "Cap")
         XCTAssertEqual(
