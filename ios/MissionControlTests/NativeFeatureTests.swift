@@ -158,76 +158,193 @@ final class NativeFeatureTests: XCTestCase {
         XCTAssertFalse(activity.contains { $0.event.type == "crashed" || $0.event.type == "heartbeat" })
     }
 
-    func testNativeCapabilitySetIsConditionalAndRevokesToReadOnly() throws {
-        let outputOff = NativeCapabilityPosture.verifiedSet(outputsAvailable: false)
-        XCTAssertTrue(outputOff.requests.read)
-        XCTAssertTrue(outputOff.requests.create)
-        XCTAssertTrue(outputOff.requests.comment)
-        XCTAssertTrue(outputOff.requests.reassign)
-        XCTAssertTrue(outputOff.requests.block)
-        XCTAssertTrue(outputOff.requests.unblock)
-        XCTAssertTrue(outputOff.requests.archive)
-        XCTAssertTrue(outputOff.execution.stop)
-        XCTAssertTrue(outputOff.agents.list)
-        XCTAssertTrue(outputOff.execution.history)
-        XCTAssertTrue(outputOff.execution.events)
-        XCTAssertFalse(outputOff.outputs.list)
-        XCTAssertFalse(outputOff.outputs.preview)
-        XCTAssertFalse(outputOff.requests.complete)
-        XCTAssertFalse(outputOff.execution.cancel)
-        XCTAssertFalse(outputOff.outputs.approve)
-        XCTAssertFalse(outputOff.push.subscribe)
+    func testNativeVerificationEligibilityRejectsDemoOfflineMismatchAndUnknownIdentity() {
+        let liveEnvironment = DataSource.environment(id: "env-a")
+        let passingReport = verificationReport(
+            identity: .passed("match"),
+            board: .passed("read"),
+            agents: .passed("read"),
+            events: .passed("read"),
+            outputs: .passed("read"))
+        XCTAssertTrue(NativeCapabilityPosture.canStartVerification(
+            source: liveEnvironment, connection: .live, identityState: .verified,
+            storedIdentityMatches: true, tokenPresent: true))
+        XCTAssertFalse(NativeCapabilityPosture.canStartVerification(
+            source: .demo, connection: .live, identityState: .verified,
+            storedIdentityMatches: true, tokenPresent: true))
+        XCTAssertFalse(NativeCapabilityPosture.canStartVerification(
+            source: liveEnvironment, connection: .offline, identityState: .verified,
+            storedIdentityMatches: true, tokenPresent: true))
+        XCTAssertFalse(NativeCapabilityPosture.canStartVerification(
+            source: liveEnvironment, connection: .cached, identityState: .verified,
+            storedIdentityMatches: true, tokenPresent: true))
+        XCTAssertFalse(NativeCapabilityPosture.canStartVerification(
+            source: liveEnvironment, connection: .live, identityState: .mismatch,
+            storedIdentityMatches: false, tokenPresent: true))
+        XCTAssertFalse(NativeCapabilityPosture.canStartVerification(
+            source: liveEnvironment, connection: .live, identityState: .unverified,
+            storedIdentityMatches: false, tokenPresent: true))
+        XCTAssertFalse(NativeCapabilityPosture.canStartVerification(
+            source: liveEnvironment, connection: .live, identityState: .verified,
+            storedIdentityMatches: false, tokenPresent: true))
+        XCTAssertFalse(NativeCapabilityPosture.canStartVerification(
+            source: liveEnvironment, connection: .live, identityState: .verified,
+            storedIdentityMatches: true, tokenPresent: false))
 
-        let outputOn = NativeCapabilityPosture.verifiedSet(outputsAvailable: true)
-        XCTAssertTrue(outputOn.outputs.list)
-        XCTAssertTrue(outputOn.outputs.preview)
-        XCTAssertFalse(outputOn.outputs.approve)
-        let mismatch = HermesCapabilities.effective(verified: outputOn, identityState: .mismatch)
+        XCTAssertFalse(NativeCapabilityPosture.canEnable(
+            report: passingReport, source: .demo, identityState: .verified,
+            connection: .live, storedIdentityMatches: true, tokenPresent: true))
+        XCTAssertFalse(NativeCapabilityPosture.canEnable(
+            report: passingReport, source: liveEnvironment, identityState: .verified,
+            connection: .offline, storedIdentityMatches: true, tokenPresent: true))
+        XCTAssertFalse(NativeCapabilityPosture.canEnable(
+            report: passingReport, source: liveEnvironment, identityState: .mismatch,
+            connection: .live, storedIdentityMatches: false, tokenPresent: true))
+        XCTAssertFalse(NativeCapabilityPosture.canEnable(
+            report: passingReport, source: liveEnvironment, identityState: .unverified,
+            connection: .live, storedIdentityMatches: false, tokenPresent: true))
+        XCTAssertFalse(NativeCapabilityPosture.canEnable(
+            report: passingReport, source: liveEnvironment, identityState: .verified,
+            connection: .live, storedIdentityMatches: false, tokenPresent: true))
+    }
+
+    func testNativeVerificationRequiresIdentityBoardAndAgentsButNotOptionalReads() throws {
+        let source = DataSource.environment(id: "env-a")
+        let optionalFailures = verificationReport(
+            identity: .passed("match"),
+            board: .passed("read"),
+            agents: .passed("read"),
+            events: .failed("events unavailable"),
+            outputs: .failed("outputs unavailable"))
+        XCTAssertTrue(optionalFailures.coreReadsPassed)
+        XCTAssertFalse(optionalFailures.eventsAvailable)
+        XCTAssertFalse(optionalFailures.outputsAvailable)
+        XCTAssertTrue(NativeCapabilityPosture.canEnable(
+            report: optionalFailures,
+            source: source,
+            identityState: .verified,
+            connection: .live,
+            storedIdentityMatches: true,
+            tokenPresent: true))
+        let optionalOff = NativeCapabilityPosture.enable(
+            environment(id: "env-a"), report: optionalFailures, verifiedAt: "verified-time")
+        let optionalOffFlags = try XCTUnwrap(optionalOff.verifiedCapabilities?.flags)
+        XCTAssertFalse(optionalOffFlags.execution.events)
+        XCTAssertFalse(optionalOffFlags.outputs.list)
+        XCTAssertFalse(optionalOffFlags.outputs.preview)
+
+        for report in [
+            verificationReport(identity: .failed("identity mismatch"), board: .passed("read"), agents: .passed("read"), events: .passed("read"), outputs: .passed("read")),
+            verificationReport(identity: .passed("match"), board: .failed("board unavailable"), agents: .passed("read"), events: .passed("read"), outputs: .passed("read")),
+            verificationReport(identity: .passed("match"), board: .passed("read"), agents: .failed("agents unavailable"), events: .passed("read"), outputs: .passed("read")),
+        ] {
+            XCTAssertFalse(report.coreReadsPassed)
+            XCTAssertFalse(NativeCapabilityPosture.canEnable(
+                report: report,
+                source: source,
+                identityState: .verified,
+                connection: .live,
+                storedIdentityMatches: true,
+                tokenPresent: true))
+        }
+    }
+
+    func testExplicitEnablementStoresOnlyAllowedFlagsForOneEnvironment() throws {
+        let report = verificationReport(
+            identity: .passed("match"),
+            board: .passed("read"),
+            agents: .passed("read"),
+            events: .failed("events unavailable"),
+            outputs: .passed("read"))
+        let environmentA = environment(id: "env-a")
+        let environmentB = environment(id: "env-b")
+
+        let enabledA = NativeCapabilityPosture.enable(
+            environmentA, report: report, verifiedAt: "verified-time")
+        let untouchedB = NativeCapabilityPosture.enable(
+            environmentB, report: report, verifiedAt: "verified-time")
+        let flags = try XCTUnwrap(enabledA.verifiedCapabilities?.flags)
+
+        XCTAssertEqual(enabledA.verifiedCapabilities?.verifiedAt, "verified-time")
+        XCTAssertNil(untouchedB.verifiedCapabilities)
+        XCTAssertTrue(flags.requests.read)
+        XCTAssertTrue(flags.requests.create)
+        XCTAssertTrue(flags.requests.comment)
+        XCTAssertTrue(flags.requests.reassign)
+        XCTAssertTrue(flags.requests.block)
+        XCTAssertTrue(flags.requests.unblock)
+        XCTAssertTrue(flags.requests.archive)
+        XCTAssertTrue(flags.agents.list)
+        XCTAssertTrue(flags.agents.status)
+        XCTAssertTrue(flags.agents.activity)
+        XCTAssertTrue(flags.execution.history)
+        XCTAssertFalse(flags.execution.events)
+        XCTAssertTrue(flags.execution.stop)
+        XCTAssertTrue(flags.outputs.list)
+        XCTAssertTrue(flags.outputs.preview)
+        XCTAssertFalse(flags.requests.complete)
+        XCTAssertFalse(flags.execution.cancel)
+        XCTAssertFalse(flags.outputs.approve)
+        XCTAssertFalse(flags.push.subscribe)
+
+        let mismatch = HermesCapabilities.effective(verified: flags, identityState: .mismatch)
         XCTAssertTrue(mismatch.requests.read)
-        XCTAssertTrue(mismatch.agents.list)
-        XCTAssertTrue(mismatch.execution.events)
         XCTAssertFalse(mismatch.requests.create)
-        XCTAssertFalse(mismatch.execution.stop)
         XCTAssertFalse(mismatch.outputs.list)
-        XCTAssertFalse(mismatch.outputs.preview)
-        let unverified = HermesCapabilities.effective(verified: outputOn, identityState: .unverified)
+        let unverified = HermesCapabilities.effective(verified: flags, identityState: .unverified)
         XCTAssertTrue(unverified.requests.read)
         XCTAssertFalse(unverified.requests.create)
         XCTAssertFalse(unverified.execution.stop)
-        XCTAssertFalse(unverified.outputs.list)
-        XCTAssertFalse(unverified.push.subscribe)
 
-        let report = NativeReadVerificationReport(environmentID: "env-a", results: [
-            .init(probe: .identity, outcome: .passed("match")),
-            .init(probe: .board, outcome: .passed("read")),
-            .init(probe: .agents, outcome: .passed("read")),
-            .init(probe: .events, outcome: .passed("read")),
-            .init(probe: .outputs, outcome: .failed("route unavailable")),
-        ])
-        XCTAssertTrue(NativeCapabilityPosture.canEnable(
-            report: report, identityState: .verified, connection: .live, tokenPresent: true))
-        XCTAssertFalse(NativeCapabilityPosture.canEnable(
-            report: report, identityState: .mismatch, connection: .live, tokenPresent: true))
-        XCTAssertFalse(NativeCapabilityPosture.canEnable(
-            report: report, identityState: .verified, connection: .cached, tokenPresent: true))
-        XCTAssertFalse(NativeCapabilityPosture.canEnable(
-            report: report, identityState: .verified, connection: .live, tokenPresent: false))
-
-        let enabled = EnvironmentEntry(
-            id: "env-a",
-            name: "Primary",
-            kind: "bridge",
-            bridgeUrl: "",
-            verifiedCapabilities: .init(flags: outputOff, verifiedAt: "2026-12-10T12:00:00Z"),
-            identity: nil)
-        let revoked = NativeCapabilityPosture.revoke(enabled)
+        let revoked = NativeCapabilityPosture.revoke(enabledA)
         XCTAssertNil(revoked.verifiedCapabilities)
-        XCTAssertEqual(revoked.name, enabled.name)
-        XCTAssertEqual(revoked.identity, enabled.identity)
-        let readOnly = HermesCapabilities.effective(verified: revoked.verifiedCapabilities?.flags, identityState: .verified)
+        XCTAssertEqual(revoked.name, enabledA.name)
+        XCTAssertEqual(revoked.bridgeUrl, enabledA.bridgeUrl)
+        XCTAssertEqual(revoked.identity, enabledA.identity)
+        let readOnly = HermesCapabilities.effective(
+            verified: revoked.verifiedCapabilities?.flags,
+            identityState: .verified)
         XCTAssertFalse(readOnly.requests.create)
         XCTAssertFalse(readOnly.outputs.list)
         XCTAssertTrue(readOnly.requests.read)
+
+        let allReadsReport = verificationReport(
+            identity: .passed("match"),
+            board: .passed("read"),
+            agents: .passed("read"),
+            events: .passed("read"),
+            outputs: .passed("read"))
+        let fullyEnabled = NativeCapabilityPosture.enable(
+            environment(id: "env-a"), report: allReadsReport, verifiedAt: "verified-time")
+        XCTAssertTrue(fullyEnabled.verifiedCapabilities?.flags.execution.events == true)
+        XCTAssertTrue(fullyEnabled.verifiedCapabilities?.flags.outputs.list == true)
+        XCTAssertTrue(fullyEnabled.verifiedCapabilities?.flags.outputs.preview == true)
+    }
+
+    private func verificationReport(
+        identity: NativeProbeOutcome,
+        board: NativeProbeOutcome,
+        agents: NativeProbeOutcome,
+        events: NativeProbeOutcome,
+        outputs: NativeProbeOutcome
+    ) -> NativeReadVerificationReport {
+        NativeReadVerificationReport(environmentID: "env-a", results: [
+            .init(probe: .identity, outcome: identity),
+            .init(probe: .board, outcome: board),
+            .init(probe: .agents, outcome: agents),
+            .init(probe: .events, outcome: events),
+            .init(probe: .outputs, outcome: outputs),
+        ])
+    }
+
+    private func environment(id: String) -> EnvironmentEntry {
+        EnvironmentEntry(
+            id: id,
+            name: id,
+            kind: "bridge",
+            bridgeUrl: "",
+            verifiedCapabilities: nil,
+            identity: nil)
     }
 
     private func request(

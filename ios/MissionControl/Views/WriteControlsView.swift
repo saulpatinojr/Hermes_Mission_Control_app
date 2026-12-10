@@ -356,7 +356,16 @@ struct RequestDetailView: View {
 
                 runsSection
                 commentsSection
-                eventsSection
+                if state.source == .demo || state.capabilities.execution.events {
+                    eventsSection
+                } else {
+                    Section("Event timeline") {
+                        FeedStatusView(feed: detailState?.eventsFeed ?? NativeFeedState(status: .capabilityOff, fetchedAt: nil, error: nil))
+                        Text("Event reads are not enabled for this environment.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
 
                 if state.source == .demo || state.capabilities.outputs.list {
                     outputsSection
@@ -413,6 +422,9 @@ struct RequestDetailView: View {
         }
         .onChange(of: state.capabilities.outputs.list) { _, enabled in
             if enabled { Task { await state.loadTaskDetail(requestID: requestID, initialRequest: initialRequest) } }
+        }
+        .onChange(of: state.capabilities.execution.events) { _, _ in
+            Task { await state.loadTaskDetail(requestID: requestID, initialRequest: initialRequest) }
         }
         .sheet(item: $writeForm) { form in
             TaskWriteFormView(form: form)

@@ -33,8 +33,10 @@ struct OutputsView: View {
                     }
                 }
 
-                ForEach(state.boardOutputs) { output in
-                    OutputCard(output: output)
+                if state.source == .demo || state.capabilities.outputs.list {
+                    ForEach(state.boardOutputs) { output in
+                        OutputCard(output: output)
+                    }
                 }
 
                 if state.outputsNextBefore != nil {
@@ -69,8 +71,8 @@ struct OutputsView: View {
             .onChange(of: state.source) { _, _ in
                 Task { await state.loadBoardOutputs() }
             }
-            .onChange(of: state.capabilities.outputs.list) { _, enabled in
-                if enabled { Task { await state.loadBoardOutputs() } }
+            .onChange(of: state.capabilities.outputs.list) { _, _ in
+                Task { await state.loadBoardOutputs() }
             }
             .refreshable { await state.loadBoardOutputs() }
         }

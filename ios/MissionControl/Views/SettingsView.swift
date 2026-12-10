@@ -63,7 +63,11 @@ struct SettingsView: View {
                         }
 
                         prerequisiteRow("LIVE connection", passed: state.connection == .live)
-                        prerequisiteRow("Verified bridge identity", passed: state.identityState == .verified)
+                        prerequisiteRow(
+                            "Stored bridge identity matches",
+                            passed: entry.identity != nil
+                                && state.identityState == .verified
+                                && state.bridgeIdentity?.id == entry.identity?.id)
                         prerequisiteRow("Token saved on this device", passed: state.hasToken(for: entry.id))
                         if let blocker = state.verificationBlocker {
                             Text("Blocked: \(blocker)")
@@ -76,16 +80,23 @@ struct SettingsView: View {
                         }
                         .disabled(state.isRefreshing || state.isWriting)
 
-                        Button {
-                            Task { await state.verifyReads() }
-                        } label: {
-                            if state.isVerifyingReads {
-                                Label("Verifying read routes…", systemImage: "hourglass")
-                            } else {
-                                Label("Verify reads", systemImage: "checkmark.shield")
+                        if entry.verifiedCapabilities == nil && state.canStartCapabilityVerification {
+                            Button {
+                                Task {
+                                    await state.verifyReadsForEnablement()
+                                    isEnableConfirmationPresented = state.canEnableVerifiedCapabilities
+                                }
+                            } label: {
+                                if state.isVerifyingReads {
+                                    Label("Checking read routes…", systemImage: "hourglass")
+                                } else {
+                                    Label("Verify & enable controls", systemImage: "checkmark.shield")
+                                }
                             }
+                            .disabled(state.isVerifyingReads)
+                        } else if entry.verifiedCapabilities == nil && state.isVerifyingReads {
+                            Label("Checking read routes…", systemImage: "hourglass")
                         }
-                        .disabled(state.isVerifyingReads || state.verificationBlocker != nil)
 
                         if let report = state.readVerificationReport, report.environmentID == entry.id {
                             ForEach(report.results) { result in
@@ -103,17 +114,28 @@ struct SettingsView: View {
                                     }
                                 }
                             }
-                            if report.coreReadsPassed && !report.outputsAvailable {
-                                Text("The required reads passed. Output listing and previews will stay disabled because the output probe did not pass.")
+                            if !report.coreReadsPassed {
+                                Text("The identity, board, and agents checks must all pass. No capabilities were enabled.")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
+                            } else {
+                                if !report.eventsAvailable {
+                                    Text("The board-events check failed. Event and notification reads will remain disabled.")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                if !report.outputsAvailable {
+                                    Text("The output-list check failed. Output listing and previews will remain disabled.")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
                             }
                         }
 
                         if let verified = entry.verifiedCapabilities {
                             Text(state.identityState == .verified
-                                 ? "Owner-enabled controls · verified \(verified.verifiedAt)"
-                                 : "Verification recorded, but effective posture remains read-only until identity is verified.")
+                                 ? "Owner-enabled posture · verified \(verified.verifiedAt)"
+                                 : "A capability record exists, but effective controls remain read-only until identity is verified.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                             Button("Return to read-only", role: .destructive) {
@@ -123,10 +145,6 @@ struct SettingsView: View {
                             Text("Read-only posture. No write or output controls are enabled.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
-                            Button("Enable verified controls") {
-                                isEnableConfirmationPresented = true
-                            }
-                            .disabled(!state.canEnableVerifiedCapabilities)
                         }
                     }
                 }
@@ -205,7 +223,7 @@ struct SettingsView: View {
                 isPresented: $isEnableConfirmationPresented,
                 titleVisibility: .visible
             ) {
-                Button("Enable verified controls") {
+                Button("Enable listed controls") {
                     state.enableVerifiedCapabilities()
                 }
                 Button("Cancel", role: .cancel) {}
@@ -216,10 +234,22 @@ struct SettingsView: View {
     }
 
     private var enableConfirmationMessage: String {
-        let outputsPassed = state.readVerificationReport?.outputsAvailable == true
-        return outputsPassed
-            ? "The read routes were verified. You are enabling write controls on this bridge contract. Every write still requires its own confirmation; the first successful use verifies that action here. Output listing and previews are also enabled."
-            : "The required read routes were verified. You are enabling write controls on this bridge contract. Every write still requires its own confirmation; the first successful use verifies that action here. Output listing and previews remain disabled."
+        guard let report = state.readVerificationReport else {
+            return "No read verification is available."
+        }
+        var enabled = [
+            "New Request", "Comment", "Hold", "Approve & resume",
+            "Reassign", "Withdraw", "Stop",
+        ]
+        if report.eventsAvailable { enabled.append("board events") }
+        if report.outputsAvailable { enabled.append("outputs list and preview") }
+        let reads = report.eventsAvailable
+            ? "Board, agents, run history, and board-events reads remain available."
+            : "Board, agents, and run-history reads remain available; board-events reads stay off."
+        let outputs = report.outputsAvailable
+            ? "Output listing and previews will be enabled."
+            : "Output listing and previews stay off because that read check did not pass."
+        return "For \(state.activeEnvironmentName), enable: \(enabled.joined(separator: ", ")). \(reads) \(outputs) Write routes were not exercised during verification. Enablement is your explicit decision for an identity-verified bridge implementing the verified contract. Each write still requires its own confirmation."
     }
 
     private func prerequisiteRow(_ title: String, passed: Bool) -> some View {

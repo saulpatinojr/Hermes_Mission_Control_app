@@ -64,21 +64,72 @@ struct NativeReadVerificationReport: Equatable {
         outcome(for: .outputs)?.passed == true
     }
 
+    var eventsAvailable: Bool {
+        outcome(for: .events)?.passed == true
+    }
+
     var coreReadsPassed: Bool {
-        [.identity, .board, .agents, .events].allSatisfy {
+        [.identity, .board, .agents].allSatisfy {
             outcome(for: $0)?.passed == true
         }
     }
 }
 
 enum NativeCapabilityPosture {
+    static func canStartVerification(
+        source: DataSource,
+        connection: ConnectionState,
+        identityState: IdentityState,
+        storedIdentityMatches: Bool,
+        tokenPresent: Bool
+    ) -> Bool {
+        guard case .environment(_) = source else { return false }
+        return connection == .live
+            && identityState == .verified
+            && storedIdentityMatches
+            && tokenPresent
+    }
+
+    static func canEnable(
+        report: NativeReadVerificationReport,
+        source: DataSource,
+        identityState: IdentityState,
+        connection: ConnectionState,
+        storedIdentityMatches: Bool,
+        tokenPresent: Bool
+    ) -> Bool {
+        canStartVerification(
+            source: source,
+            connection: connection,
+            identityState: identityState,
+            storedIdentityMatches: storedIdentityMatches,
+            tokenPresent: tokenPresent)
+            && report.coreReadsPassed
+            && source == .environment(id: report.environmentID)
+    }
+
+    static func enable(
+        _ entry: EnvironmentEntry,
+        report: NativeReadVerificationReport,
+        verifiedAt: String
+    ) -> EnvironmentEntry {
+        guard entry.id == report.environmentID, report.coreReadsPassed else { return entry }
+        var enabled = entry
+        enabled.verifiedCapabilities = EnvironmentEntry.VerifiedCapabilities(
+            flags: verifiedSet(
+                eventsAvailable: report.eventsAvailable,
+                outputsAvailable: report.outputsAvailable),
+            verifiedAt: verifiedAt)
+        return enabled
+    }
+
     static func revoke(_ entry: EnvironmentEntry) -> EnvironmentEntry {
         var readOnly = entry
         readOnly.verifiedCapabilities = nil
         return readOnly
     }
 
-    static func verifiedSet(outputsAvailable: Bool) -> HermesCapabilities {
+    static func verifiedSet(eventsAvailable: Bool, outputsAvailable: Bool) -> HermesCapabilities {
         HermesCapabilities(
             requests: .init(
                 read: true,
@@ -90,20 +141,9 @@ enum NativeCapabilityPosture {
                 complete: false,
                 archive: true),
             agents: .init(list: true, status: true, activity: true),
-            execution: .init(history: true, cancel: false, stop: true, events: true),
+            execution: .init(history: true, cancel: false, stop: true, events: eventsAvailable),
             outputs: .init(list: outputsAvailable, preview: outputsAvailable, approve: false),
             push: .init(subscribe: false))
     }
 
-    static func canEnable(
-        report: NativeReadVerificationReport,
-        identityState: IdentityState,
-        connection: ConnectionState,
-        tokenPresent: Bool
-    ) -> Bool {
-        tokenPresent
-            && connection == .live
-            && identityState == .verified
-            && report.coreReadsPassed
-    }
 }

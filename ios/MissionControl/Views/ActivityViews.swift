@@ -253,7 +253,9 @@ struct NotificationsView: View {
                     Section {
                         Text(state.isLoadingNotifications
                              ? "Loading activity…"
-                             : "No notification-worthy activity is available.")
+                             : (state.notificationsFeed.status == .capabilityOff
+                                ? "Board-events reads are not enabled for this environment."
+                                : "No notification-worthy activity is available."))
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -316,6 +318,12 @@ struct NotificationsView: View {
                 state.markNotificationsRead()
             }
             .onChange(of: state.source) { _, _ in
+                Task {
+                    await state.loadBoardEvents()
+                    state.markNotificationsRead()
+                }
+            }
+            .onChange(of: state.capabilities.execution.events) { _, _ in
                 Task {
                     await state.loadBoardEvents()
                     state.markNotificationsRead()

@@ -93,7 +93,9 @@ struct InsightsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 if attention.blocked.isEmpty && attention.review.isEmpty && attention.terminalFailures.isEmpty {
-                    Text("No current blocked or review tasks, or recent terminal failures, were found in the loaded data.")
+                    Text(state.notificationsFeed.status == .capabilityOff
+                         ? "No blocked or review tasks were found in the board; event reads are not enabled, so terminal failures were not checked."
+                         : "No current blocked or review tasks, or recent terminal failures, were found in the loaded data.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }
@@ -172,7 +174,10 @@ struct InsightsView: View {
                 Text("Latest \(state.boardEvents.count) events loaded; this is not a complete history.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                if activity.isEmpty {
+                if state.notificationsFeed.status == .capabilityOff {
+                    Text("Event reads are not enabled; recent activity is unavailable.")
+                        .foregroundStyle(.secondary)
+                } else if activity.isEmpty {
                     Text("No completed, blocked, approval-required, or terminal-failure activity appears in the loaded events.")
                         .foregroundStyle(.secondary)
                 } else {
