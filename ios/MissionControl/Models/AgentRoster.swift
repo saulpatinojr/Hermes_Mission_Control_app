@@ -45,8 +45,8 @@ enum AgentWorkState: Equatable {
     var label: String {
         switch self {
         case .working: "Working"
-        case .noRunningTask: "No running task"
-        case .noRunsReported: "No runs reported"
+        case .noRunningTask: "No task is running"
+        case .noRunsReported: "No runs yet"
         }
     }
 }

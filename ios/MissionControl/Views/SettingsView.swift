@@ -36,7 +36,7 @@ struct SettingsView: View {
                 }
 
                 Section("Data source") {
-                    sourceRow(title: "Demo", subtitle: "Simulated data — no bridge is contacted", isSelected: state.source == .demo) {
+                    sourceRow(title: "Demo", subtitle: "Demo data — not your real board", isSelected: state.source == .demo) {
                         state.selectDemo()
                     }
                     ForEach(state.registry.environments) { entry in
@@ -51,31 +51,31 @@ struct SettingsView: View {
                 }
 
                 if let entry = state.activeEnvironment {
-                    Section("Bridge verification · \(entry.name)") {
+                    Section("Controls for \(entry.name)") {
                         LabeledContent("Bridge URL", value: entry.bridgeUrl)
                         LabeledContent("Connection", value: state.connection.label)
                         LabeledContent("Saved token", value: state.hasToken(for: entry.id) ? "Present" : "Missing")
                         if let identity = state.bridgeIdentity {
                             LabeledContent("Bridge identity", value: identity.name)
-                            LabeledContent("Identity ID", value: identity.id)
+                            LabeledContent("Saved identity ID", value: identity.id)
                         } else {
                             LabeledContent("Bridge identity", value: state.identityState.label)
                         }
 
-                        prerequisiteRow("LIVE connection", passed: state.connection == .live)
+                        prerequisiteRow("Connected right now", passed: state.connection == .live)
                         prerequisiteRow(
-                            "Stored bridge identity matches",
+                            "Bridge matches the identity saved here",
                             passed: entry.identity != nil
                                 && state.identityState == .verified
                                 && state.bridgeIdentity?.id == entry.identity?.id)
-                        prerequisiteRow("Token saved on this device", passed: state.hasToken(for: entry.id))
+                        prerequisiteRow("Token saved here", passed: state.hasToken(for: entry.id))
                         if let blocker = state.verificationBlocker {
-                            Text("Blocked: \(blocker)")
+                            Text("Can't turn on controls yet: \(blocker)")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
 
-                        Button("Refresh connection status") {
+                        Button("Check connection") {
                             Task { await state.refresh() }
                         }
                         .disabled(state.isRefreshing || state.isWriting)
@@ -88,14 +88,14 @@ struct SettingsView: View {
                                 }
                             } label: {
                                 if state.isVerifyingReads {
-                                    Label("Checking read routes…", systemImage: "hourglass")
+                                    Label("Checking the bridge…", systemImage: "hourglass")
                                 } else {
-                                    Label("Verify & enable controls", systemImage: "checkmark.shield")
+                                    Label("Check and turn on controls", systemImage: "checkmark.shield")
                                 }
                             }
                             .disabled(state.isVerifyingReads)
                         } else if entry.verifiedCapabilities == nil && state.isVerifyingReads {
-                            Label("Checking read routes…", systemImage: "hourglass")
+                            Label("Checking the bridge…", systemImage: "hourglass")
                         }
 
                         if let report = state.readVerificationReport, report.environmentID == entry.id {
@@ -115,17 +115,17 @@ struct SettingsView: View {
                                 }
                             }
                             if !report.coreReadsPassed {
-                                Text("The identity, board, and agents checks must all pass. No capabilities were enabled.")
+                                Text("We need a matching bridge identity, board, and agent list before turning on controls.")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             } else {
                                 if !report.eventsAvailable {
-                                    Text("The board-events check failed. Event and notification reads will remain disabled.")
+                                    Text("We couldn't load recent activity, so it will stay off.")
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 }
                                 if !report.outputsAvailable {
-                                    Text("The output-list check failed. Output listing and previews will remain disabled.")
+                                    Text("We couldn't load the output list, so outputs and previews will stay off.")
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 }
@@ -134,15 +134,15 @@ struct SettingsView: View {
 
                         if let verified = entry.verifiedCapabilities {
                             Text(state.identityState == .verified
-                                 ? "Owner-enabled posture · verified \(verified.verifiedAt)"
-                                 : "A capability record exists, but effective controls remain read-only until identity is verified.")
+                                 ? "Controls are on · checked \(HumanTimeFormatter.label(verified.verifiedAt))"
+                                 : "Controls are off until the bridge matches the identity saved here.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
-                            Button("Return to read-only", role: .destructive) {
+                            Button("Go back to view-only", role: .destructive) {
                                 state.returnToReadOnly()
                             }
                         } else {
-                            Text("Read-only posture. No write or output controls are enabled.")
+                            Text("This board is view-only until you turn on controls.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -189,7 +189,7 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    Text("New environments start in read posture: board reads only, no write controls, until the environment earns its own verified capability set. Editing an environment's URL or token resets its recorded identity and verified capabilities.")
+                    Text("New environments start with a view-only board. To turn on controls, check that the bridge matches this environment and can return the board and agent list. Recent activity and outputs turn on only if their checks pass. Editing the URL or token clears these checks.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -219,11 +219,11 @@ struct SettingsView: View {
                 Text("Its saved token and cached board are deleted. If it is the active source, the app returns to Demo.")
             }
             .confirmationDialog(
-                "Enable controls for \(state.activeEnvironmentName)?",
+                "Turn on controls for \(state.activeEnvironmentName)?",
                 isPresented: $isEnableConfirmationPresented,
                 titleVisibility: .visible
             ) {
-                Button("Enable listed controls") {
+                Button("Turn on controls") {
                     state.enableVerifiedCapabilities()
                 }
                 Button("Cancel", role: .cancel) {}
@@ -235,21 +235,21 @@ struct SettingsView: View {
 
     private var enableConfirmationMessage: String {
         guard let report = state.readVerificationReport else {
-            return "No read verification is available."
+            return "No read checks are available."
         }
         var enabled = [
             "New Request", "Comment", "Hold", "Approve & resume",
             "Reassign", "Withdraw", "Stop",
         ]
-        if report.eventsAvailable { enabled.append("board events") }
-        if report.outputsAvailable { enabled.append("outputs list and preview") }
+        if report.eventsAvailable { enabled.append("recent activity") }
+        if report.outputsAvailable { enabled.append("output list and previews") }
         let reads = report.eventsAvailable
-            ? "Board, agents, run history, and board-events reads remain available."
-            : "Board, agents, and run-history reads remain available; board-events reads stay off."
+            ? "You can read the board, agent list, run history, and recent activity."
+            : "You can read the board, agent list, and run history; recent activity stays off."
         let outputs = report.outputsAvailable
-            ? "Output listing and previews will be enabled."
-            : "Output listing and previews stay off because that read check did not pass."
-        return "For \(state.activeEnvironmentName), enable: \(enabled.joined(separator: ", ")). \(reads) \(outputs) Write routes were not exercised during verification. Enablement is your explicit decision for an identity-verified bridge implementing the verified contract. Each write still requires its own confirmation."
+            ? "The output list and previews will be available."
+            : "The output list and previews stay off because that check didn't pass."
+        return "For \(state.activeEnvironmentName), turn on: \(enabled.joined(separator: ", ")). \(reads) \(outputs) The required board, agent, and identity checks passed. We didn't test the buttons by pressing them. This is your choice for a bridge whose identity matches and that follows the supported contract; each action will still ask you first."
     }
 
     private func prerequisiteRow(_ title: String, passed: Bool) -> some View {
@@ -357,10 +357,10 @@ struct EnvironmentEditorView: View {
         do {
             _ = try normalizeBridgeURL(bridgeUrl)
         } catch let error as BridgeError {
-            errorMessage = error.description
+            errorMessage = "We couldn't save this address: \(error.description)"
             return
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = "We couldn't save this address: \(error.localizedDescription)"
             return
         }
         if let entry {

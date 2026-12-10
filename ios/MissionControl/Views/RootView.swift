@@ -8,7 +8,7 @@ struct RootView: View {
     var body: some View {
         VStack(spacing: 0) {
             if state.source == .demo {
-                Text("DEMO DATA — simulated environment")
+                Text("Demo data — not your real board.")
                     .font(.caption.bold())
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 6)

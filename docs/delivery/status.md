@@ -15,7 +15,7 @@ register (deliverable 08) holds owner decisions and validations.
 | 2 — Operational Controls | IMPLEMENTED BUT UNVERIFIED in-app | Bridge write controls live-verified, including idempotent create and composite Stop; full web control set enabled; owner in-app check pending |
 | 3 — Outputs & Notifications | IMPLEMENTED BUT UNVERIFIED in-app | Outputs, notifications feed, acceptance replay, and Web Push bridge/app legs verified at code, fixture, CI, or live-contract level as recorded in S3-02–S3-05; owner device checks pending |
 | 4 — Multiple Environments | IMPLEMENTED BUT UNVERIFIED on device | Bridge identity, environment registry, migration, per-environment posture/caches/cursors, and mismatch handling verified in tests/fixtures and CI; a second real environment and owner device replay remain |
-| 5 — Native apps | IMPLEMENTED BUT UNVERIFIED for this increment | Earlier read/write/detail/output/notification work has iOS CI and TestFlight evidence; appearance controls, the pixel-character roster, verified-data insights, and owner-driven capability enablement are implemented, but CI and device validation for this increment are pending |
+| 5 — Native apps | IMPLEMENTED BUT UNVERIFIED for this increment | Earlier read/write/detail/output/notification work has iOS CI and TestFlight evidence; appearance, roster, insights, owner-driven controls, human copy, the board brief, search and filters, agent recent work, and share summary are implemented; CI and device checks for this increment are pending. Marketing version remains 0.1.0 |
 | 6 — Pixel Office in Mission Control | NOT STARTED | Phase-gated; no phase start has been authorized |
 
 ## Open items

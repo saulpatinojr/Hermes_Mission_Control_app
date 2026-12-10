@@ -17,7 +17,7 @@ struct AgentsView: View {
                 Section {
                     FeedStatusView(feed: state.agentsFeed)
                     if let error = state.agentsFeed.error {
-                        Text(error)
+                        Text("We couldn't load agent activity: \(error)")
                             .font(.caption)
                             .foregroundStyle(.red)
                     }
@@ -97,26 +97,19 @@ struct AgentsView: View {
             .refreshable { await state.loadAgents() }
             .sheet(item: $selectedAgent) { card in
                 AgentRosterDetailSheet(card: card)
+                .environmentObject(state)
             }
         }
     }
 
     @ViewBuilder
     private func rosterCardLink(_ card: AgentRosterCard) -> some View {
-        if let requestID = card.currentTaskID,
-           let request = state.requests.first(where: { $0.id == requestID }) {
-            NavigationLink(destination: RequestDetailView(requestID: requestID, initialRequest: request)) {
-                rosterCard(card)
-            }
-            .buttonStyle(.plain)
-        } else {
-            Button {
-                selectedAgent = card
-            } label: {
-                rosterCard(card)
-            }
-            .buttonStyle(.plain)
+        Button {
+            selectedAgent = card
+        } label: {
+            rosterCard(card)
         }
+        .buttonStyle(.plain)
     }
 
     private func rosterCard(_ card: AgentRosterCard) -> some View {
@@ -126,7 +119,7 @@ struct AgentsView: View {
                 PixelCharacterView(look: card.look, size: CGSize(width: 62, height: 74))
                 Spacer(minLength: 0)
             }
-            Text(card.callsign ?? card.displayName)
+            Text(card.callsign.map(NativeHumanCopy.agentDisplayName) ?? card.displayName)
                 .font(.headline)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
@@ -181,8 +174,15 @@ struct AgentsView: View {
 }
 
 private struct AgentRosterDetailSheet: View {
+    @EnvironmentObject private var state: AppState
     @Environment(\.dismiss) private var dismiss
     let card: AgentRosterCard
+
+    private var recentWork: AgentRecentWork {
+        AgentRecentWork.derive(
+            profileName: card.callsign ?? card.displayName,
+            requests: state.requests)
+    }
 
     var body: some View {
         NavigationStack {
@@ -191,7 +191,7 @@ private struct AgentRosterDetailSheet: View {
                     HStack(spacing: 14) {
                         PixelCharacterView(look: card.look, size: CGSize(width: 68, height: 82))
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(card.callsign ?? card.displayName)
+                            Text(card.callsign.map(NativeHumanCopy.agentDisplayName) ?? card.displayName)
                                 .font(.title3.bold())
                             if let team = card.team { Text(team).font(.subheadline) }
                             Text(card.sourceOrRole)
@@ -207,8 +207,51 @@ private struct AgentRosterDetailSheet: View {
                     if let done = card.doneCount { LabeledContent("Done", value: "\(done)") }
                     if let failed = card.failedCount { LabeledContent("Failed", value: "\(failed)") }
                     if card.runCount == nil && card.doneCount == nil && card.failedCount == nil {
-                        Text("No run totals were reported.")
+                        Text("No run totals have been reported.")
                             .foregroundStyle(.secondary)
+                    }
+                }
+                Section("Current task") {
+                    if let task = task(withID: card.currentTaskID) {
+                        NavigationLink {
+                            RequestDetailView(task: task)
+                        } label: {
+                            Label(task.title, systemImage: "arrow.turn.down.right")
+                        }
+                    } else {
+                        Text("No running task is on the board for this profile.")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Section("Open tasks") {
+                    if recentWork.openTasks.isEmpty {
+                        Text("No open tasks are assigned to this profile.")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(recentWork.openTasks) { task in
+                            NavigationLink {
+                                RequestDetailView(task: task)
+                            } label: {
+                                taskRow(task)
+                            }
+                        }
+                    }
+                }
+                Section("Recently finished · board snapshot") {
+                    Text("These done tasks are in the current board snapshot; the dates below are creation dates, not finish times.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    if recentWork.recentlyDone.isEmpty {
+                        Text("No done tasks for this profile are in the board snapshot.")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(recentWork.recentlyDone) { task in
+                            NavigationLink {
+                                RequestDetailView(task: task)
+                            } label: {
+                                taskRow(task)
+                            }
+                        }
                     }
                 }
                 if card.isDemo {
@@ -219,12 +262,27 @@ private struct AgentRosterDetailSheet: View {
                     }
                 }
             }
-            .navigationTitle(card.displayName)
+            .navigationTitle(card.callsign.map(NativeHumanCopy.agentDisplayName) ?? card.displayName)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
                 }
             }
+        }
+    }
+
+    private func task(withID id: String?) -> HermesRequest? {
+        guard let id else { return nil }
+        return state.requests.first { $0.id == id }
+    }
+
+    private func taskRow(_ task: HermesRequest) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(task.title)
+                .foregroundStyle(.primary)
+            Text("Created \(HumanTimeFormatter.label(task.createdAt))")
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
     }
 }
@@ -244,7 +302,7 @@ struct NotificationsView: View {
                             .foregroundStyle(state.notificationsUnreadCount > 0 ? Color.accentColor : Color.secondary)
                     }
                     if let error = state.notificationsFeed.error {
-                        Text(error)
+                        Text("We couldn't load activity: \(error)")
                             .font(.caption)
                             .foregroundStyle(.red)
                     }
@@ -254,8 +312,8 @@ struct NotificationsView: View {
                         Text(state.isLoadingNotifications
                              ? "Loading activity…"
                              : (state.notificationsFeed.status == .capabilityOff
-                                ? "Board-events reads are not enabled for this environment."
-                                : "No notification-worthy activity is available."))
+                                ? "Recent activity isn't turned on for this environment."
+                                : "No updates that need a notification are available."))
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -267,17 +325,17 @@ struct NotificationsView: View {
                         } label: {
                             VStack(alignment: .leading, spacing: 5) {
                                 HStack {
-                                    Text(notification.notificationClass.label)
+                                    Text(notification.displayLabel)
                                         .font(.caption.bold())
                                         .foregroundStyle(notification.notificationClass == .failed ? Color.red : Color.accentColor)
                                     Spacer()
-                                    Text(notification.createdAt)
+                                    Text(HumanTimeFormatter.label(notification.createdAt))
                                         .font(.caption2)
                                         .foregroundStyle(.secondary)
                                 }
                                 Text(notification.taskTitle)
                                     .font(.headline)
-                                Text(notification.message)
+                                Text(NativeHumanCopy.notificationMessage(notification))
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                                     .lineLimit(3)
@@ -333,17 +391,6 @@ struct NotificationsView: View {
                 await state.loadBoardEvents()
                 state.markNotificationsRead()
             }
-        }
-    }
-}
-
-private extension HermesNotificationClass {
-    var label: String {
-        switch self {
-        case .completed: "Completed"
-        case .failed: "Failed"
-        case .blocked: "Blocked"
-        case .approvalRequired: "Approval required"
         }
     }
 }

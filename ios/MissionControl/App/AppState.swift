@@ -75,16 +75,16 @@ final class AppState: ObservableObject {
     }
 
     var verificationBlocker: String? {
-        guard let entry = activeEnvironment else { return "Select a real bridge environment first." }
-        if connection != .live { return "A LIVE bridge connection is required; current state is \(connection.label)." }
-        if identityState == .mismatch { return "The bridge identity differs from the recorded identity." }
-        if identityState != .verified { return "The bridge must report a verified identity." }
+        guard let entry = activeEnvironment else { return "Choose a bridge environment first." }
+        if connection != .live { return "Connect to the bridge first. It is currently \(connection.label)." }
+        if identityState == .mismatch { return "The bridge reports a different identity than the one saved here." }
+        if identityState != .verified { return "The bridge hasn't shared an identity we can check." }
         guard let identity = entry.identity,
               bridgeIdentity?.id == identity.id else {
-            return "The matching bridge identity is not recorded on this device."
+            return "This device hasn't saved the matching bridge identity yet. Check the connection first."
         }
         guard hasToken(for: entry.id) else {
-            return "Save a bridge token for this environment."
+            return "Save this environment's bridge token in Settings."
         }
         return nil
     }
@@ -148,16 +148,16 @@ final class AppState: ObservableObject {
 
     var writeReadinessMessage: String {
         if source == .demo {
-            return "Demo mode is read-only; no bridge writes are sent."
+            return "Demo data is view-only. No changes go to a bridge."
         }
         if identityState == .mismatch {
-            return "Writes are disabled because the bridge reports a different identity than expected."
+            return "The bridge reports a different identity than the one saved here. Controls are off."
         }
         if identityState != .verified {
-            return "Writes are disabled until this environment's bridge identity is verified."
+            return "The bridge identity hasn't been confirmed, so controls are off."
         }
         if connection != .live {
-            return "Writes require a LIVE bridge connection. Current state: \(connection.label)."
+            return "Changes need a LIVE connection. The bridge is currently \(connection.label)."
         }
         if isWriting {
             return "A write is in progress."
@@ -166,9 +166,9 @@ final class AppState: ObservableObject {
             return "Writes are paused while the board refreshes."
         }
         if activeEnvironment?.verifiedCapabilities == nil {
-            return "This environment is in read-only posture until its write capabilities are verified."
+            return "This board is view-only until you turn on controls."
         }
-        return "This action is not enabled by this environment's verified capabilities."
+        return "This action isn't available for this environment."
     }
 
     func clearWriteFeedback() {
@@ -202,12 +202,12 @@ final class AppState: ObservableObject {
             requests = cached.requests
             fetchedAt = cached.fetchedAt
             connection = .cached
-            statusDetail = "Showing the cached board for \(entry.name) while checking the bridge."
+            statusDetail = "Showing the last board saved for \(entry.name)."
         } else {
             requests = []
             fetchedAt = nil
             connection = .offline
-            statusDetail = "No board data is available for \(entry.name) yet."
+            statusDetail = "We couldn't reach \(entry.name), and no board has been saved yet."
         }
         Task { await refresh() }
     }
@@ -353,7 +353,7 @@ final class AppState: ObservableObject {
             let stamp = nowStamp()
             fetchedAt = stamp
             store.saveCachedBoard(environmentId: scope, requests: fetched, fetchedAt: stamp)
-            statusDetail = "Board reads verified for \(entry.name)."
+            statusDetail = "The board for \(entry.name) is up to date."
             probeResults.append(.init(probe: .board, outcome: .passed("The board route returned a valid response.")))
         } catch {
             guard capabilityVerificationConfigurationIsCurrent(
@@ -1073,13 +1073,13 @@ final class AppState: ObservableObject {
             identityState = .unverified
             bridgeIdentity = nil
             fetchedAt = nil
-            statusDetail = "Demo data — simulated environment. No bridge is contacted."
+            statusDetail = "Demo data — not your real board. No bridge is contacted."
             return
         case .environment(let id):
             guard let entry = registry.entry(id: id) else {
                 requests = []
                 connection = .offline
-                statusDetail = "The selected environment no longer exists."
+                statusDetail = "This environment was removed. Choose another source in Settings."
                 return
             }
             await refreshEnvironment(entry)
@@ -1095,7 +1095,7 @@ final class AppState: ObservableObject {
             client = try BridgeClient(bridgeUrl: entry.bridgeUrl)
         } catch {
             connection = .offline
-            statusDetail = (error as? BridgeError)?.description ?? error.localizedDescription
+            statusDetail = "We couldn't prepare the bridge connection. Details: \((error as? BridgeError)?.description ?? error.localizedDescription)"
             requests = store.loadCachedBoard(environmentId: entry.id)?.requests ?? []
             if !requests.isEmpty { connection = .cached }
             return
@@ -1115,18 +1115,18 @@ final class AppState: ObservableObject {
             let stamp = ISO8601DateFormatter().string(from: Date())
             fetchedAt = stamp
             store.saveCachedBoard(environmentId: entry.id, requests: board, fetchedAt: stamp)
-            statusDetail = "Board fetched from \(entry.name)."
+            statusDetail = "The board for \(entry.name) was checked just now."
         } catch {
             let detail = (error as? BridgeError)?.description ?? error.localizedDescription
             if let cached = store.loadCachedBoard(environmentId: entry.id) {
                 requests = cached.requests
                 fetchedAt = cached.fetchedAt
                 connection = .cached
-                statusDetail = "Showing the last successful fetch. Refresh failed: \(detail)"
+                statusDetail = "We couldn't reach the bridge. Showing the last board we saved. Details: \(detail)"
             } else {
                 requests = []
                 connection = .offline
-                statusDetail = "No cached board is available. Refresh failed: \(detail)"
+                statusDetail = "We couldn't reach the bridge, and no saved board is available. Details: \(detail)"
             }
         }
     }

@@ -60,7 +60,7 @@ struct InsightsView: View {
                     .foregroundStyle(.secondary)
             }
 
-            Section("Active status distribution") {
+            Section("Tasks by status") {
                 let maximum = max(1, NativeInsights.activeStatuses.map { statusCounts[$0, default: 0] }.max() ?? 0)
                 ForEach(NativeInsights.activeStatuses, id: \.self) { status in
                     HStack(spacing: 10) {
@@ -83,19 +83,19 @@ struct InsightsView: View {
                     Spacer()
                     Text("\(statusCounts[.archived, default: 0])")
                 }
-                Text("Done and archived are shown separately from the active distribution.")
+                Text("Done and archived are separate from the open work above.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
 
-            Section("Needs attention") {
-                Text("\(attention.loadedEventCount) board events loaded for this view.")
+            Section("What needs you") {
+                Text("Latest \(attention.loadedEventCount) activity events loaded for this view.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 if attention.blocked.isEmpty && attention.review.isEmpty && attention.terminalFailures.isEmpty {
                     Text(state.notificationsFeed.status == .capabilityOff
-                         ? "No blocked or review tasks were found in the board; event reads are not enabled, so terminal failures were not checked."
-                         : "No current blocked or review tasks, or recent terminal failures, were found in the loaded data.")
+                         ? "No blocked or review tasks are on this board. Recent activity isn't turned on, so unexpected failures weren't checked."
+                         : "No current blocked or review tasks, or recent unexpected failures, were found in the loaded data.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }
@@ -110,21 +110,21 @@ struct InsightsView: View {
                     ForEach(attention.review) { taskLink($0) }
                 }
                 if !attention.approvalRequired.isEmpty {
-                    Text("Approval required · review-required event and currently blocked")
+                    Text("Approval requests · a review note on a task that's currently blocked")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     ForEach(attention.approvalRequired) { taskLink($0) }
                 }
                 if !attention.terminalFailures.isEmpty {
-                    Text("Recent terminal failures · current tasks only")
+                        Text("Recent unexpected failures · current tasks only")
                         .font(.subheadline.bold())
                     ForEach(attention.terminalFailures) { event in
-                        activityLink(event: event, label: event.type)
+                        activityLink(event: event, label: NativeHumanCopy.eventLabel(event.type))
                     }
                 }
             }
 
-            Section("Workload by assignee and status") {
+            Section("Who is working on what") {
                 if workload.isEmpty {
                     Text("No open tasks were loaded.")
                         .foregroundStyle(.secondary)
@@ -136,7 +136,7 @@ struct InsightsView: View {
                                     ?? AgentRoster.fallbackLook(for: row.assignee),
                                 size: CGSize(width: 34, height: 42))
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(AgentRoster.profile(callsign: row.assignee)?.callsign ?? row.assignee)
+                                Text(AgentRoster.profile(callsign: row.assignee)?.callsign.capitalized ?? row.assignee.capitalized)
                                     .font(.subheadline.bold())
                                 if let profile = AgentRoster.profile(callsign: row.assignee) {
                                     Text("\(profile.team) · \(profile.source)")
@@ -171,14 +171,14 @@ struct InsightsView: View {
             }
 
             Section("Recent activity") {
-                Text("Latest \(state.boardEvents.count) events loaded; this is not a complete history.")
+                Text("Showing the latest \(state.boardEvents.count) activity events loaded, not the full history.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 if state.notificationsFeed.status == .capabilityOff {
-                    Text("Event reads are not enabled; recent activity is unavailable.")
+                    Text("Recent activity isn't turned on for this environment.")
                         .foregroundStyle(.secondary)
                 } else if activity.isEmpty {
-                    Text("No completed, blocked, approval-required, or terminal-failure activity appears in the loaded events.")
+                    Text("No finished, blocked, approval, or unexpected-failure activity appears in these loaded events.")
                         .foregroundStyle(.secondary)
                 } else {
                     ForEach(activity) { item in
@@ -189,10 +189,10 @@ struct InsightsView: View {
                         } label: {
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack {
-                                    Text(item.kind.label)
+                                    Text(item.displayLabel)
                                         .font(.caption.bold())
                                     Spacer()
-                                    Text(item.event.createdAt)
+                                    Text(HumanTimeFormatter.label(item.event.createdAt))
                                         .font(.caption2)
                                         .foregroundStyle(.secondary)
                                 }
@@ -234,7 +234,7 @@ struct InsightsView: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(request.title)
                     .font(.subheadline)
-                Text("\(request.assignee) · \(request.status.label)")
+                Text("\(NativeHumanCopy.assigneeDisplayName(request.assignee)) · \(request.status.label)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

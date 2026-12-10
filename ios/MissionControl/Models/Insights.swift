@@ -35,10 +35,10 @@ enum InsightActivityKind: String, Equatable {
 
     var label: String {
         switch self {
-        case .completed: "Completed"
+        case .completed: "Finished"
         case .blocked: "Blocked"
-        case .approvalRequired: "Approval required"
-        case .failed: "Terminal failure"
+        case .approvalRequired: "Needs your approval"
+        case .failed: "Work stopped unexpectedly"
         }
     }
 }
@@ -55,6 +55,10 @@ struct InsightActivity: Equatable, Identifiable {
     var kind: InsightActivityKind
 
     var id: Int { event.eventId }
+
+    var displayLabel: String {
+        kind == .failed ? NativeHumanCopy.eventLabel(event.type) : kind.label
+    }
 }
 
 struct InsightWorkload: Equatable, Identifiable {

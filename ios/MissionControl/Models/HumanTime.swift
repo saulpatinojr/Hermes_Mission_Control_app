@@ -1,0 +1,86 @@
+import Foundation
+
+enum HumanTimeFormatter {
+    static func label(
+        _ rawValue: String?,
+        relativeTo now: Date = Date(),
+        timeZone: TimeZone = .current
+    ) -> String {
+        guard let date = date(from: rawValue) else { return "time not reported" }
+
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let seconds = now.timeIntervalSince(date)
+        if abs(seconds) < 60 { return "just now" }
+
+        if seconds > 0 && seconds < 3_600 {
+            let minutes = min(59, max(1, Int((seconds / 60).rounded())))
+            return "\(minutes) \(plural(minutes, unit: "minute")) ago"
+        }
+        if seconds > 0 && seconds < 12 * 3_600 {
+            let hours = max(1, Int(seconds / 3_600))
+            return "\(hours) \(plural(hours, unit: "hour")) ago"
+        }
+        if seconds < 0 && abs(seconds) < 3_600 {
+            let minutes = min(59, max(1, Int((abs(seconds) / 60).rounded())))
+            return "in \(minutes) \(plural(minutes, unit: "minute"))"
+        }
+        if seconds < 0 && abs(seconds) < 12 * 3_600 {
+            let hours = max(1, Int(abs(seconds) / 3_600))
+            return "in \(hours) \(plural(hours, unit: "hour"))"
+        }
+
+        let dayDifference = calendar.dateComponents(
+            [.day],
+            from: calendar.startOfDay(for: date),
+            to: calendar.startOfDay(for: now)).day ?? 0
+        if dayDifference == 1 {
+            return "yesterday at \(clockString(date, timeZone: timeZone))"
+        }
+        if dayDifference == -1 {
+            return "tomorrow at \(clockString(date, timeZone: timeZone))"
+        }
+
+        let currentYear = calendar.component(.year, from: now)
+        let dateYear = calendar.component(.year, from: date)
+        let format = currentYear == dateYear ? "MMM d 'at' h:mm a" : "MMM d, yyyy 'at' h:mm a"
+        return formatted(date, format: format, timeZone: timeZone)
+    }
+
+    static func date(from rawValue: String?) -> Date? {
+        guard let value = rawValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !value.isEmpty else { return nil }
+
+        if let epoch = Double(value), epoch.isFinite {
+            let seconds = abs(epoch) > 100_000_000_000 ? epoch / 1_000 : epoch
+            return Date(timeIntervalSince1970: seconds)
+        }
+
+        for options: ISO8601DateFormatter.Options in [
+            [.withInternetDateTime, .withFractionalSeconds],
+            [.withInternetDateTime],
+        ] {
+            let formatter = ISO8601DateFormatter()
+            formatter.timeZone = TimeZone(secondsFromGMT: 0)
+            formatter.formatOptions = options
+            if let date = formatter.date(from: value) { return date }
+        }
+        return nil
+    }
+
+    private static func plural(_ count: Int, unit: String) -> String {
+        count == 1 ? unit : "\(unit)s"
+    }
+
+    private static func clockString(_ date: Date, timeZone: TimeZone) -> String {
+        formatted(date, format: "h:mm a", timeZone: timeZone)
+    }
+
+    private static func formatted(_ date: Date, format: String, timeZone: TimeZone) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = timeZone
+        formatter.dateFormat = format
+        return formatter.string(from: date)
+    }
+}

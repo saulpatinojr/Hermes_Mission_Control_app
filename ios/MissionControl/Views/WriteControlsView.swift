@@ -96,8 +96,8 @@ struct TaskWriteFormView: View {
                 }
 
                 if let writeError = state.writeError {
-                    Section("Write failed") {
-                        Text(writeError)
+                    Section("Action didn't go through") {
+                        Text("We couldn't complete that action: \(writeError)")
                             .foregroundStyle(.red)
                             .textSelection(.enabled)
                     }
@@ -303,7 +303,7 @@ struct RequestDetailView: View {
                 Section("Request") {
                     FeedStatusView(feed: detailState?.detailFeed ?? NativeFeedState(status: .offline, fetchedAt: nil, error: nil))
                     LabeledContent("Status", value: task.status.label)
-                    LabeledContent("Assignee", value: task.assignee)
+                    LabeledContent("Assignee", value: NativeHumanCopy.assigneeDisplayName(task.assignee))
                     if task.tenant != "default" {
                         LabeledContent("Tenant", value: task.tenant)
                     }
@@ -315,7 +315,7 @@ struct RequestDetailView: View {
                             .textSelection(.enabled)
                     }
                     if let error = detailState?.detailFeed.error {
-                        Text(error)
+                        Text("We couldn't load this request: \(error)")
                             .font(.caption)
                             .foregroundStyle(.red)
                     }
@@ -361,7 +361,7 @@ struct RequestDetailView: View {
                 } else {
                     Section("Event timeline") {
                         FeedStatusView(feed: detailState?.eventsFeed ?? NativeFeedState(status: .capabilityOff, fetchedAt: nil, error: nil))
-                        Text("Event reads are not enabled for this environment.")
+                        Text("Recent activity isn't turned on for this environment.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -372,7 +372,7 @@ struct RequestDetailView: View {
                 } else {
                     Section("Outputs") {
                         FeedStatusView(feed: detailState?.outputsFeed ?? NativeFeedState(status: .capabilityOff, fetchedAt: nil, error: nil))
-                        Text("Output listing is not enabled for this environment.")
+                        Text("The output list isn't turned on for this environment.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -385,8 +385,13 @@ struct RequestDetailView: View {
                         ProgressView("Loading request…")
                     } else {
                         FeedStatusView(feed: detailState?.detailFeed ?? NativeFeedState(status: .offline, fetchedAt: nil, error: nil))
-                        Text(detailState?.detailFeed.error ?? "This request could not be found.")
-                            .foregroundStyle(detailState?.detailFeed.status == .live ? Color.secondary : Color.red)
+                        if let error = detailState?.detailFeed.error {
+                            Text("We couldn't load this request: \(error)")
+                                .foregroundStyle(Color.red)
+                        } else {
+                            Text("We couldn't find this request.")
+                                .foregroundStyle(Color.secondary)
+                        }
                         if let initialRequest {
                             Text("Cached board title: \(initialRequest.title)")
                                 .font(.caption)
@@ -397,15 +402,15 @@ struct RequestDetailView: View {
             }
 
             if let writeError = state.writeError {
-                Section("Write failed") {
-                    Text(writeError)
+                Section("Action didn't go through") {
+                    Text("We couldn't complete that action: \(writeError)")
                         .font(.callout)
                         .foregroundStyle(.red)
                         .textSelection(.enabled)
                 }
             }
             if let writeNotice = state.writeNotice {
-                Section("Bridge response") {
+                Section("Result from the bridge") {
                     Text(writeNotice)
                         .font(.callout)
                         .foregroundStyle(.green)
@@ -459,10 +464,10 @@ struct RequestDetailView: View {
         Section("Runs") {
             FeedStatusView(feed: detailState?.runsFeed ?? NativeFeedState(status: .offline, fetchedAt: nil, error: nil))
             if let error = detailState?.runsFeed.error {
-                Text(error).font(.caption).foregroundStyle(.red)
+                Text("We couldn't load runs: \(error)").font(.caption).foregroundStyle(.red)
             }
             if detailState?.runs.isEmpty ?? true {
-                Text(detailState?.isLoading == true ? "Loading runs…" : "No runs are recorded.")
+                Text(detailState?.isLoading == true ? "Loading runs…" : "No runs yet.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -483,7 +488,7 @@ struct RequestDetailView: View {
                         Text(summary).font(.caption)
                     }
                     if let error = run.error {
-                        Text(error).font(.caption).foregroundStyle(.red)
+                        Text("Run details: \(error)").font(.caption).foregroundStyle(.red)
                     }
                 }
             }
@@ -495,10 +500,10 @@ struct RequestDetailView: View {
         Section("Comments") {
             FeedStatusView(feed: detailState?.commentsFeed ?? NativeFeedState(status: .offline, fetchedAt: nil, error: nil))
             if let error = detailState?.commentsFeed.error {
-                Text(error).font(.caption).foregroundStyle(.red)
+                Text("We couldn't load comments: \(error)").font(.caption).foregroundStyle(.red)
             }
             if detailState?.comments.isEmpty ?? true {
-                Text(detailState?.isLoading == true ? "Loading comments…" : "No comments are recorded.")
+                Text(detailState?.isLoading == true ? "Loading comments…" : "No comments yet.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -522,10 +527,10 @@ struct RequestDetailView: View {
         Section("Event timeline") {
             FeedStatusView(feed: detailState?.eventsFeed ?? NativeFeedState(status: .offline, fetchedAt: nil, error: nil))
             if let error = detailState?.eventsFeed.error {
-                Text(error).font(.caption).foregroundStyle(.red)
+                Text("We couldn't load task activity: \(error)").font(.caption).foregroundStyle(.red)
             }
             if detailState?.events.isEmpty ?? true {
-                Text(detailState?.isLoading == true ? "Loading events…" : "No task events are recorded.")
+                Text(detailState?.isLoading == true ? "Loading activity…" : "No task activity has been recorded.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -566,10 +571,10 @@ struct RequestDetailView: View {
         Section("Outputs") {
             FeedStatusView(feed: detailState?.outputsFeed ?? NativeFeedState(status: .offline, fetchedAt: nil, error: nil))
             if let error = detailState?.outputsFeed.error {
-                Text(error).font(.caption).foregroundStyle(.red)
+                Text("We couldn't load outputs: \(error)").font(.caption).foregroundStyle(.red)
             }
             if detailState?.outputs.isEmpty ?? true {
-                Text(detailState?.isLoading == true ? "Loading outputs…" : "No outputs are recorded for this task.")
+                Text(detailState?.isLoading == true ? "Loading outputs…" : "No outputs have been saved for this task.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

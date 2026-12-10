@@ -11,11 +11,11 @@ enum NativeReadProbe: String, CaseIterable, Identifiable {
 
     var label: String {
         switch self {
-        case .identity: "Health identity"
+        case .identity: "Bridge identity"
         case .board: "Board"
-        case .agents: "Agents"
-        case .events: "Events"
-        case .outputs: "Output listing"
+        case .agents: "Agent list"
+        case .events: "Recent activity"
+        case .outputs: "Output list"
         }
     }
 }

@@ -137,6 +137,13 @@ struct HermesNotification: Codable, Equatable, Identifiable {
     var notificationClass: HermesNotificationClass
     var message: String
     var createdAt: String
+    var eventType: String?
+
+    var displayLabel: String {
+        NativeHumanCopy.notificationLabel(
+            eventType: eventType ?? "",
+            notificationClass: notificationClass)
+    }
 }
 
 enum HermesOutputKind: String, Codable {
@@ -296,9 +303,9 @@ enum IdentityState: String, Codable {
 
     var label: String {
         switch self {
-        case .verified: return "Identity verified"
-        case .mismatch: return "Identity mismatch — writes disabled"
-        case .unverified: return "As configured on this device"
+        case .verified: return "Bridge identity matches this environment"
+        case .mismatch: return "Bridge identity differs; controls are off"
+        case .unverified: return "Bridge identity not reported; configured on this device"
         }
     }
 }
