@@ -298,7 +298,7 @@ enum IdentityState: String, Codable {
         switch self {
         case .verified: return "Identity verified"
         case .mismatch: return "Identity mismatch — writes disabled"
-        case .unverified: return "Identity as configured on this device"
+        case .unverified: return "As configured on this device"
         }
     }
 }

@@ -7,6 +7,7 @@ struct SettingsView: View {
     @EnvironmentObject private var state: AppState
     @State private var editorTarget: EditorTarget?
     @State private var pendingRemoval: EnvironmentEntry?
+    @State private var isEnableConfirmationPresented = false
 
     private enum EditorTarget: Identifiable {
         case add
@@ -23,6 +24,17 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section("Appearance") {
+                    Picker("Color scheme", selection: Binding(
+                        get: { state.appearance },
+                        set: { state.setAppearance($0) }
+                    )) {
+                        ForEach(AppAppearance.allCases) { appearance in
+                            Text(appearance.label).tag(appearance)
+                        }
+                    }
+                }
+
                 Section("Data source") {
                     sourceRow(title: "Demo", subtitle: "Simulated data — no bridge is contacted", isSelected: state.source == .demo) {
                         state.selectDemo()
@@ -34,6 +46,87 @@ struct SettingsView: View {
                             isSelected: state.source == .environment(id: entry.id)
                         ) {
                             state.selectEnvironment(id: entry.id)
+                        }
+                    }
+                }
+
+                if let entry = state.activeEnvironment {
+                    Section("Bridge verification · \(entry.name)") {
+                        LabeledContent("Bridge URL", value: entry.bridgeUrl)
+                        LabeledContent("Connection", value: state.connection.label)
+                        LabeledContent("Saved token", value: state.hasToken(for: entry.id) ? "Present" : "Missing")
+                        if let identity = state.bridgeIdentity {
+                            LabeledContent("Bridge identity", value: identity.name)
+                            LabeledContent("Identity ID", value: identity.id)
+                        } else {
+                            LabeledContent("Bridge identity", value: state.identityState.label)
+                        }
+
+                        prerequisiteRow("LIVE connection", passed: state.connection == .live)
+                        prerequisiteRow("Verified bridge identity", passed: state.identityState == .verified)
+                        prerequisiteRow("Token saved on this device", passed: state.hasToken(for: entry.id))
+                        if let blocker = state.verificationBlocker {
+                            Text("Blocked: \(blocker)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+
+                        Button("Refresh connection status") {
+                            Task { await state.refresh() }
+                        }
+                        .disabled(state.isRefreshing || state.isWriting)
+
+                        Button {
+                            Task { await state.verifyReads() }
+                        } label: {
+                            if state.isVerifyingReads {
+                                Label("Verifying read routes…", systemImage: "hourglass")
+                            } else {
+                                Label("Verify reads", systemImage: "checkmark.shield")
+                            }
+                        }
+                        .disabled(state.isVerifyingReads || state.verificationBlocker != nil)
+
+                        if let report = state.readVerificationReport, report.environmentID == entry.id {
+                            ForEach(report.results) { result in
+                                HStack(alignment: .top, spacing: 8) {
+                                    Image(systemName: result.outcome.passed
+                                          ? "checkmark.circle.fill"
+                                          : (result.outcome.label == "Failed" ? "xmark.circle.fill" : "minus.circle"))
+                                        .foregroundStyle(probeColor(result.outcome))
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("\(result.probe.label) · \(result.outcome.label)")
+                                            .font(.subheadline)
+                                        Text(result.outcome.detail)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                            if report.coreReadsPassed && !report.outputsAvailable {
+                                Text("The required reads passed. Output listing and previews will stay disabled because the output probe did not pass.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+
+                        if let verified = entry.verifiedCapabilities {
+                            Text(state.identityState == .verified
+                                 ? "Owner-enabled controls · verified \(verified.verifiedAt)"
+                                 : "Verification recorded, but effective posture remains read-only until identity is verified.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Button("Return to read-only", role: .destructive) {
+                                state.returnToReadOnly()
+                            }
+                        } else {
+                            Text("Read-only posture. No write or output controls are enabled.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Button("Enable verified controls") {
+                                isEnableConfirmationPresented = true
+                            }
+                            .disabled(!state.canEnableVerifiedCapabilities)
                         }
                     }
                 }
@@ -107,6 +200,43 @@ struct SettingsView: View {
             } message: { entry in
                 Text("Its saved token and cached board are deleted. If it is the active source, the app returns to Demo.")
             }
+            .confirmationDialog(
+                "Enable controls for \(state.activeEnvironmentName)?",
+                isPresented: $isEnableConfirmationPresented,
+                titleVisibility: .visible
+            ) {
+                Button("Enable verified controls") {
+                    state.enableVerifiedCapabilities()
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text(enableConfirmationMessage)
+            }
+        }
+    }
+
+    private var enableConfirmationMessage: String {
+        let outputsPassed = state.readVerificationReport?.outputsAvailable == true
+        return outputsPassed
+            ? "The read routes were verified. You are enabling write controls on this bridge contract. Every write still requires its own confirmation; the first successful use verifies that action here. Output listing and previews are also enabled."
+            : "The required read routes were verified. You are enabling write controls on this bridge contract. Every write still requires its own confirmation; the first successful use verifies that action here. Output listing and previews remain disabled."
+    }
+
+    private func prerequisiteRow(_ title: String, passed: Bool) -> some View {
+        HStack(spacing: 7) {
+            Image(systemName: passed ? "checkmark.circle.fill" : "exclamationmark.circle")
+                .foregroundStyle(passed ? Color.green : Color.secondary)
+            Text(title)
+                .foregroundStyle(.primary)
+        }
+        .font(.caption)
+    }
+
+    private func probeColor(_ outcome: NativeProbeOutcome) -> Color {
+        switch outcome {
+        case .passed: .green
+        case .failed: .red
+        case .skipped: .secondary
         }
     }
 

@@ -13,6 +13,7 @@ import Foundation
 final class AppState: ObservableObject {
     @Published private(set) var registry: EnvironmentRegistry
     @Published private(set) var source: DataSource
+    @Published private(set) var appearance: AppAppearance
 
     @Published private(set) var requests: [HermesRequest] = []
     @Published private(set) var connection: ConnectionState = .offline
@@ -40,11 +41,17 @@ final class AppState: ObservableObject {
     @Published private(set) var agents: [HermesAgent] = []
     @Published private(set) var agentsFeed = NativeFeedState(status: .offline, fetchedAt: nil, error: nil)
     @Published private(set) var isLoadingAgents = false
+    @Published private(set) var isVerifyingReads = false
+    @Published private(set) var readVerificationReport: NativeReadVerificationReport?
 
     private let store = RegistryStore()
+    private let appearanceStore: AppearancePreferenceStore
     private let notificationCursors = NotificationCursorStore()
 
     init() {
+        let appearanceStore = AppearancePreferenceStore()
+        self.appearanceStore = appearanceStore
+        self.appearance = appearanceStore.load()
         let registry = store.loadRegistry()
         self.registry = registry
         let saved = store.loadDataSource()
@@ -65,6 +72,28 @@ final class AppState: ObservableObject {
 
     var activeEnvironmentName: String {
         activeEnvironment?.name ?? DemoBoard.environmentName
+    }
+
+    var verificationBlocker: String? {
+        guard activeEnvironment != nil else { return "Select a bridge environment first." }
+        if connection != .live { return "A LIVE bridge connection is required; current state is \(connection.label)." }
+        if identityState == .mismatch { return "The bridge identity differs from the recorded identity." }
+        if identityState != .verified { return "The bridge must report a verified identity." }
+        guard let entry = activeEnvironment, hasToken(for: entry.id) else {
+            return "Save a bridge token for this environment."
+        }
+        return nil
+    }
+
+    var canEnableVerifiedCapabilities: Bool {
+        guard let entry = activeEnvironment,
+              let report = readVerificationReport,
+              report.environmentID == entry.id else { return false }
+        return NativeCapabilityPosture.canEnable(
+            report: report,
+            identityState: identityState,
+            connection: connection,
+            tokenPresent: hasToken(for: entry.id))
     }
 
     /// Effective capability posture for the active environment.
@@ -134,6 +163,7 @@ final class AppState: ObservableObject {
 
     func selectDemo() {
         source = .demo
+        readVerificationReport = nil
         clearWriteFeedback()
         clearScopedContent()
         store.saveDataSource(.demo)
@@ -143,6 +173,7 @@ final class AppState: ObservableObject {
     func selectEnvironment(id: String) {
         guard let entry = registry.entry(id: id) else { return }
         source = .environment(id: id)
+        readVerificationReport = nil
         registry.activeId = id
         store.saveRegistry(registry)
         store.saveDataSource(.environment(id: id))
@@ -197,6 +228,7 @@ final class AppState: ObservableObject {
         if endpointChanged {
             entry.identity = nil
             entry.verifiedCapabilities = nil
+            readVerificationReport = nil
             store.clearCachedBoard(environmentId: id)
             clearWriteFeedback()
             if source == .environment(id: id) {
@@ -235,6 +267,146 @@ final class AppState: ObservableObject {
 
     func hasToken(for environmentId: String) -> Bool {
         !(KeychainStore.token(for: environmentId) ?? "").isEmpty
+    }
+
+    func setAppearance(_ appearance: AppAppearance) {
+        self.appearance = appearance
+        appearanceStore.save(appearance)
+    }
+
+    /// Runs only read routes. Output capability is available only when its
+    /// own list probe passes; no write endpoint is contacted here.
+    func verifyReads() async {
+        guard let entry = activeEnvironment else { return }
+        let scope = entry.id
+        isVerifyingReads = true
+        defer { isVerifyingReads = false }
+
+        let client: BridgeClient
+        do {
+            client = try BridgeClient(bridgeUrl: entry.bridgeUrl)
+        } catch {
+            let failed = NativeProbeOutcome.failed(errorText(error))
+            readVerificationReport = NativeReadVerificationReport(
+                environmentID: scope,
+                results: NativeReadProbe.allCases.map { probe in
+                    NativeReadProbeResult(probe: probe, outcome: failed)
+                })
+            return
+        }
+
+        var probeResults: [NativeReadProbeResult] = []
+        do {
+            let health = try await client.fetchHealth()
+            guard currentScope == scope else { return }
+            applyHealth(health, to: entry)
+            if health.ok && identityState == .verified {
+                probeResults.append(.init(probe: .identity, outcome: .passed("Bridge identity matches this environment.")))
+            } else {
+                probeResults.append(.init(
+                    probe: .identity,
+                    outcome: .failed(identityState == .mismatch
+                        ? "The bridge reports a different identity."
+                        : "The bridge did not return a verified identity.")))
+            }
+        } catch {
+            guard currentScope == scope else { return }
+            probeResults.append(.init(probe: .identity, outcome: .failed(errorText(error))))
+        }
+
+        let token = (KeychainStore.token(for: scope) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !token.isEmpty else {
+            let missingToken = NativeProbeOutcome.skipped("A bridge token is not saved for this environment.")
+            for probe in [NativeReadProbe.board, .agents, .events, .outputs] {
+                probeResults.append(.init(probe: probe, outcome: missingToken))
+            }
+            readVerificationReport = NativeReadVerificationReport(environmentID: scope, results: probeResults)
+            return
+        }
+
+        var probeRequests = requests
+        do {
+            let fetched = try await client.fetchBoard(token: token)
+            guard currentScope == scope else { return }
+            probeRequests = fetched
+            requests = fetched
+            connection = .live
+            let stamp = nowStamp()
+            fetchedAt = stamp
+            store.saveCachedBoard(environmentId: scope, requests: fetched, fetchedAt: stamp)
+            statusDetail = "Board reads verified for \(entry.name)."
+            probeResults.append(.init(probe: .board, outcome: .passed("The board route returned a valid response.")))
+        } catch {
+            guard currentScope == scope else { return }
+            probeResults.append(.init(probe: .board, outcome: .failed(errorText(error))))
+        }
+
+        do {
+            let fetched = try await client.listAgents(token: token, requests: probeRequests)
+            guard currentScope == scope else { return }
+            agents = fetched
+            agentsFeed = NativeFeedState(status: .live, fetchedAt: nowStamp(), error: nil)
+            probeResults.append(.init(probe: .agents, outcome: .passed("The agents route returned a valid response.")))
+        } catch {
+            guard currentScope == scope else { return }
+            probeResults.append(.init(probe: .agents, outcome: .failed(errorText(error))))
+        }
+
+        do {
+            _ = try await client.listBoardEvents(token: token, limit: 1)
+            guard currentScope == scope else { return }
+            probeResults.append(.init(probe: .events, outcome: .passed("One events page loaded.")))
+        } catch {
+            guard currentScope == scope else { return }
+            probeResults.append(.init(probe: .events, outcome: .failed(errorText(error))))
+        }
+
+        do {
+            _ = try await client.listBoardOutputs(
+                token: token,
+                tasks: probeRequests,
+                runsByTask: taskDetailStates.mapValues(\.runs),
+                limit: 1)
+            guard currentScope == scope else { return }
+            probeResults.append(.init(probe: .outputs, outcome: .passed("One output-list page loaded.")))
+        } catch {
+            guard currentScope == scope else { return }
+            probeResults.append(.init(probe: .outputs, outcome: .failed(errorText(error))))
+        }
+        readVerificationReport = NativeReadVerificationReport(environmentID: scope, results: probeResults)
+    }
+
+    func enableVerifiedCapabilities() {
+        guard canEnableVerifiedCapabilities,
+              let report = readVerificationReport,
+              let index = registry.environments.firstIndex(where: { $0.id == report.environmentID }) else { return }
+        registry.environments[index].verifiedCapabilities = EnvironmentEntry.VerifiedCapabilities(
+            flags: NativeCapabilityPosture.verifiedSet(outputsAvailable: report.outputsAvailable),
+            verifiedAt: nowStamp())
+        store.saveRegistry(registry)
+        if !report.outputsAvailable {
+            boardOutputs = []
+            outputsNextBefore = nil
+            outputsFeed = NativeFeedState(status: .capabilityOff, fetchedAt: nil, error: nil)
+        }
+    }
+
+    func returnToReadOnly() {
+        guard let entry = activeEnvironment,
+              let index = registry.environments.firstIndex(where: { $0.id == entry.id }) else { return }
+        registry.environments[index] = NativeCapabilityPosture.revoke(registry.environments[index])
+        store.saveRegistry(registry)
+        boardOutputs = []
+        outputsNextBefore = nil
+        outputsFeed = NativeFeedState(status: .capabilityOff, fetchedAt: nil, error: nil)
+        outputContents = [:]
+        outputErrors = [:]
+        for requestID in Array(taskDetailStates.keys) {
+            guard var detail = taskDetailStates[requestID] else { continue }
+            detail.outputs = []
+            detail.outputsFeed = NativeFeedState(status: .capabilityOff, fetchedAt: nil, error: nil)
+            taskDetailStates[requestID] = detail
+        }
     }
 
     private var currentScope: String {

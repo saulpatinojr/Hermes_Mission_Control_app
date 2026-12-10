@@ -228,13 +228,7 @@ struct FeedStatusView: View {
     }
 
     private var statusColor: Color {
-        switch feed.status {
-        case .live: .green
-        case .cached: .orange
-        case .offline: .red
-        case .demo: .secondary
-        case .capabilityOff: .secondary
-        }
+        feed.status.semanticTint
     }
 }
 

@@ -28,8 +28,11 @@ struct BoardView: View {
                                 .font(.caption.bold())
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 3)
-                                .background(Capsule().fill(badgeColor))
-                                .foregroundStyle(Color.white)
+                                .background(Capsule().fill(badgeColor.opacity(0.16)))
+                                .foregroundStyle(Color.primary)
+                                .overlay {
+                                    Capsule().strokeBorder(badgeColor.opacity(0.45), lineWidth: 0.75)
+                                }
                         }
                         if state.source != .demo {
                             Text(state.identityState.label)
@@ -48,6 +51,11 @@ struct BoardView: View {
                             Text(state.writeReadinessMessage)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
+                        }
+                        NavigationLink {
+                            InsightsView()
+                        } label: {
+                            Label("Insights", systemImage: "chart.bar")
                         }
                     }
                 }
@@ -126,11 +134,6 @@ struct BoardView: View {
     }
 
     private var badgeColor: Color {
-        switch state.connection {
-        case .live: return .green
-        case .cached: return .orange
-        case .offline: return .red
-        case .simulated: return .gray
-        }
+        state.connection.semanticTint
     }
 }
