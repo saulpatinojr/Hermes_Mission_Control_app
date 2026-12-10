@@ -101,6 +101,16 @@ these names are:
 | `PROVISIONING_PROFILE_IOS` | Secret | Base64 of the iOS `.mobileprovision` |
 | `PROVISIONING_PROFILE_VISIONOS` | Secret | Base64 of the visionOS `.mobileprovision` |
 
+## Living Office
+
+The Office tab presents the loaded agent roster as team desk areas, with
+working, blocked, review, queued, done-for-now, and idle states derived from
+the current board. Agents without a roster team remain in a separate area.
+The “Right now” pulse uses only loaded tasks, activity events, and outputs;
+it does not infer finish times from task creation dates or imply that a
+partially loaded feed is complete. Demo characters come only from Demo data.
+The existing roster and Insights views remain reachable from Office.
+
 ## Later increments
 
 1. Write controls with named confirmations, enabled per environment

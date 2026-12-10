@@ -57,9 +57,9 @@ struct RootView: View {
                     .tabItem {
                         Label("Board", systemImage: "rectangle.grid.1x2")
                     }
-                AgentsView()
+                LivingOfficeView()
                     .tabItem {
-                        Label("Agents", systemImage: "person.2")
+                        Label("Office", systemImage: "building.2")
                     }
                 OutputsView()
                     .tabItem {
