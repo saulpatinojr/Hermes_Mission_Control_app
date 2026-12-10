@@ -24,6 +24,10 @@ import type {
   HermesRun, HermesTaskDetail, HermesTaskEvent,
 } from './lib/hermes-types';
 import { countUnread, deriveNotifications, readSeenEventCursor, writeSeenEventCursor } from './lib/notifications';
+import {
+  buildPushEnvironmentInput, classifyPushEnvironment, urlBase64ToUint8Array,
+  type PushUiState,
+} from './lib/push';
 
 const mockAdapter = new MockAdapter();
 const demoActions: HermesDemoActions = mockAdapter;
@@ -360,6 +364,8 @@ function App() {
                   onSave={saveConnectionConfig}
                   environment={workspace.data.environment}
                   health={workspace.data.health}
+                  capabilities={workspace.data.capabilities}
+                  desktopAdapter={source === 'desktop' && workspace.adapter instanceof DesktopAdapter ? workspace.adapter : null}
                   refresh={workspace.refresh}
                 />
               </Route>
@@ -1002,8 +1008,152 @@ function RunRow({ run }: { run: HermesRun }) {
   </div>;
 }
 
+function PushNotificationsSection({
+  capabilityEnabled,
+  adapter,
+}: {
+  capabilityEnabled: boolean;
+  adapter: DesktopAdapter | null;
+}) {
+  const [state, setState] = useState<PushUiState>(capabilityEnabled ? 'working' : 'capability-off');
+  const [error, setError] = useState('');
+  const registrationRef = useRef<ServiceWorkerRegistration | null>(null);
+  const subscriptionRef = useRef<PushSubscription | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    setError('');
+    if (!capabilityEnabled) {
+      setState('capability-off');
+      return () => { active = false; };
+    }
+
+    const environment = classifyPushEnvironment(buildPushEnvironmentInput(window, navigator));
+    if (environment !== 'ready') {
+      setState(environment);
+      return () => { active = false; };
+    }
+
+    setState('working');
+    void (async () => {
+      try {
+        const registration = await navigator.serviceWorker.ready;
+        const subscription = await registration.pushManager.getSubscription();
+        if (!active) return;
+        registrationRef.current = registration;
+        subscriptionRef.current = subscription;
+        if (Notification.permission === 'denied') setState('permission-denied');
+        else setState(subscription ? 'subscribed' : 'not-subscribed');
+      } catch (reason) {
+        if (active) {
+          setError(errorMessage(reason));
+          setState('error');
+        }
+      }
+    })();
+
+    return () => { active = false; };
+  }, [adapter, capabilityEnabled]);
+
+  const enable = async () => {
+    setState('working');
+    setError('');
+    try {
+      if (!adapter) throw new Error('The Desktop adapter is unavailable.');
+      const permission = Notification.permission === 'granted'
+        ? 'granted'
+        : await Notification.requestPermission();
+      if (permission !== 'granted') {
+        setState(permission === 'denied' ? 'permission-denied' : 'not-subscribed');
+        return;
+      }
+      const key = await adapter.getPushPublicKey();
+      if (!key) {
+        setError('The bridge did not return a push key. Push is not available yet.');
+        setState('error');
+        return;
+      }
+      const registration = registrationRef.current;
+      if (!registration) throw new Error('The service worker is not ready on this device.');
+      const keyBytes = urlBase64ToUint8Array(key);
+      const applicationServerKey = new ArrayBuffer(keyBytes.byteLength);
+      new Uint8Array(applicationServerKey).set(keyBytes);
+      const subscription = await registration.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey,
+      });
+      const subscriptionJson = subscription.toJSON();
+      const p256dh = subscriptionJson.keys?.p256dh;
+      const auth = subscriptionJson.keys?.auth;
+      if (!subscription.endpoint || !p256dh || !auth) {
+        throw new Error('The browser did not provide the required push subscription keys.');
+      }
+      await adapter.subscribePush({
+        endpoint: subscription.endpoint,
+        keys: { p256dh, auth },
+      });
+      subscriptionRef.current = subscription;
+      setState('subscribed');
+    } catch (reason) {
+      setError(errorMessage(reason));
+      setState('error');
+    }
+  };
+
+  const disable = async () => {
+    setState('working');
+    setError('');
+    const subscription = subscriptionRef.current;
+    if (!subscription) {
+      setState('not-subscribed');
+      return;
+    }
+    const bridgeRemoval = Promise.resolve().then(() => {
+      if (!adapter) throw new Error('The Desktop adapter is unavailable.');
+      return adapter.unsubscribePush(subscription.endpoint);
+    });
+    const deviceRemoval = Promise.resolve().then(() => subscription.unsubscribe());
+    const [bridgeResult, deviceResult] = await Promise.allSettled([bridgeRemoval, deviceRemoval]);
+    const failures: string[] = [];
+    if (bridgeResult.status === 'rejected') failures.push(`Bridge: ${errorMessage(bridgeResult.reason)}`);
+    if (deviceResult.status === 'rejected') failures.push(`This device: ${errorMessage(deviceResult.reason)}`);
+    else if (!deviceResult.value) failures.push('This device did not remove the subscription.');
+    if (failures.length) {
+      setError(failures.join(' '));
+      setState('error');
+      return;
+    }
+    subscriptionRef.current = null;
+    setState('not-subscribed');
+  };
+
+  return <section className="panel settings-push-section" data-testid="settings-push-section">
+    <div className="panel-heading"><div className="panel-title">Push notifications</div><span className="tiny mono muted">THIS DEVICE</span></div>
+    <div className="panel-content">
+      <p className="settings-copy">Get board activity as push notifications on this device.</p>
+      {state === 'capability-off' && <div className="empty-state settings-push-disabled" data-testid="push-capability-off">
+        <Bell size={18} />
+        <strong>Push notifications are implemented but not yet enabled.</strong>
+      </div>}
+      {state === 'ios-browser-tab' && <p className="settings-guidance" data-testid="push-ios-guidance">On iPhone and iPad, push notifications only work when Mission Control is installed. Tap Share, then Add to Home Screen, and open Mission Control from the Home Screen to enable them.</p>}
+      {state === 'unsupported' && <p className="settings-guidance" data-testid="push-unsupported">This browser does not support push notifications.</p>}
+      {state === 'permission-denied' && <p className="settings-guidance" data-testid="push-permission-denied">Notifications are blocked for this site in your browser settings. Allow notifications there, then return here to finish subscribing.</p>}
+      {state === 'not-subscribed' && <div className="push-controls">
+        <span className="tiny muted" data-testid="push-not-subscribed">Not enabled on this device.</span>
+        <button className="btn btn-primary" type="button" onClick={() => void enable()} data-testid="button-enable-push">Enable</button>
+      </div>}
+      {state === 'subscribed' && <div className="push-controls">
+        <span className="status-badge status-done" data-testid="push-subscribed">Enabled on this device</span>
+        <button className="btn" type="button" onClick={() => void disable()} data-testid="button-disable-push">Disable</button>
+      </div>}
+      {state === 'working' && <p className="tiny muted" role="status" data-testid="push-working">Checking this device…</p>}
+      {state === 'error' && <div className="settings-error" role="alert" data-testid="push-error">{error}</div>}
+    </div>
+  </section>;
+}
+
 function SettingsPage({
-  source, onSourceChange, config, onSave, environment, health, refresh,
+  source, onSourceChange, config, onSave, environment, health, capabilities, desktopAdapter, refresh,
 }: {
   source: DataSource;
   onSourceChange: (source: DataSource) => void;
@@ -1011,6 +1161,8 @@ function SettingsPage({
   onSave: (config: DesktopConnectionConfig) => void;
   environment: HermesEnvironment;
   health: HermesHealth;
+  capabilities: HermesCapabilities;
+  desktopAdapter: DesktopAdapter | null;
   refresh: () => void;
 }) {
   const [bridgeUrl, setBridgeUrl] = useState(config.bridgeUrl);
@@ -1086,6 +1238,10 @@ function SettingsPage({
           </form>
         </section>
       </div>
+      {source === 'desktop' && <PushNotificationsSection
+        capabilityEnabled={capabilities.push.subscribe}
+        adapter={desktopAdapter}
+      />}
       <div className="settings-secondary">
         <span>OTHER VIEW</span>
         <Link href="/office" className="btn btn-sm" data-testid="settings-office-link">Open Pixel Office placeholder <ArrowUpRight size={12} /></Link>
