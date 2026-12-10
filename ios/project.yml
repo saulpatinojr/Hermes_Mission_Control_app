@@ -1,0 +1,48 @@
+name: MissionControl
+options:
+  bundleIdPrefix: com.hybridcloudworks
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    DEVELOPMENT_TEAM: ""
+targets:
+  MissionControl:
+    type: application
+    platform: iOS
+    sources:
+      - path: MissionControl
+        excludes:
+          - Info.plist
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.hybridcloudworks.missioncontrol
+        PRODUCT_NAME: MissionControl
+        INFOPLIST_FILE: MissionControl/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: ""
+  MissionControlTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: MissionControlTests
+    dependencies:
+      - target: MissionControl
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.hybridcloudworks.missioncontrol.tests
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  MissionControl:
+    build:
+      targets:
+        MissionControl: all
+        MissionControlTests: [test]
+    test:
+      targets:
+        - MissionControlTests
