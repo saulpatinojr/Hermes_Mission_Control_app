@@ -34,8 +34,9 @@ register (deliverable 08) holds owner decisions and validations.
   and D-07 native push credential/security model. Native push was explicitly
   outside S5-06; the native notifications feed is in-app only.
 - **125% proposals still open or only partly realized:** P-01 standing
-  bridge-contract gate, P-02 stack supervisor, P-04 reconnect delta, and
-  P-08 living verified-API inventory are not implemented as proposed.
+  bridge-contract gate, P-02 stack supervisor and P-04 reconnect delta are not
+  implemented as proposed. P-08 is implemented as deliverable 21, the
+  living verified-API inventory.
   P-03 is partly realized through mandatory idempotent task creation;
   P-07's Agents data exists, without a separate claim that every proposed
   heartbeat field is present. P-06's model-routing policy is adopted in
