@@ -60,12 +60,52 @@ app for the simulator, runs the unit tests on an iPhone simulator
 and an iPad simulator, and builds the visionOS app for the visionOS
 simulator — all unsigned — for every change under `ios/`.
 
+## Release — signing and TestFlight
+
+A separate, manually dispatched job in the same workflow
+(**Actions → iOS → Run workflow**) archives each app with manual
+signing and uploads it straight to App Store Connect / TestFlight.
+The unsigned CI above is never used for releases, and the release
+job never runs automatically.
+
+How it works:
+
+- Signing is **manual**: the job imports an Apple Distribution
+  certificate and the App Store provisioning profiles from
+  repository secrets into a temporary keychain, archives with
+  `CODE_SIGN_STYLE=Manual`, and exports with
+  `ExportOptions.plist` (`method: app-store-connect`,
+  `destination: upload`), authenticating the upload with an App
+  Store Connect API key — no fastlane, only `xcodebuild`.
+- Team: `Z25PQY5FWY`, held in the repository **variable**
+  `APPLE_TEAM_ID` and in `ExportOptions.plist` / `project.yml`.
+  The Team ID is a public identifier, not a credential.
+- The build number for each release run is the Actions run number
+  (`CURRENT_PROJECT_VERSION`), so every upload is unique.
+- Provisioning profiles are matched by name in
+  `ExportOptions.plist`: `Mission Control App Store` (iOS) and
+  `Mission Control Vision App Store` (visionOS).
+
+Repository configuration the job expects (Settings → Secrets and
+variables → Actions). Secret **values** are never committed; only
+these names are:
+
+| Name | Kind | Contents |
+| --- | --- | --- |
+| `APPLE_TEAM_ID` | Variable | Team ID (`Z25PQY5FWY`) |
+| `ASC_API_KEY_ID` | Secret | App Store Connect API key ID |
+| `ASC_API_ISSUER_ID` | Secret | App Store Connect API issuer ID |
+| `ASC_API_KEY_P8` | Secret | Base64 of the API key's `.p8` file |
+| `DISTRIBUTION_CERT_P12` | Secret | Base64 of the distribution `.p12` |
+| `DISTRIBUTION_CERT_PASSWORD` | Secret | Password for that `.p12` |
+| `PROVISIONING_PROFILE_IOS` | Secret | Base64 of the iOS `.mobileprovision` |
+| `PROVISIONING_PROFILE_VISIONOS` | Secret | Base64 of the visionOS `.mobileprovision` |
+
 ## Later increments
 
 1. Write controls with named confirmations, enabled per environment
    only after that environment's own verification.
 2. Request detail, outputs, and notifications — including native
    push via APNs.
-3. Signing and TestFlight distribution.
-4. visionOS-specific UI polish (the visionOS target shares the
+3. visionOS-specific UI polish (the visionOS target shares the
    SwiftUI sources today and compiles as-is).
