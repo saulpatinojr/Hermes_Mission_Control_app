@@ -216,7 +216,10 @@ export function updateEnvironment(
     delete unverified.identity;
     return unverified;
   });
-  if (bridgeChanged) clearDesktopBoardCache(id);
+  if (bridgeChanged) {
+    clearDesktopBoardCache(id);
+    storageOrNull()?.removeItem(`${NOTIFICATION_CURSOR_PREFIX}${id}`);
+  }
   return { ...registry, environments };
 }
 
@@ -235,4 +238,12 @@ export function setActiveEnvironment(registry: EnvironmentRegistry, idOrNull: st
     ? idOrNull
     : null;
   return { ...registry, activeId };
+}
+
+export function sourceAfterEnvironmentRemoval(
+  source: string,
+  activeId: string | null,
+  removedId: string,
+): string {
+  return activeId === removedId || source === removedId ? 'demo' : source;
 }

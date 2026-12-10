@@ -160,6 +160,9 @@ export type HermesCapabilities = {
   };
 };
 
+export type HermesEnvironmentIdentity = { id: string; name: string; role?: string };
+export type HermesEnvironmentIdentityState = 'verified' | 'mismatch' | 'unverified';
+
 export type HermesEnvironment = {
   deployment: string;
   gateway: 'running' | 'stopped' | 'unknown';
@@ -168,8 +171,8 @@ export type HermesEnvironment = {
   isLive: boolean;
   fetchedAt?: string | null;
   detail?: string;
-  identityState?: 'verified' | 'mismatch' | 'unverified';
-  bridgeIdentity?: { id: string; name: string; role?: string } | null;
+  identityState?: HermesEnvironmentIdentityState;
+  bridgeIdentity?: HermesEnvironmentIdentity | null;
   environmentName?: string;
 };
 

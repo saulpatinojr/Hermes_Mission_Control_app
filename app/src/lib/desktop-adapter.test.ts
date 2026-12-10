@@ -295,7 +295,7 @@ describe('DesktopAdapter environment posture and identity', () => {
       agents: { list: true, status: true, activity: true },
       execution: { history: true, cancel: false, stop: false, events: true },
       outputs: { list: false, preview: false, approve: false },
-      push: { subscribe: true },
+      push: { subscribe: false },
     });
   });
 
@@ -305,7 +305,7 @@ describe('DesktopAdapter environment posture and identity', () => {
       'verified-environment',
       {
         verifiedCapabilities: {
-          flags: { ...baselineCapabilities, push: { subscribe: false } },
+          flags: baselineCapabilities,
           verifiedAt: '2026-12-10T12:00:00.000Z',
         },
       },
@@ -331,7 +331,7 @@ describe('DesktopAdapter environment posture and identity', () => {
       ...baselineCapabilities,
       requests: { ...baselineCapabilities.requests, comment: false, archive: false },
       outputs: { ...baselineCapabilities.outputs, preview: false },
-      push: { subscribe: true },
+      push: { subscribe: false },
     });
   });
 
@@ -406,7 +406,7 @@ describe('DesktopAdapter environment posture and identity', () => {
       agents: { list: true, status: true, activity: true },
       execution: { history: true, cancel: false, stop: false, events: true },
       outputs: { list: false, preview: false, approve: false },
-      push: { subscribe: true },
+      push: { subscribe: false },
     });
   });
 

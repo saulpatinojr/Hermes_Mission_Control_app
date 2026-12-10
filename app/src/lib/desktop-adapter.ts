@@ -5,6 +5,8 @@ import type {
   HermesCapabilities,
   HermesComment,
   HermesEnvironment,
+  HermesEnvironmentIdentity,
+  HermesEnvironmentIdentityState,
   HermesHealth,
   HermesOutput,
   HermesOutputContent,
@@ -17,6 +19,7 @@ import type {
   HermesTaskEventPage,
 } from './hermes-types';
 import type { EnvironmentEntry } from './environments';
+import { classifyEnvironmentIdentity } from './environment-identity';
 
 const DESKTOP_CONFIG_KEY = 'hermes.desktop.connection.v1';
 const DESKTOP_CACHE_KEY = 'hermes.desktop.board.v1';
@@ -29,7 +32,7 @@ export type DesktopConnectionConfig = {
   token: string;
 };
 
-export type BridgeIdentity = { id: string; name: string; role?: string };
+export type BridgeIdentity = HermesEnvironmentIdentity;
 
 export type DesktopAdapterOptions = {
   verifiedCapabilities?: { flags: HermesCapabilities; verifiedAt: string };
@@ -465,7 +468,7 @@ const capabilities: HermesCapabilities = {
 function capabilitiesForEnvironment(
   verifiedFlags: HermesCapabilities | undefined,
   usesEnvironmentPosture: boolean,
-  identityState: 'verified' | 'mismatch' | 'unverified',
+  identityState: HermesEnvironmentIdentityState,
 ): HermesCapabilities {
   const effective = structuredClone(capabilities);
   if (usesEnvironmentPosture) {
@@ -518,8 +521,9 @@ function capabilitiesForEnvironment(
     }
   }
 
-  // Push subscription is per-device, not an environment capability.
-  effective.push = { ...capabilities.push };
+  effective.push = usesEnvironmentPosture
+    ? { subscribe: Boolean(verifiedFlags?.push.subscribe && capabilities.push.subscribe) }
+    : { ...capabilities.push };
   if (identityState === 'mismatch') {
     effective.requests = {
       ...effective.requests,
@@ -532,6 +536,7 @@ function capabilitiesForEnvironment(
     };
     effective.execution = { ...effective.execution, stop: false };
     effective.outputs = { ...effective.outputs, list: false, preview: false };
+    effective.push = { subscribe: false };
   }
   return effective;
 }
@@ -558,7 +563,7 @@ export class DesktopAdapter implements HermesAdapter, DesktopWriteAdapter {
   private recordedIdentity?: BridgeIdentity;
   private readonly onIdentityRecorded?: (identity: BridgeIdentity) => void;
   private bridgeIdentity: BridgeIdentity | null = null;
-  private identityState: 'verified' | 'mismatch' | 'unverified' = 'unverified';
+  private identityState: HermesEnvironmentIdentityState = 'unverified';
   private requests: HermesRequest[] = [];
   private agentProfiles = new Map<string, BridgeProfile>();
   private connection: HermesEnvironment['connection'] = 'offline';
@@ -701,23 +706,15 @@ export class DesktopAdapter implements HermesAdapter, DesktopWriteAdapter {
 
   private recomputeIdentityState(): void {
     const identity = this.bridgeIdentity;
-    if (!identity) {
-      this.identityState = 'unverified';
-      return;
-    }
-
-    if (!this.recordedIdentity) {
+    this.identityState = classifyEnvironmentIdentity(this.recordedIdentity, identity);
+    if (identity && !this.recordedIdentity) {
       this.recordedIdentity = { ...identity };
-      this.identityState = 'verified';
       try {
         this.onIdentityRecorded?.({ ...identity });
       } catch {
         // Identity recording must not turn a valid health response into a health failure.
       }
-      return;
     }
-
-    this.identityState = identity.id === this.recordedIdentity.id ? 'verified' : 'mismatch';
   }
 
   async listRequests(): Promise<HermesRequest[]> {

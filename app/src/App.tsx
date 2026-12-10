@@ -8,11 +8,12 @@ import {
 import { MockAdapter } from './lib/mock-adapter';
 import {
   createEnvironmentAdapter, DesktopAdapter,
-  type BridgeIdentity, type DesktopConnectionConfig, type DesktopWriteAdapter,
+  type BridgeIdentity, type DesktopWriteAdapter,
 } from './lib/desktop-adapter';
 import {
   addEnvironment, loadEnvironmentRegistry, saveEnvironmentRegistry, setActiveEnvironment,
-  updateEnvironment, type EnvironmentEntry, type EnvironmentRegistry,
+  removeEnvironment, sourceAfterEnvironmentRemoval, updateEnvironment,
+  type EnvironmentEntry, type EnvironmentRegistry,
 } from './lib/environments';
 import {
   DesktopNewRequestForm, DesktopPhaseTwoControls,
@@ -267,10 +268,6 @@ function App() {
   const selectedEnvironment = sourceEnvironment
     ?? registry.environments.find((entry) => entry.id === registry.activeId)
     ?? null;
-  const connectionConfig = useMemo<DesktopConnectionConfig>(() => selectedEnvironment
-    ? { bridgeUrl: selectedEnvironment.bridgeUrl, token: selectedEnvironment.token }
-    : { bridgeUrl: '', token: '' },
-  [selectedEnvironment?.id, selectedEnvironment?.bridgeUrl, selectedEnvironment?.token]);
   const desktopLabel = selectedEnvironment?.name || 'Desktop';
   const recordIdentityForEntry = useCallback((
     environmentId: string,
@@ -325,9 +322,7 @@ function App() {
   }, []);
 
   const setSource = useCallback((next: DataSource) => {
-    const target = next === 'desktop'
-      ? registry.activeId ?? registry.environments[0]?.id ?? 'demo'
-      : next;
+    const target = next === 'desktop' ? registry.activeId ?? 'demo' : next;
     setSourceState(target);
     try { window.localStorage.setItem(DATA_SOURCE_KEY, target); } catch { /* Mode remains available for this session. */ }
     if (target !== 'demo' && registry.environments.some((entry) => entry.id === target)) {
@@ -339,26 +334,26 @@ function App() {
     }
   }, [registry]);
 
-  const saveConnectionConfig = useCallback((next: DesktopConnectionConfig) => {
-    const current = registry.environments.find((entry) => entry.id === source)
-      ?? registry.environments.find((entry) => entry.id === registry.activeId)
-      ?? null;
-    let updated: EnvironmentRegistry;
-    let environmentId: string;
-    if (current) {
-      updated = updateEnvironment(registry, current.id, {
-        bridgeUrl: next.bridgeUrl,
-        token: next.token,
-      });
-      environmentId = current.id;
-    } else {
-      updated = addEnvironment(registry, { name: 'Desktop', ...next });
-      environmentId = updated.environments[updated.environments.length - 1]!.id;
-    }
-    updated = setActiveEnvironment(updated, environmentId);
+  const saveEnvironmentEntry = useCallback((
+    input: { name: string; bridgeUrl: string; token: string },
+    environmentId?: string,
+  ) => {
+    const updated = environmentId
+      ? updateEnvironment(registry, environmentId, input)
+      : addEnvironment(registry, input);
     saveEnvironmentRegistry(updated);
     setRegistry(updated);
-    return environmentId;
+  }, [registry]);
+
+  const removeEnvironmentEntry = useCallback((environmentId: string) => {
+    const nextSource = sourceAfterEnvironmentRemoval(source, registry.activeId, environmentId);
+    const updated = removeEnvironment(registry, environmentId);
+    saveEnvironmentRegistry(updated);
+    setRegistry(updated);
+    if (nextSource !== source) {
+      setSourceState(nextSource);
+      try { window.localStorage.setItem(DATA_SOURCE_KEY, nextSource); } catch { /* Demo remains selected for this session. */ }
+    }
   }, [registry, source]);
 
   useEffect(() => {
@@ -418,7 +413,7 @@ function App() {
           data={workspace.data}
           source={source}
           desktopLabel={desktopLabel}
-          hasEnvironment={registry.environments.length > 0}
+          hasEnvironment={registry.activeId !== null}
           loading={workspace.loading}
           unreadCount={unreadCount}
           onSourceChange={setSource}
@@ -433,6 +428,7 @@ function App() {
                 <RequestsPage
                   data={workspace.data}
                   source={source === 'demo' ? 'demo' : 'desktop'}
+                  environmentName={desktopLabel}
                   isLive={workspace.data.environment.connection === 'live'}
                   desktopAdapter={source !== 'demo' && workspace.adapter instanceof DesktopAdapter ? workspace.adapter : null}
                   refresh={workspace.refresh}
@@ -470,9 +466,10 @@ function App() {
                 <SettingsPage
                   source={source}
                   onSourceChange={setSource}
-                  config={connectionConfig}
-                  onSave={saveConnectionConfig}
-                  activeEnvironment={selectedEnvironment}
+                  environments={registry.environments}
+                  activeEnvironmentId={registry.activeId}
+                  onSaveEnvironment={saveEnvironmentEntry}
+                  onRemoveEnvironment={removeEnvironmentEntry}
                   desktopLabel={desktopLabel}
                   environment={workspace.data.environment}
                   health={workspace.data.health}
@@ -488,6 +485,7 @@ function App() {
                     adapter={workspace.adapter}
                     outputReader={workspace.adapter}
                     source={source}
+                    environmentName={desktopLabel}
                     isLive={workspace.data!.environment.connection === 'live'}
                     agents={workspace.data!.agents}
                     requests={workspace.data!.requests}
@@ -523,6 +521,7 @@ function Shell({ children, data, source, desktopLabel, hasEnvironment, loading, 
   const [location] = useLocation();
   const requestCount = data?.requests.filter((request) => !['done', 'archived'].includes(request.status)).length ?? 0;
   const section = location.startsWith('/requests/') ? 'Request detail' : navItems.find((item) => item.href === location)?.label ?? 'Mission control';
+  const identityMismatch = source !== 'demo' && data?.environment.identityState === 'mismatch';
   return (
     <div className="layout">
       <aside className="sidebar" aria-label="Primary navigation">
@@ -564,8 +563,16 @@ function Shell({ children, data, source, desktopLabel, hasEnvironment, loading, 
             <button type="button" className={source === 'demo' ? 'selected' : ''} onClick={() => onSourceChange('demo')} aria-pressed={source === 'demo'} data-testid="source-demo">Demo</button>
             <button type="button" className={source !== 'demo' ? 'selected' : ''} onClick={() => onSourceChange('desktop')} aria-pressed={source !== 'demo'} disabled={!hasEnvironment} data-testid="source-desktop">{desktopLabel}</button>
           </div>
-          {source !== 'demo' && <span className={`connection-state state-${data?.environment.connection ?? (loading ? 'connecting' : 'offline')}`} data-testid="status-desktop-connection">
-            {data?.environment.connection === 'live' ? `LIVE · ${formatTime(data.environment.fetchedAt)}` : data?.environment.connection === 'cached' ? `CACHED · ${formatTime(data.environment.fetchedAt)}` : data?.environment.connection === 'offline' ? 'OFFLINE · NO DATA' : loading ? 'CONNECTING' : 'OFFLINE · NO DATA'}
+          {source !== 'demo' && <span className={`connection-state ${identityMismatch ? 'state-identity-mismatch' : `state-${data?.environment.connection ?? (loading ? 'connecting' : 'offline')}`}`} data-testid="status-desktop-connection">
+            {identityMismatch
+              ? `${desktopLabel} · IDENTITY MISMATCH · NOT LIVE · WRITES DISABLED`
+              : data?.environment.connection === 'live'
+                ? `${desktopLabel} · LIVE · ${formatTime(data.environment.fetchedAt)}`
+                : data?.environment.connection === 'cached'
+                  ? `${desktopLabel} · CACHED · ${formatTime(data.environment.fetchedAt)}`
+                  : data?.environment.connection === 'offline'
+                    ? `${desktopLabel} · OFFLINE · NO DATA`
+                    : loading ? `${desktopLabel} · CONNECTING` : `${desktopLabel} · OFFLINE · NO DATA`}
           </span>}
         </div>
         {source === 'demo' && <div className="runtime-ribbon demo-banner" role="status" data-testid="status-demo-banner">
@@ -579,11 +586,13 @@ function Shell({ children, data, source, desktopLabel, hasEnvironment, loading, 
           <span className={`environment-connection connection-${data.environment.connection}`} data-testid="status-environment-connection">CACHED · DEMO</span>
           <span className="runtime-health">HEALTH {data.health.state.toUpperCase()} · SIMULATED</span>
         </section> : <section className="runtime-ribbon environment-card desktop-environment" aria-label="Desktop bridge health" data-testid="status-desktop-environment">
-          <span>DESKTOP BRIDGE</span>
+          <span>{desktopLabel.toUpperCase()} BRIDGE</span>
           <span>GATEWAY {data.environment.gateway.toUpperCase()}</span>
           <span>HEALTH {data.health.state.toUpperCase()}</span>
-          <span className={`environment-connection connection-${data.environment.connection}`} data-testid="status-environment-connection">
-            {data.environment.connection === 'live' ? 'LIVE' : data.environment.connection === 'cached' ? 'CACHED' : 'OFFLINE'}
+          <span className={`environment-connection ${identityMismatch ? 'identity-mismatch' : `connection-${data.environment.connection}`}`} data-testid="status-environment-connection">
+            {identityMismatch
+              ? 'IDENTITY MISMATCH · NOT LIVE'
+              : data.environment.connection === 'live' ? 'LIVE' : data.environment.connection === 'cached' ? 'CACHED' : 'OFFLINE'}
           </span>
           <span className="runtime-health">{data.environment.fetchedAt ? `FETCHED ${formatDate(data.environment.fetchedAt)}` : 'NO BOARD FETCH'}</span>
         </section>)}
@@ -631,9 +640,10 @@ function RequestCard({ request }: { request: HermesRequest }) {
   );
 }
 
-function RequestsPage({ data, source, isLive, desktopAdapter, refresh, runAction, performDesktopAction }: {
+function RequestsPage({ data, source, environmentName, isLive, desktopAdapter, refresh, runAction, performDesktopAction }: {
   data: WorkspaceData;
   source: DataSource;
+  environmentName: string;
   isLive: boolean;
   desktopAdapter: DesktopWriteAdapter | null;
   refresh: () => Promise<boolean>;
@@ -671,7 +681,7 @@ function RequestsPage({ data, source, isLive, desktopAdapter, refresh, runAction
         {source === 'demo' ? (
           <button className="btn btn-primary" onClick={() => setDialog(true)} disabled={!canCreate} data-testid="button-create-request"><Plus size={15} /> New request</button>
         ) : desktopAdapter && canCreate && isLive ? (
-          <DesktopNewRequestForm source="desktop" isLive={isLive} canCreate={canCreate} agents={data.agents} adapter={desktopAdapter} perform={performDesktopAction} />
+          <DesktopNewRequestForm source="desktop" isLive={isLive} environmentName={environmentName} canCreate={canCreate} agents={data.agents} adapter={desktopAdapter} perform={performDesktopAction} />
         ) : (
           <button className="btn btn-primary" disabled data-testid="button-create-request"><Plus size={15} /> Read only</button>
         )}
@@ -846,10 +856,10 @@ function NotificationsPage({ notifications, feed, source, unreadCount, onOpen }:
 }
 
 function RequestDetailPage({
-  id, adapter, outputReader, source, isLive, agents, requests, capabilities, refreshKey, refresh,
+  id, adapter, outputReader, source, environmentName, isLive, agents, requests, capabilities, refreshKey, refresh,
   runAction, desktopAdapter, performDesktopAction,
 }: {
-  id?: string; adapter: HermesAdapter; outputReader: OutputContentReader & TaskOutputsReader; source: DataSource; isLive: boolean;
+  id?: string; adapter: HermesAdapter; outputReader: OutputContentReader & TaskOutputsReader; source: DataSource; environmentName: string; isLive: boolean;
   agents: HermesAgent[]; requests: HermesRequest[];
   capabilities: HermesCapabilities; refreshKey: string; refresh: () => Promise<boolean>;
   runAction: (action: () => Promise<unknown>, message: string) => Promise<void>;
@@ -982,6 +992,7 @@ function RequestDetailPage({
       <DesktopPhaseTwoControls
         source={source === 'demo' ? 'demo' : 'desktop'}
         isLive={isLive}
+        environmentName={environmentName}
         stopEnabled={capabilities.execution.stop}
         capabilities={capabilities.requests}
         requestId={request.id}
@@ -1266,13 +1277,15 @@ function PushNotificationsSection({
 }
 
 function SettingsPage({
-  source, onSourceChange, config, onSave, activeEnvironment, desktopLabel, environment, health, capabilities, desktopAdapter, refresh,
+  source, onSourceChange, environments, activeEnvironmentId, onSaveEnvironment, onRemoveEnvironment,
+  desktopLabel, environment, health, capabilities, desktopAdapter, refresh,
 }: {
   source: DataSource;
   onSourceChange: (source: DataSource) => void;
-  config: DesktopConnectionConfig;
-  onSave: (config: DesktopConnectionConfig) => string;
-  activeEnvironment: EnvironmentEntry | null;
+  environments: EnvironmentEntry[];
+  activeEnvironmentId: string | null;
+  onSaveEnvironment: (input: { name: string; bridgeUrl: string; token: string }, id?: string) => void;
+  onRemoveEnvironment: (id: string) => void;
   desktopLabel: string;
   environment: HermesEnvironment;
   health: HermesHealth;
@@ -1280,39 +1293,89 @@ function SettingsPage({
   desktopAdapter: DesktopAdapter | null;
   refresh: () => void;
 }) {
-  const [bridgeUrl, setBridgeUrl] = useState(config.bridgeUrl);
-  const [token, setToken] = useState(config.token);
+  const [formOpen, setFormOpen] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [name, setName] = useState('');
+  const [bridgeUrl, setBridgeUrl] = useState('');
+  const [token, setToken] = useState('');
   const [error, setError] = useState('');
-  const [saved, setSaved] = useState(false);
+  const [feedback, setFeedback] = useState('');
+  const activeEnvironment = environments.find((entry) => entry.id === activeEnvironmentId) ?? null;
+  const identityMismatch = source !== 'demo' && environment.identityState === 'mismatch';
+  const state = identityMismatch ? 'identity-mismatch' : source === 'demo' ? 'demo' : environment.connection;
 
-  useEffect(() => {
-    setBridgeUrl(config.bridgeUrl);
-    setToken(config.token);
-  }, [config]);
-
+  const openAddForm = () => {
+    setEditingId(null);
+    setName('');
+    setBridgeUrl('');
+    setToken('');
+    setError('');
+    setFeedback('');
+    setFormOpen(true);
+  };
+  const openEditForm = (entry: EnvironmentEntry) => {
+    setEditingId(entry.id);
+    setName(entry.name);
+    setBridgeUrl(entry.bridgeUrl);
+    setToken(entry.token);
+    setError('');
+    setFeedback('');
+    setFormOpen(true);
+  };
+  const closeForm = () => {
+    setFormOpen(false);
+    setEditingId(null);
+    setError('');
+  };
   const save = (event: FormEvent) => {
     event.preventDefault();
     setError('');
-    setSaved(false);
+    setFeedback('');
     try {
+      const cleanName = name.trim();
+      if (!cleanName) throw new Error('Enter a name for this environment.');
       const parsed = new URL(bridgeUrl.trim());
       if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('Use an http or https bridge URL.');
       if (parsed.username || parsed.password) throw new Error('Do not include credentials in the Bridge URL.');
       if (parsed.searchParams.has('token')) throw new Error('Do not put the token in the URL. Use the token field.');
       if (parsed.search) throw new Error('Remove query parameters from the Bridge URL.');
       parsed.hash = '';
-      const environmentId = onSave({ bridgeUrl: parsed.toString().replace(/\/+$/, ''), token });
-      onSourceChange(environmentId);
-      setSaved(true);
+      onSaveEnvironment({
+        name: cleanName,
+        bridgeUrl: parsed.toString().replace(/\/+$/, ''),
+        token,
+      }, editingId ?? undefined);
+      setFormOpen(false);
+      setEditingId(null);
+      setFeedback(editingId ? `${cleanName} saved on this device.` : `${cleanName} added. Choose Use when you want to connect.`);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Unable to save connection settings.');
+      setError(reason instanceof Error ? reason.message : 'Unable to save environment settings.');
     }
   };
 
-  const state = source === 'demo' ? 'offline' : environment.connection;
+  const remove = (entry: EnvironmentEntry) => {
+    if (!window.confirm(`Remove ${entry.name} from this device? Its cached board and notification cursor will also be deleted.`)) return;
+    onRemoveEnvironment(entry.id);
+    if (editingId === entry.id) closeForm();
+    setFeedback(`${entry.name} removed from this device.`);
+  };
+
+  const environmentIdentityState = (entry: Pick<EnvironmentEntry, 'id'>) => (
+    source === entry.id ? environment.identityState ?? 'unverified' : 'unverified'
+  );
+  const identityLabel = (entry: Pick<EnvironmentEntry, 'id'>) => {
+    const identityState = environmentIdentityState(entry);
+    if (identityState === 'mismatch') return 'Mismatch · writes disabled';
+    if (identityState === 'verified') {
+      const reportedName = source === entry.id ? environment.bridgeIdentity?.name : undefined;
+      return `Verified${reportedName ? ` · ${reportedName}` : ''}`;
+    }
+    return 'Unverified · as configured on this device';
+  };
+
   return (
     <div className="content">
-      <PageHead eyebrow="Device configuration" title="Settings" description="Choose the data source and configure this device’s read-only Desktop bridge connection." />
+      <PageHead eyebrow="Device configuration" title="Settings" description="Choose Demo or manage bridge environments saved only on this device." />
       <div className="settings-grid">
         <section className="panel">
           <div className="panel-heading"><div className="panel-title">Data source</div><span className="tiny mono muted">LOCAL SETTING</span></div>
@@ -1323,34 +1386,81 @@ function SettingsPage({
             </div>
             <p className="settings-copy">{source === 'demo'
               ? 'The local sample dataset is active. No live Hermes environment is connected.'
-              : 'Desktop mode reads the bridge board only. Create, comment, reassign, block, complete, execution, approval, and publishing actions are disabled.'}</p>
+              : 'The selected bridge supplies board data. Available controls depend on this environment’s verified capabilities.'}</p>
             <div className={`connection-summary state-${state}`} data-testid="settings-connection-state">
               <span className="status-dot" />
-              <strong>{source !== 'demo' ? state.toUpperCase() : 'DEMO MODE'}</strong>
-              {source !== 'demo' && environment.fetchedAt && <span>Board fetched {formatDate(environment.fetchedAt)} UTC</span>}
-              {source !== 'demo' && !environment.fetchedAt && <span>No successful board fetch yet</span>}
+              <strong>{identityMismatch ? 'IDENTITY MISMATCH · NOT LIVE' : source !== 'demo' ? state.toUpperCase() : 'DEMO MODE'}</strong>
+              {source !== 'demo' && !identityMismatch && environment.fetchedAt && <span>Board fetched {formatDate(environment.fetchedAt)} UTC</span>}
+              {source !== 'demo' && identityMismatch && <span>Writes are disabled until the saved identity is resolved.</span>}
+              {source !== 'demo' && !identityMismatch && !environment.fetchedAt && <span>No successful board fetch yet</span>}
             </div>
+            {source !== 'demo' && <div className={`settings-identity identity-${environment.identityState ?? 'unverified'}`} data-testid="settings-identity-state">
+              <span>Bridge identity</span>
+              <strong>{identityLabel(activeEnvironment ?? { id: source })}</strong>
+            </div>}
             {source !== 'demo' && <p className="tiny muted settings-health" data-testid="settings-health-detail">{health.detail} {environment.detail}</p>}
             {source !== 'demo' && <button className="btn" type="button" onClick={refresh} data-testid="button-refresh-bridge"><RefreshCw size={13} /> Refresh bridge now</button>}
           </div>
         </section>
-        <section className="panel">
-          <div className="panel-heading"><div className="panel-title">{activeEnvironment ? `Desktop connection · ${activeEnvironment.name}` : 'Desktop connection'}</div><span className="tiny mono muted">SAVED ON THIS DEVICE</span></div>
-          <form className="panel-content" onSubmit={save}>
-            <div className="field">
-              <label htmlFor="desktop-bridge-url">Bridge URL</label>
-              <input id="desktop-bridge-url" className="input" type="url" required value={bridgeUrl} onChange={(event) => setBridgeUrl(event.target.value)} autoComplete="url" placeholder="Enter your bridge URL" data-testid="input-bridge-url" />
-            </div>
-            <div className="field">
-              <label htmlFor="desktop-bridge-token">Bridge token</label>
-              <input id="desktop-bridge-token" className="input" type="password" value={token} onChange={(event) => setToken(event.target.value)} autoComplete="off" placeholder="Enter the bridge token" data-testid="input-bridge-token" />
-            </div>
-            <p className="settings-copy">The URL and token are stored only in this device’s local storage. The token is sent in the <span className="mono">X-Bridge-Token</span> header, never in the URL.</p>
-            <p className="settings-warning">Browser access also requires the bridge to allow this app’s origin. If this app is opened over HTTPS, the browser may block an HTTP bridge URL; configure HTTPS on the bridge or use a secure tunnel.</p>
-            {error && <div className="settings-error" role="alert" data-testid="settings-save-error">{error}</div>}
-            {saved && <div className="settings-success" role="status" data-testid="settings-save-success">Settings saved to this device. Desktop mode is active.</div>}
-            <div className="dialog-actions"><button type="submit" className="btn btn-primary" data-testid="button-save-desktop-settings">Save and use Desktop</button></div>
-          </form>
+
+        <section className="panel" data-testid="environment-registry">
+          <div className="panel-heading">
+            <div className="panel-title">Bridge environments</div>
+            <button className="btn btn-sm btn-primary" type="button" onClick={openAddForm} data-testid="button-add-environment">Add environment</button>
+          </div>
+          <div className="panel-content environment-list">
+            {environments.length === 0
+              ? <div className="empty-state environment-empty"><strong>No bridge environments yet</strong><p>Mission Control stays in Demo until you add a bridge and choose Use.</p></div>
+              : environments.map((entry) => {
+                const isActive = entry.id === activeEnvironmentId;
+                const isSelected = source === entry.id;
+                const entryState = isSelected
+                  ? identityMismatch ? 'IDENTITY MISMATCH · NOT LIVE' : environment.connection.toUpperCase()
+                  : 'NOT CHECKED THIS SESSION';
+                const identityState = environmentIdentityState(entry);
+                return <article className={`environment-row${isActive ? ' environment-row-active' : ''}`} key={entry.id} data-testid={`environment-row-${entry.id}`}>
+                  <div className="environment-row-main">
+                    <div className="environment-row-title">
+                      <strong>{entry.name}</strong>
+                      {isActive && <span className="status-badge status-ready">ACTIVE</span>}
+                    </div>
+                    <div className={`environment-row-connection${identityState === 'mismatch' ? ' identity-mismatch' : ''}`} data-testid={`environment-connection-${entry.id}`}>{entryState}</div>
+                    <div className={`environment-row-identity identity-${identityState}`} data-testid={`environment-identity-${entry.id}`}>Identity · {identityLabel(entry)}</div>
+                  </div>
+                  <div className="environment-row-actions">
+                    <button type="button" className="btn btn-sm" onClick={() => onSourceChange(entry.id)} disabled={isSelected} data-testid={`button-use-environment-${entry.id}`}>{isSelected ? 'Using' : 'Use'}</button>
+                    <button type="button" className="btn btn-sm" onClick={() => openEditForm(entry)} data-testid={`button-edit-environment-${entry.id}`}>Edit</button>
+                    <button type="button" className="btn btn-sm btn-danger" onClick={() => remove(entry)} data-testid={`button-remove-environment-${entry.id}`}>Remove</button>
+                  </div>
+                </article>;
+              })}
+            {formOpen && <form className="environment-form" onSubmit={save} data-testid="environment-form">
+              <div className="environment-form-heading">
+                <strong>{editingId ? 'Edit environment' : 'Add environment'}</strong>
+                {editingId && <span className="tiny muted">{environments.find((entry) => entry.id === editingId)?.name}</span>}
+              </div>
+              <div className="field">
+                <label htmlFor="environment-name">Name</label>
+                <input id="environment-name" className="input" required maxLength={80} value={name} onChange={(event) => setName(event.target.value)} placeholder="e.g. Surface workstation" data-testid="input-environment-name" />
+              </div>
+              <div className="field">
+                <label htmlFor="desktop-bridge-url">Bridge URL</label>
+                <input id="desktop-bridge-url" className="input" type="url" required value={bridgeUrl} onChange={(event) => setBridgeUrl(event.target.value)} autoComplete="url" placeholder="Enter your bridge URL" data-testid="input-bridge-url" />
+              </div>
+              <div className="field">
+                <label htmlFor="desktop-bridge-token">Bridge token</label>
+                <input id="desktop-bridge-token" className="input" type="password" value={token} onChange={(event) => setToken(event.target.value)} autoComplete="off" placeholder="Enter the bridge token" data-testid="input-bridge-token" />
+              </div>
+              <p className="settings-copy">The URL and token are stored only in this device’s local storage. The token is sent in the <span className="mono">X-Bridge-Token</span> header, never in the URL.</p>
+              <p className="settings-warning">Browser access requires the bridge to allow this app’s origin. If this app is opened over HTTPS, use an HTTPS bridge or secure tunnel.</p>
+              {error && <div className="settings-error" role="alert" data-testid="settings-save-error">{error}</div>}
+              <div className="dialog-actions">
+                <button type="button" className="btn" onClick={closeForm}>Cancel</button>
+                <button type="submit" className="btn btn-primary" data-testid="button-save-environment">{editingId ? 'Save changes' : 'Add environment'}</button>
+              </div>
+            </form>}
+            {feedback && <div className="settings-success" role="status" data-testid="environment-feedback">{feedback}</div>}
+          </div>
         </section>
       </div>
       {source !== 'demo' && <PushNotificationsSection

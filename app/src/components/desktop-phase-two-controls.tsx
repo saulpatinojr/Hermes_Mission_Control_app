@@ -17,6 +17,7 @@ export type DesktopActionPerformer = (
 type DesktopPhaseTwoControlsProps = {
   source: 'demo' | 'desktop';
   isLive: boolean;
+  environmentName?: string;
   stopEnabled: boolean;
   capabilities: HermesCapabilities['requests'];
   requestId: string;
@@ -31,6 +32,7 @@ type DesktopPhaseTwoControlsProps = {
 export function DesktopPhaseTwoControls({
   source,
   isLive,
+  environmentName = 'Desktop',
   stopEnabled,
   capabilities,
   requestId,
@@ -88,7 +90,7 @@ export function DesktopPhaseTwoControls({
     if (!adapter || !holdReason.trim()) return;
     await runAction(
       () => adapter.block(requestId, holdReason),
-      `Hold this task with the reason: ${holdReason.trim()}?`,
+      `Hold this task on ${environmentName} with the reason: ${holdReason.trim()}?`,
       'Task held; bridge state refreshed.',
     );
   };
@@ -98,7 +100,7 @@ export function DesktopPhaseTwoControls({
     if (!adapter || !assignee || assignee === requestAssignee) return;
     await runAction(
       () => adapter.assign(requestId, assignee),
-      `Reassign this task to ${assignee}?`,
+      `Reassign this task on ${environmentName} to ${assignee}?`,
       'Assignment updated; bridge state refreshed.',
     );
   };
@@ -122,7 +124,7 @@ export function DesktopPhaseTwoControls({
               disabled={busy}
               onClick={() => void runAction(
                 () => adapter.unblock(requestId),
-                'Approve this review and resume the task?',
+                `Approve this review and resume the task on ${environmentName}?`,
                 'Task approved for resume; bridge state refreshed.',
               )}
               data-testid="phase2-action-approve-resume"
@@ -154,7 +156,7 @@ export function DesktopPhaseTwoControls({
               disabled={busy}
               onClick={() => void runAction(
                 () => adapter.stop(requestId),
-                'Stop this running worker? Stop terminates the running worker; Hold only pauses the task and does not stop the worker.',
+                `Stop this running worker on ${environmentName}? Stop terminates the running worker; Hold only pauses the task and does not stop the worker.`,
                 (result) => {
                   const evidence = result as DesktopStopEvidence;
                   return `Stop evidence: termination method ${evidence.terminationMethod}; final status ${evidence.finalStatus}.`;
@@ -168,7 +170,7 @@ export function DesktopPhaseTwoControls({
               disabled={busy}
               onClick={() => void runAction(
                 () => adapter.unblock(requestId),
-                'Retry this blocked task by resuming it?',
+                `Retry this blocked task on ${environmentName} by resuming it?`,
                 'Task resumed; bridge state refreshed.',
               )}
               data-testid="phase2-action-retry"
@@ -179,7 +181,7 @@ export function DesktopPhaseTwoControls({
               disabled={busy}
               onClick={() => void runAction(
                 () => adapter.archive(requestId),
-                'Withdraw this task by archiving it?',
+                `Withdraw this task from ${environmentName} by archiving it?`,
                 'Task withdrawn; bridge state refreshed.',
               )}
               data-testid="phase2-action-withdraw"
@@ -240,6 +242,7 @@ function CommentComposer({
 type DesktopNewRequestFormProps = {
   source: 'demo' | 'desktop';
   isLive: boolean;
+  environmentName?: string;
   canCreate: boolean;
   agents: HermesAgent[];
   adapter: DesktopWriteAdapter | null;
@@ -249,6 +252,7 @@ type DesktopNewRequestFormProps = {
 export function DesktopNewRequestForm({
   source,
   isLive,
+  environmentName = 'Desktop',
   canCreate,
   agents,
   adapter,
@@ -322,6 +326,7 @@ export function DesktopNewRequestForm({
           <div><div className="eyebrow">Desktop intake · idempotent submission</div><h2 className="dialog-title" id="phase2-create-title">New request</h2></div>
           <button type="button" className="btn btn-quiet btn-sm" onClick={() => setOpen(false)} aria-label="Close request form" data-testid="phase2-close-new-request">×</button>
         </div>
+        <p className="tiny muted" data-testid="phase2-create-target">Target environment: <strong>{environmentName}</strong></p>
         <div className="field">
           <label htmlFor="phase2-task-title">Title</label>
           <input

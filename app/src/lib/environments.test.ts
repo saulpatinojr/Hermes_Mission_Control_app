@@ -7,6 +7,7 @@ import {
   removeEnvironment,
   saveEnvironmentRegistry,
   setActiveEnvironment,
+  sourceAfterEnvironmentRemoval,
   updateEnvironment,
   type EnvironmentEntry,
   type EnvironmentRegistry,
@@ -190,6 +191,8 @@ describe('environment registry CRUD', () => {
   it('clears only that environment cache and trust metadata when the URL changes', () => {
     storage.setItem(`${BOARD_CACHE_PREFIX}:env-a`, 'old-cache');
     storage.setItem(`${BOARD_CACHE_PREFIX}:env-b`, 'other-cache');
+    storage.setItem(`${NOTIFICATION_CURSOR_PREFIX}env-a`, '13');
+    storage.setItem(`${NOTIFICATION_CURSOR_PREFIX}env-b`, '27');
     const original = registry([entry(), entry({ id: 'env-b', name: 'Other' })]);
 
     const updated = updateEnvironment(original, 'env-a', { bridgeUrl: 'https://replacement.example.ts.net' });
@@ -199,6 +202,8 @@ describe('environment registry CRUD', () => {
     expect(updated.environments[0]?.verifiedCapabilities).toBeUndefined();
     expect(storage.getItem(`${BOARD_CACHE_PREFIX}:env-a`)).toBeNull();
     expect(storage.getItem(`${BOARD_CACHE_PREFIX}:env-b`)).toBe('other-cache');
+    expect(storage.getItem(`${NOTIFICATION_CURSOR_PREFIX}env-a`)).toBeNull();
+    expect(storage.getItem(`${NOTIFICATION_CURSOR_PREFIX}env-b`)).toBe('27');
   });
 
   it('clears trust metadata and cache when the token changes', () => {
@@ -230,5 +235,10 @@ describe('environment registry CRUD', () => {
     expect(setActiveEnvironment(original, 'env-b').activeId).toBe('env-b');
     expect(setActiveEnvironment(original, 'missing').activeId).toBeNull();
     expect(setActiveEnvironment(original, null).activeId).toBeNull();
+  });
+
+  it('keeps the source in Demo when removing the active environment instead of selecting another', () => {
+    expect(sourceAfterEnvironmentRemoval('env-a', 'env-a', 'env-a')).toBe('demo');
+    expect(sourceAfterEnvironmentRemoval('demo', 'env-a', 'env-a')).toBe('demo');
   });
 });
