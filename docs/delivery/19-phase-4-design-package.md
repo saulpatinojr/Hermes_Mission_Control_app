@@ -4,16 +4,12 @@
 **Status: DESIGN — no Phase 4 capability is implemented by this document.**
 **Track A outcome (Dec 9, 2026): the bridge leg below is BUILT,
 DEPLOYED, and LIVE-VERIFIED — see §5 Track A.**
-**Track B progress (Dec 9, 2026): step 1 has LANDED and is
-repo/CI-verified — registry storage + migration (§3.1, §4), the
-Demo | environment-id source model (§3.2), per-environment adapter
-instances with per-environment board-cache and notification-cursor
-keys (§3.3, §3.5), and the active environment's name in the shell
-(§3.6 layer 1). The remainder of Track B (per-environment
-capability posture §3.4, the Settings registry UI §3.7, the
-identity handshake and mismatch state §3.6 layer 3, and named
-write confirmations §3.6 layer 2) is issued and in progress;
-Track C remains as designed.**
+**Track B outcome (Dec 9, 2026): the app leg below is BUILT and
+repo/CI-verified — see §5 Track B. The app now holds a registry of
+environments instead of one Desktop connection; Track C
+(per-environment verification + enablement) remains as designed,
+and the app leg stays IMPLEMENTED BUT UNVERIFIED until the owner's
+in-app check.**
 **Gate note:** Phase 4 (Multiple Environments) was authorized by the
 project owner on Dec 9, 2026. This package is the phase's first work
 package, in the pattern of the Phase 2 design package (deliverable 15)
@@ -395,6 +391,48 @@ behavior unchanged apart from the source-model refactor; no
 capability enablement changes for the migrated environment in
 this track.
 
+**Track B — DONE (Dec 9, 2026).** All three steps landed on
+`main` via the Replit route, each verified from its actual CI
+check runs (test-and-build + CodeQL green on every head):
+(1) registry storage + migration + source model — the legacy
+single connection converts to entry #1 (name "Desktop") with its
+URL-keyed board cache re-keyed to the entry id, its notifications
+cursor copied to the per-environment key, and its earned Phase
+2/3 enablement recorded as that entry's verified capabilities;
+legacy keys remain readable as a one-release downgrade net and
+are removed on the first registry save after migration; an
+absent/empty legacy record yields an empty registry with the
+prior unconfigured behavior. (2) Adapter factory +
+per-environment posture + identity handshake — one adapter
+instance per environment, exactly one active; a new entry starts
+in read posture and never inherits another environment's flags
+(effective flags are the contract baseline intersected with the
+entry's own verified set; the per-device push capability is not
+gated per environment); the adapter reads the health payload's
+identity object on every poll — first sight records it on the
+entry as verified, a different id is a mismatch state that
+forces write/output flags off while reads continue, and no
+identity object is shown honestly as "as configured on this
+device". (3) Settings registry UI + shell identity + named
+confirmations — environment list with last-known state and
+identity state, add / edit / remove (removing the active entry
+returns the app to Demo, never to another live board), the
+active environment's name persistent in the shell, a distinct
+mismatch warning, and every Phase 2 write confirmation naming
+its target environment. Final suite at the landing head: **123
+tests passed / 0 failed across 8 files, typecheck + build
+green**, including migration correctness, registry CRUD,
+per-scope cursor independence, per-entry posture, and identity
+match / mismatch / absent cases. A final registry-UI pass
+brought the suite to **129 tests passed / 0 failed across 9
+files**, adding a dedicated environment-isolation suite
+(per-entry cache and cursor independence, per-entry posture,
+switching, remove-active behavior). Track C (per-environment
+verification + enablement, and the owner's in-app check) is the
+remaining Phase 4 work; its code- and fixture-level replay
+evidence is recorded in the backlog (S4-04), and the on-device
+leg is the owner's in-app verification.
+
 **Track C — Verification + enablement (per environment).**
 1. Against the live environment: migration verified on a real
    device profile (the existing connection becomes entry #1 with
@@ -441,9 +479,9 @@ step 1); (3) adapter factory + per-environment state keys
 
 ## What this package does not do
 
-- It implements nothing: no registry, endpoint, or screen in this
-  document is live. The app still holds exactly one Desktop
-  connection until Track B lands.
+- As a design package it implements nothing itself; the build
+  outcomes are recorded in §5 (Track A and Track B DONE; Track C
+  remains).
 - It does not stand up the second local environment, schedule its
   host's rebuild, or pre-approve its capability flags — each of
   those is its own gated step (D-05; §5 Track C).
