@@ -68,6 +68,38 @@ type CachedBoard = {
   requests: HermesRequest[];
 };
 
+export type BoardReconnectDelta = {
+  completed: number;
+  added: number;
+  removed: number;
+  statusChanged: number;
+};
+
+export function compareBoardSnapshots(
+  previous: readonly HermesRequest[],
+  current: readonly HermesRequest[],
+): BoardReconnectDelta | null {
+  const previousById = new Map(previous.map((request) => [request.id, request]));
+  const currentById = new Map(current.map((request) => [request.id, request]));
+  let completed = 0;
+  let statusChanged = 0;
+
+  for (const [id, previousRequest] of previousById) {
+    const currentRequest = currentById.get(id);
+    if (!currentRequest || previousRequest.status === currentRequest.status) continue;
+    if (currentRequest.status === 'done') completed += 1;
+    else statusChanged += 1;
+  }
+
+  const delta = {
+    completed,
+    added: [...currentById.keys()].filter((id) => !previousById.has(id)).length,
+    removed: [...previousById.keys()].filter((id) => !currentById.has(id)).length,
+    statusChanged,
+  };
+  return Object.values(delta).some((count) => count > 0) ? delta : null;
+}
+
 type BridgeProfile = {
   name?: string;
   displayName?: string;
@@ -573,6 +605,8 @@ export class DesktopAdapter implements HermesAdapter, DesktopWriteAdapter {
   private connection: HermesEnvironment['connection'] = 'offline';
   private fetchedAt: string | null = null;
   private boardError = 'No bridge board data has been loaded.';
+  private cachedFallbackSnapshot: HermesRequest[] | null = null;
+  private reconnectDelta: BoardReconnectDelta | null = null;
   private health: HermesHealth = {
     state: 'offline',
     checkedAt: new Date().toISOString(),
@@ -641,6 +675,14 @@ export class DesktopAdapter implements HermesAdapter, DesktopWriteAdapter {
       this.usesEnvironmentPosture,
       this.identityState,
     );
+  }
+
+  getReconnectDelta(): BoardReconnectDelta | null {
+    return this.reconnectDelta ? { ...this.reconnectDelta } : null;
+  }
+
+  dismissReconnectDelta(): void {
+    this.reconnectDelta = null;
   }
 
   async getPushPublicKey(): Promise<string | null> {
@@ -725,11 +767,16 @@ export class DesktopAdapter implements HermesAdapter, DesktopWriteAdapter {
     try {
       const payload = await this.fetchJson('/api/board', true);
       this.agentProfiles.clear();
-      this.requests = collectTasks(payload).map((task) => {
+      const freshRequests = collectTasks(payload).map((task) => {
         const request = mapBridgeTask(task);
         this.agentProfiles.set(request.assignee, profileFor(task));
         return request;
       });
+      this.reconnectDelta = this.cachedFallbackSnapshot
+        ? compareBoardSnapshots(this.cachedFallbackSnapshot, freshRequests)
+        : null;
+      this.cachedFallbackSnapshot = null;
+      this.requests = freshRequests;
       this.connection = 'live';
       this.fetchedAt = new Date().toISOString();
       this.boardError = '';
@@ -749,10 +796,12 @@ export class DesktopAdapter implements HermesAdapter, DesktopWriteAdapter {
         this.requests = cached.requests;
         this.fetchedAt = cached.fetchedAt;
         this.connection = 'cached';
+        this.cachedFallbackSnapshot ??= structuredClone(cached.requests);
       } else {
         this.requests = [];
         this.fetchedAt = null;
         this.connection = 'offline';
+        this.cachedFallbackSnapshot = null;
       }
       return structuredClone(this.requests);
     }

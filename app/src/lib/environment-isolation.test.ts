@@ -160,6 +160,49 @@ describe('environment switching isolation', () => {
     });
   });
 
+  it('keeps reconnect deltas isolated between environment adapters', async () => {
+    const first = entry('env-reconnect-a', 'Surface', true);
+    const second = entry('env-reconnect-b', 'Fixture', true);
+    const a = new DesktopAdapter({ bridgeUrl: first.bridgeUrl, token: first.token }, first.id);
+    const b = new DesktopAdapter({ bridgeUrl: second.bridgeUrl, token: second.token }, second.id);
+    const aResponses: Array<Response | Error> = [
+      new Response(JSON.stringify({
+        tasks: [{ id: 'request-a', title: 'A task', status: 'running', assignee: 'writer' }],
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+      new TypeError('A bridge went offline.'),
+      new Response(JSON.stringify({
+        tasks: [{ id: 'request-a', title: 'A task', status: 'done', assignee: 'writer' }],
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+    ];
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === `${first.bridgeUrl}/api/board`) {
+        const response = aResponses.shift();
+        if (response instanceof Error) throw response;
+        return response ?? new Response(JSON.stringify({ tasks: [] }), { status: 200 });
+      }
+      if (url === `${second.bridgeUrl}/api/board`) {
+        return new Response(JSON.stringify({
+          tasks: [{ id: 'request-b', title: 'B task', status: 'todo', assignee: 'writer' }],
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      throw new TypeError('Unexpected bridge request.');
+    }));
+
+    await a.listRequests();
+    await a.listRequests();
+    await b.listRequests();
+    await a.listRequests();
+
+    expect(a.getReconnectDelta()).toEqual({
+      completed: 1,
+      added: 0,
+      removed: 0,
+      statusChanged: 0,
+    });
+    expect(b.getReconnectDelta()).toBeNull();
+  });
+
   it('activates the selected entry and returns to Demo when the active entry is removed', () => {
     const a = entry('env-a', 'Surface', true);
     const b = entry('env-b', 'Fixture', false);
