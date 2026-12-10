@@ -10,6 +10,17 @@ on:
     paths:
       - "ios/**"
       - ".github/workflows/ios.yml"
+  workflow_dispatch:
+    inputs:
+      targets:
+        description: "Apps to archive and upload to TestFlight"
+        type: choice
+        options:
+          - all
+          - ios
+          - visionos
+        default: all
+        required: true
 
 jobs:
   build-and-test:
@@ -84,3 +95,192 @@ jobs:
             -scheme MissionControlVision \
             -destination 'generic/platform=visionOS Simulator' \
             CODE_SIGNING_ALLOWED=NO
+
+  testflight:
+    name: Archive and upload to TestFlight (manual signing)
+    if: github.event_name == 'workflow_dispatch'
+    needs: build-and-test
+    runs-on: xcode-27
+    defaults:
+      run:
+        working-directory: ios
+    env:
+      TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Select Xcode 27.2
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: "27.2"
+
+      - name: Verify the release configuration is present
+        env:
+          CHECK_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+          CHECK_ASC_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+          CHECK_ASC_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
+          CHECK_ASC_KEY_P8: ${{ secrets.ASC_API_KEY_P8 }}
+          CHECK_CERT_P12: ${{ secrets.DISTRIBUTION_CERT_P12 }}
+          CHECK_CERT_PASSWORD: ${{ secrets.DISTRIBUTION_CERT_PASSWORD }}
+          CHECK_PROFILE_IOS: ${{ secrets.PROVISIONING_PROFILE_IOS }}
+          CHECK_PROFILE_VISIONOS: ${{ secrets.PROVISIONING_PROFILE_VISIONOS }}
+        run: |
+          missing=""
+          [ -n "$CHECK_TEAM_ID" ] || missing="$missing APPLE_TEAM_ID(variable)"
+          [ -n "$CHECK_ASC_KEY_ID" ] || missing="$missing ASC_API_KEY_ID"
+          [ -n "$CHECK_ASC_ISSUER_ID" ] || missing="$missing ASC_API_ISSUER_ID"
+          [ -n "$CHECK_ASC_KEY_P8" ] || missing="$missing ASC_API_KEY_P8"
+          [ -n "$CHECK_CERT_P12" ] || missing="$missing DISTRIBUTION_CERT_P12"
+          [ -n "$CHECK_CERT_PASSWORD" ] || missing="$missing DISTRIBUTION_CERT_PASSWORD"
+          if [ "${{ inputs.targets }}" != "visionos" ]; then
+            [ -n "$CHECK_PROFILE_IOS" ] || missing="$missing PROVISIONING_PROFILE_IOS"
+          fi
+          if [ "${{ inputs.targets }}" != "ios" ]; then
+            [ -n "$CHECK_PROFILE_VISIONOS" ] || missing="$missing PROVISIONING_PROFILE_VISIONOS"
+          fi
+          if [ -n "$missing" ]; then
+            echo "Missing repository configuration:$missing" >&2
+            echo "Add them under Settings > Secrets and variables > Actions, then re-run." >&2
+            exit 1
+          fi
+          echo "Release configuration present for targets: ${{ inputs.targets }}"
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate the Xcode project
+        run: xcodegen generate
+
+      - name: Point the export options at the configured team
+        run: |
+          if [ -n "$TEAM_ID" ]; then
+            plutil -replace teamID -string "$TEAM_ID" ExportOptions.plist
+          fi
+          plutil -p ExportOptions.plist
+
+      - name: Install the distribution certificate
+        env:
+          CERT_P12_B64: ${{ secrets.DISTRIBUTION_CERT_P12 }}
+          CERT_PASSWORD: ${{ secrets.DISTRIBUTION_CERT_PASSWORD }}
+        run: |
+          KEYCHAIN_PATH="$RUNNER_TEMP/app-signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(uuidgen)"
+          echo "KEYCHAIN_PATH=$KEYCHAIN_PATH" >> "$GITHUB_ENV"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          echo "$CERT_P12_B64" | base64 --decode > "$RUNNER_TEMP/distribution.p12"
+          security import "$RUNNER_TEMP/distribution.p12" \
+            -P "$CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple: -s \
+            -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security list-keychains -d user -s "$KEYCHAIN_PATH"
+
+      - name: Install the provisioning profiles
+        env:
+          PROFILE_IOS_B64: ${{ secrets.PROVISIONING_PROFILE_IOS }}
+          PROFILE_VISIONOS_B64: ${{ secrets.PROVISIONING_PROFILE_VISIONOS }}
+        run: |
+          PP_DIR="$HOME/Library/MobileDevice/Provisioning Profiles"
+          mkdir -p "$PP_DIR"
+          install_profile() {
+            local b64="$1" label="$2"
+            local tmp="$RUNNER_TEMP/$label.mobileprovision"
+            echo "$b64" | base64 --decode > "$tmp"
+            local uuid
+            uuid="$(security cms -D -i "$tmp" | plutil -extract UUID raw -)"
+            cp "$tmp" "$PP_DIR/$uuid.mobileprovision"
+            echo "Installed $label profile ($uuid)"
+            echo "$uuid"
+          }
+          if [ "${{ inputs.targets }}" != "visionos" ]; then
+            UUID_IOS="$(install_profile "$PROFILE_IOS_B64" ios)"
+            echo "PROFILE_UUID_IOS=$UUID_IOS" >> "$GITHUB_ENV"
+          fi
+          if [ "${{ inputs.targets }}" != "ios" ]; then
+            UUID_VISIONOS="$(install_profile "$PROFILE_VISIONOS_B64" visionos)"
+            echo "PROFILE_UUID_VISIONOS=$UUID_VISIONOS" >> "$GITHUB_ENV"
+          fi
+
+      - name: Install the App Store Connect API key
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+          ASC_KEY_P8_B64: ${{ secrets.ASC_API_KEY_P8 }}
+        run: |
+          mkdir -p "$HOME/.appstoreconnect/private_keys"
+          echo "$ASC_KEY_P8_B64" | base64 --decode \
+            > "$HOME/.appstoreconnect/private_keys/AuthKey_$ASC_KEY_ID.p8"
+          echo "ASC_KEY_PATH=$HOME/.appstoreconnect/private_keys/AuthKey_$ASC_KEY_ID.p8" >> "$GITHUB_ENV"
+
+      - name: Archive the iOS app
+        if: inputs.targets != 'visionos'
+        run: |
+          set -o pipefail
+          xcodebuild archive \
+            -project MissionControl.xcodeproj \
+            -scheme MissionControl \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/MissionControl.xcarchive" \
+            DEVELOPMENT_TEAM="$TEAM_ID" \
+            CODE_SIGN_STYLE=Manual \
+            CODE_SIGN_IDENTITY="Apple Distribution" \
+            PROVISIONING_PROFILE_SPECIFIER="Mission Control App Store" \
+            CURRENT_PROJECT_VERSION="${{ github.run_number }}"
+
+      - name: Upload the iOS app to TestFlight
+        if: inputs.targets != 'visionos'
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
+        run: |
+          set -o pipefail
+          xcodebuild -exportArchive \
+            -archivePath "$RUNNER_TEMP/MissionControl.xcarchive" \
+            -exportPath "$RUNNER_TEMP/export-ios" \
+            -exportOptionsPlist ExportOptions.plist \
+            -authenticationKeyPath "$ASC_KEY_PATH" \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+
+      - name: Archive the visionOS app
+        if: inputs.targets != 'ios'
+        run: |
+          set -o pipefail
+          xcodebuild archive \
+            -project MissionControl.xcodeproj \
+            -scheme MissionControlVision \
+            -configuration Release \
+            -destination 'generic/platform=visionOS' \
+            -archivePath "$RUNNER_TEMP/MissionControlVision.xcarchive" \
+            DEVELOPMENT_TEAM="$TEAM_ID" \
+            CODE_SIGN_STYLE=Manual \
+            CODE_SIGN_IDENTITY="Apple Distribution" \
+            PROVISIONING_PROFILE_SPECIFIER="Mission Control Vision App Store" \
+            CURRENT_PROJECT_VERSION="${{ github.run_number }}"
+
+      - name: Upload the visionOS app to TestFlight
+        if: inputs.targets != 'ios'
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
+        run: |
+          set -o pipefail
+          xcodebuild -exportArchive \
+            -archivePath "$RUNNER_TEMP/MissionControlVision.xcarchive" \
+            -exportPath "$RUNNER_TEMP/export-visionos" \
+            -exportOptionsPlist ExportOptions.plist \
+            -authenticationKeyPath "$ASC_KEY_PATH" \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+
+      - name: Remove the signing material
+        if: always()
+        run: |
+          security delete-keychain "$KEYCHAIN_PATH" 2>/dev/null || true
+          PP_DIR="$HOME/Library/MobileDevice/Provisioning Profiles"
+          [ -n "$PROFILE_UUID_IOS" ] && rm -f "$PP_DIR/$PROFILE_UUID_IOS.mobileprovision" || true
+          [ -n "$PROFILE_UUID_VISIONOS" ] && rm -f "$PP_DIR/$PROFILE_UUID_VISIONOS.mobileprovision" || true
+          [ -n "$ASC_KEY_PATH" ] && rm -f "$ASC_KEY_PATH" || true
+          rm -f "$RUNNER_TEMP/distribution.p12" || true
