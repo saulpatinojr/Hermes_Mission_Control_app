@@ -27,7 +27,7 @@ targets:
         INFOPLIST_FILE: MissionControl/Info.plist
         GENERATE_INFOPLIST_FILE: NO
         TARGETED_DEVICE_FAMILY: "1,2"
-        ASSETCATALOG_COMPILER_APPICON_NAME: ""
+        ASSETCATALOG_COMPILER_APPICON_NAME: "AppIcon"
   MissionControlVision:
     type: application
     platform: visionOS
@@ -42,7 +42,7 @@ targets:
         INFOPLIST_FILE: MissionControl/Info-visionOS.plist
         GENERATE_INFOPLIST_FILE: NO
         TARGETED_DEVICE_FAMILY: "7"
-        ASSETCATALOG_COMPILER_APPICON_NAME: ""
+        ASSETCATALOG_COMPILER_APPICON_NAME: "AppIcon"
   MissionControlTests:
     type: bundle.unit-test
     platform: iOS
