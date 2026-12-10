@@ -8,3 +8,8 @@ Release triggers:
 - Pushing to the `release-testflight` branch runs the full release
   (both apps) once the unsigned build-and-test job passes.
 - A manual workflow dispatch can target a single app instead.
+
+## Release log
+
+- 2026-12-10 — release fired from `release-testflight` (both apps;
+  provisioning-profile install fix included).
