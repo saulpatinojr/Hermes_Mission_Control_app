@@ -20,6 +20,7 @@ targets:
         excludes:
           - Info.plist
           - Info-visionOS.plist
+          - VisionAssets.xcassets
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.hybridcloudworks.missioncontrol
@@ -35,6 +36,7 @@ targets:
       - path: MissionControl
         excludes:
           - Info.plist
+          - Assets.xcassets
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.hybridcloudworks.missioncontrol.vision
