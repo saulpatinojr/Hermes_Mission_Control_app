@@ -2,7 +2,7 @@ name: iOS
 
 on:
   push:
-    branches: [main]
+    branches: [main, release-testflight]
     paths:
       - "ios/**"
       - ".github/workflows/ios.yml"
@@ -98,7 +98,7 @@ jobs:
 
   testflight:
     name: Archive and upload to TestFlight (manual signing)
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/release-testflight')
     needs: build-and-test
     runs-on: xcode-27
     defaults:
@@ -106,6 +106,7 @@ jobs:
         working-directory: ios
     env:
       TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+      TARGETS: ${{ inputs.targets || 'all' }}
     steps:
       - name: Check out the repository
         uses: actions/checkout@v4
@@ -133,10 +134,10 @@ jobs:
           [ -n "$CHECK_ASC_KEY_P8" ] || missing="$missing ASC_API_KEY_P8"
           [ -n "$CHECK_CERT_P12" ] || missing="$missing DISTRIBUTION_CERT_P12"
           [ -n "$CHECK_CERT_PASSWORD" ] || missing="$missing DISTRIBUTION_CERT_PASSWORD"
-          if [ "${{ inputs.targets }}" != "visionos" ]; then
+          if [ "$TARGETS" != "visionos" ]; then
             [ -n "$CHECK_PROFILE_IOS" ] || missing="$missing PROVISIONING_PROFILE_IOS"
           fi
-          if [ "${{ inputs.targets }}" != "ios" ]; then
+          if [ "$TARGETS" != "ios" ]; then
             [ -n "$CHECK_PROFILE_VISIONOS" ] || missing="$missing PROVISIONING_PROFILE_VISIONOS"
           fi
           if [ -n "$missing" ]; then
@@ -144,7 +145,7 @@ jobs:
             echo "Add them under Settings > Secrets and variables > Actions, then re-run." >&2
             exit 1
           fi
-          echo "Release configuration present for targets: ${{ inputs.targets }}"
+          echo "Release configuration present for targets: $TARGETS"
 
       - name: Install XcodeGen
         run: brew install xcodegen
@@ -194,11 +195,11 @@ jobs:
             echo "Installed $label profile ($uuid)"
             echo "$uuid"
           }
-          if [ "${{ inputs.targets }}" != "visionos" ]; then
+          if [ "$TARGETS" != "visionos" ]; then
             UUID_IOS="$(install_profile "$PROFILE_IOS_B64" ios)"
             echo "PROFILE_UUID_IOS=$UUID_IOS" >> "$GITHUB_ENV"
           fi
-          if [ "${{ inputs.targets }}" != "ios" ]; then
+          if [ "$TARGETS" != "ios" ]; then
             UUID_VISIONOS="$(install_profile "$PROFILE_VISIONOS_B64" visionos)"
             echo "PROFILE_UUID_VISIONOS=$UUID_VISIONOS" >> "$GITHUB_ENV"
           fi
@@ -214,7 +215,7 @@ jobs:
           echo "ASC_KEY_PATH=$HOME/.appstoreconnect/private_keys/AuthKey_$ASC_KEY_ID.p8" >> "$GITHUB_ENV"
 
       - name: Archive the iOS app
-        if: inputs.targets != 'visionos'
+        if: env.TARGETS != 'visionos'
         run: |
           set -o pipefail
           xcodebuild archive \
@@ -230,7 +231,7 @@ jobs:
             CURRENT_PROJECT_VERSION="${{ github.run_number }}"
 
       - name: Upload the iOS app to TestFlight
-        if: inputs.targets != 'visionos'
+        if: env.TARGETS != 'visionos'
         env:
           ASC_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
@@ -245,7 +246,7 @@ jobs:
             -authenticationKeyIssuerID "$ASC_ISSUER_ID"
 
       - name: Archive the visionOS app
-        if: inputs.targets != 'ios'
+        if: env.TARGETS != 'ios'
         run: |
           set -o pipefail
           xcodebuild archive \
@@ -261,7 +262,7 @@ jobs:
             CURRENT_PROJECT_VERSION="${{ github.run_number }}"
 
       - name: Upload the visionOS app to TestFlight
-        if: inputs.targets != 'ios'
+        if: env.TARGETS != 'ios'
         env:
           ASC_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
