@@ -272,85 +272,155 @@ struct NativeTaskConfirmation: Identifiable {
 struct RequestDetailView: View {
     @EnvironmentObject private var state: AppState
 
-    let task: HermesRequest
+    let requestID: String
+    let initialRequest: HermesRequest?
 
     @State private var writeForm: NativeWriteForm?
     @State private var pendingConfirmation: NativeTaskConfirmation?
+    @State private var isLoadingOlderEvents = false
+
+    init(task: HermesRequest) {
+        self.requestID = task.id
+        self.initialRequest = task
+    }
+
+    init(requestID: String, initialRequest: HermesRequest?) {
+        self.requestID = requestID
+        self.initialRequest = initialRequest
+    }
+
+    private var task: HermesRequest? {
+        state.taskDetailStates[requestID]?.request ?? initialRequest
+    }
+
+    private var detailState: NativeTaskDetailState? {
+        state.taskDetailStates[requestID]
+    }
 
     var body: some View {
         List {
-            Section("Request") {
-                LabeledContent("Status", value: task.status.label)
-                LabeledContent("Assignee", value: task.assignee)
-                if task.tenant != "default" {
-                    LabeledContent("Tenant", value: task.tenant)
+            if let task {
+                Section("Request") {
+                    FeedStatusView(feed: detailState?.detailFeed ?? NativeFeedState(status: .offline, fetchedAt: nil, error: nil))
+                    LabeledContent("Status", value: task.status.label)
+                    LabeledContent("Assignee", value: task.assignee)
+                    if task.tenant != "default" {
+                        LabeledContent("Tenant", value: task.tenant)
+                    }
+                    if !task.createdAt.isEmpty {
+                        LabeledContent("Created", value: task.createdAt)
+                    }
+                    if !task.body.isEmpty {
+                        Text(task.body)
+                            .textSelection(.enabled)
+                    }
+                    if let error = detailState?.detailFeed.error {
+                        Text(error)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
+                    if let detail = detailState?.detail {
+                        ForEach(detail.taskFields) { field in
+                            LabeledContent(field.label, value: field.value)
+                        }
+                        if let result = detail.result {
+                            LabeledContent("Result", value: result)
+                        }
+                        if let failure = detail.failureInfo {
+                            LabeledContent("Failure", value: failure)
+                                .foregroundStyle(.red)
+                        }
+                        if let reason = detail.blockReason {
+                            LabeledContent("Block reason", value: reason)
+                        }
+                        if !detail.parents.isEmpty {
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text("Parent tasks")
+                                    .font(.caption.bold())
+                                ForEach(detail.parents, id: \.self) { relatedID in
+                                    relatedTaskLink(relatedID)
+                                }
+                            }
+                        }
+                        if !detail.children.isEmpty {
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text("Child tasks")
+                                    .font(.caption.bold())
+                                ForEach(detail.children, id: \.self) { relatedID in
+                                    relatedTaskLink(relatedID)
+                                }
+                            }
+                        }
+                    }
                 }
-                if !task.createdAt.isEmpty {
-                    LabeledContent("Created", value: task.createdAt)
-                }
-                if !task.body.isEmpty {
-                    Text(task.body)
-                        .textSelection(.enabled)
-                }
-            }
 
-            Section("Actions") {
-                if state.source == .demo {
-                    Text(state.writeReadinessMessage)
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
+                runsSection
+                commentsSection
+                eventsSection
+
+                if state.source == .demo || state.capabilities.outputs.list {
+                    outputsSection
                 } else {
-                    if state.capabilities.requests.comment {
-                        actionButton(.comment, task: task)
-                    }
-                    if state.capabilities.requests.block {
-                        actionButton(.hold, task: task)
-                    }
-                    if state.capabilities.requests.comment && state.capabilities.requests.unblock {
-                        actionButton(.approveAndResume, task: task)
-                    }
-                    if state.capabilities.requests.reassign {
-                        actionButton(.reassign, task: task)
-                    }
-                    if state.capabilities.requests.archive {
-                        directActionButton(.withdraw)
-                    }
-                    if task.status == .running && state.capabilities.execution.stop {
-                        directActionButton(.stop)
-                    }
-
-                    let taskActions: [NativeWriteAction] = [
-                        .comment, .hold, .approveAndResume, .reassign, .withdraw, .stop,
-                    ]
-                    if !taskActions.contains(where: { state.canWrite($0) }) {
-                        Text(state.writeReadinessMessage)
+                    Section("Outputs") {
+                        FeedStatusView(feed: detailState?.outputsFeed ?? NativeFeedState(status: .capabilityOff, fetchedAt: nil, error: nil))
+                        Text("Output listing is not enabled for this environment.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                 }
 
-                if let writeError = state.writeError {
+                actionsSection(task: task)
+            } else {
+                Section("Request") {
+                    if detailState?.isLoading ?? true {
+                        ProgressView("Loading request…")
+                    } else {
+                        FeedStatusView(feed: detailState?.detailFeed ?? NativeFeedState(status: .offline, fetchedAt: nil, error: nil))
+                        Text(detailState?.detailFeed.error ?? "This request could not be found.")
+                            .foregroundStyle(detailState?.detailFeed.status == .live ? Color.secondary : Color.red)
+                        if let initialRequest {
+                            Text("Cached board title: \(initialRequest.title)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+
+            if let writeError = state.writeError {
+                Section("Write failed") {
                     Text(writeError)
                         .font(.callout)
                         .foregroundStyle(.red)
                         .textSelection(.enabled)
                 }
-                if let writeNotice = state.writeNotice {
+            }
+            if let writeNotice = state.writeNotice {
+                Section("Bridge response") {
                     Text(writeNotice)
                         .font(.callout)
                         .foregroundStyle(.green)
                 }
             }
         }
-        .navigationTitle(task.title)
+        .navigationTitle(task?.title ?? "Request")
         .navigationBarTitleDisplayMode(.inline)
+        .task {
+            await state.loadTaskDetail(requestID: requestID, initialRequest: initialRequest)
+        }
+        .onChange(of: state.source) { _, _ in
+            Task { await state.loadTaskDetail(requestID: requestID, initialRequest: initialRequest) }
+        }
+        .onChange(of: state.capabilities.outputs.list) { _, enabled in
+            if enabled { Task { await state.loadTaskDetail(requestID: requestID, initialRequest: initialRequest) } }
+        }
         .sheet(item: $writeForm) { form in
             TaskWriteFormView(form: form)
                 .environmentObject(state)
         }
         .confirmationDialog(
             pendingConfirmation?.action.prompt(
-                taskTitle: task.title,
+                taskTitle: task?.title ?? requestID,
                 environmentName: pendingConfirmation?.environmentName ?? state.activeEnvironmentName) ?? "",
             isPresented: Binding(
                 get: { pendingConfirmation != nil },
@@ -373,6 +443,180 @@ struct RequestDetailView: View {
     }
 
     @ViewBuilder
+    private var runsSection: some View {
+        Section("Runs") {
+            FeedStatusView(feed: detailState?.runsFeed ?? NativeFeedState(status: .offline, fetchedAt: nil, error: nil))
+            if let error = detailState?.runsFeed.error {
+                Text(error).font(.caption).foregroundStyle(.red)
+            }
+            if detailState?.runs.isEmpty ?? true {
+                Text(detailState?.isLoading == true ? "Loading runs…" : "No runs are recorded.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(detailState?.runs ?? []) { run in
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text(run.status.label)
+                            .font(.caption.bold())
+                        Spacer()
+                        Text(run.startedAt)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    if let profile = run.profile {
+                        Text("Agent: \(profile)").font(.caption)
+                    }
+                    if let summary = run.summary {
+                        Text(summary).font(.caption)
+                    }
+                    if let error = run.error {
+                        Text(error).font(.caption).foregroundStyle(.red)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var commentsSection: some View {
+        Section("Comments") {
+            FeedStatusView(feed: detailState?.commentsFeed ?? NativeFeedState(status: .offline, fetchedAt: nil, error: nil))
+            if let error = detailState?.commentsFeed.error {
+                Text(error).font(.caption).foregroundStyle(.red)
+            }
+            if detailState?.comments.isEmpty ?? true {
+                Text(detailState?.isLoading == true ? "Loading comments…" : "No comments are recorded.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(detailState?.comments ?? []) { comment in
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text(comment.author).font(.caption.bold())
+                        Spacer()
+                        Text(comment.createdAt).font(.caption2).foregroundStyle(.secondary)
+                    }
+                    Text(comment.body)
+                        .font(.callout)
+                        .textSelection(.enabled)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var eventsSection: some View {
+        Section("Event timeline") {
+            FeedStatusView(feed: detailState?.eventsFeed ?? NativeFeedState(status: .offline, fetchedAt: nil, error: nil))
+            if let error = detailState?.eventsFeed.error {
+                Text(error).font(.caption).foregroundStyle(.red)
+            }
+            if detailState?.events.isEmpty ?? true {
+                Text(detailState?.isLoading == true ? "Loading events…" : "No task events are recorded.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(detailState?.events ?? []) { event in
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text(event.type.replacingOccurrences(of: "_", with: " ").capitalized)
+                            .font(.caption.bold())
+                        Spacer()
+                        Text(event.createdAt).font(.caption2).foregroundStyle(.secondary)
+                    }
+                    Text("\(event.actor) · \(event.message)")
+                        .font(.caption)
+                        .textSelection(.enabled)
+                }
+            }
+            if detailState?.nextBefore != nil {
+                Button {
+                    isLoadingOlderEvents = true
+                    Task {
+                        await state.loadMoreTaskEvents(requestID: requestID)
+                        isLoadingOlderEvents = false
+                    }
+                } label: {
+                    if isLoadingOlderEvents {
+                        ProgressView().frame(maxWidth: .infinity)
+                    } else {
+                        Text("Load older events").frame(maxWidth: .infinity)
+                    }
+                }
+                .disabled(isLoadingOlderEvents)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var outputsSection: some View {
+        Section("Outputs") {
+            FeedStatusView(feed: detailState?.outputsFeed ?? NativeFeedState(status: .offline, fetchedAt: nil, error: nil))
+            if let error = detailState?.outputsFeed.error {
+                Text(error).font(.caption).foregroundStyle(.red)
+            }
+            if detailState?.outputs.isEmpty ?? true {
+                Text(detailState?.isLoading == true ? "Loading outputs…" : "No outputs are recorded for this task.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(detailState?.outputs ?? []) { output in
+                OutputCard(output: output)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func actionsSection(task: HermesRequest) -> some View {
+        Section("Actions") {
+            if state.source == .demo {
+                Text(state.writeReadinessMessage)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            } else {
+                if state.capabilities.requests.comment {
+                    actionButton(.comment, task: task)
+                }
+                if state.capabilities.requests.block {
+                    actionButton(.hold, task: task)
+                }
+                if state.capabilities.requests.comment && state.capabilities.requests.unblock {
+                    actionButton(.approveAndResume, task: task)
+                }
+                if state.capabilities.requests.reassign {
+                    actionButton(.reassign, task: task)
+                }
+                if state.capabilities.requests.archive {
+                    directActionButton(.withdraw, task: task)
+                }
+                if task.status == .running && state.capabilities.execution.stop {
+                    directActionButton(.stop, task: task)
+                }
+
+                let taskActions: [NativeWriteAction] = [
+                    .comment, .hold, .approveAndResume, .reassign, .withdraw, .stop,
+                ]
+                if !taskActions.contains(where: { state.canWrite($0) }) {
+                    Text(state.writeReadinessMessage)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func relatedTaskLink(_ relatedID: String) -> some View {
+        let relatedTask = state.requests.first { $0.id == relatedID }
+        NavigationLink {
+            RequestDetailView(requestID: relatedID, initialRequest: relatedTask)
+        } label: {
+            Text(relatedTask?.title ?? relatedID)
+        }
+    }
+
+    @ViewBuilder
     private func actionButton(_ kind: NativeWriteFormKind, task: HermesRequest) -> some View {
         Button(kind.action.label) {
             guard state.canWrite(kind.action), let environment = state.activeEnvironment else { return }
@@ -386,7 +630,7 @@ struct RequestDetailView: View {
         .disabled(!state.canWrite(kind.action) || state.isWriting)
     }
 
-    private func directActionButton(_ action: NativeTaskConfirmationAction) -> some View {
+    private func directActionButton(_ action: NativeTaskConfirmationAction, task: HermesRequest) -> some View {
         Button(action.label, role: .destructive) {
             guard state.canWrite(action.writeAction), let environment = state.activeEnvironment else { return }
             state.clearWriteFeedback()
@@ -406,6 +650,19 @@ struct RequestDetailView: View {
             await state.withdrawTask(taskID: confirmation.task.id, environmentID: confirmation.environmentID)
         case .stop:
             await state.stopTask(taskID: confirmation.task.id, environmentID: confirmation.environmentID)
+        }
+    }
+}
+
+private extension HermesRunStatus {
+    var label: String {
+        switch self {
+        case .queued: "Queued"
+        case .running: "Running"
+        case .succeeded: "Succeeded"
+        case .failed: "Failed"
+        case .cancelled: "Cancelled"
+        case .unknown: "Unknown"
         }
     }
 }

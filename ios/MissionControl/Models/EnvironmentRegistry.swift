@@ -133,4 +133,35 @@ final class RegistryStore {
     func clearCachedBoard(environmentId: String) {
         defaults.removeObject(forKey: "\(Self.boardCachePrefix):\(environmentId)")
     }
+
+    func loadCached<Value: Decodable>(
+        _ type: Value.Type,
+        bucket: String,
+        scope: String,
+        item: String? = nil
+    ) -> Value? {
+        guard let data = defaults.data(forKey: cacheKey(bucket: bucket, scope: scope, item: item)) else {
+            return nil
+        }
+        return try? JSONDecoder().decode(type, from: data)
+    }
+
+    func saveCached<Value: Encodable>(
+        _ value: Value,
+        bucket: String,
+        scope: String,
+        item: String? = nil
+    ) {
+        guard let data = try? JSONEncoder().encode(value) else { return }
+        defaults.set(data, forKey: cacheKey(bucket: bucket, scope: scope, item: item))
+    }
+
+    func removeCached(bucket: String, scope: String, item: String? = nil) {
+        defaults.removeObject(forKey: cacheKey(bucket: bucket, scope: scope, item: item))
+    }
+
+    private func cacheKey(bucket: String, scope: String, item: String?) -> String {
+        let suffix = item.map { ":\($0)" } ?? ""
+        return "hermes.native.\(bucket).v1:\(scope)\(suffix)"
+    }
 }

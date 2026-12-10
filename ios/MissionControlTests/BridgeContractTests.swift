@@ -269,4 +269,243 @@ final class BridgeContractTests: XCTestCase {
             BridgeWriteRoute.approveAndResume(taskID: taskID),
             [BridgeWriteRoute.comment(taskID: taskID), BridgeWriteRoute.unblock(taskID: taskID)])
     }
+
+    // MARK: - Phase 5 Increment 3 read routes and response mapping
+
+    func testReadRouteBuildersEncodeIdsAndPaginationCursors() {
+        XCTAssertEqual(BridgeReadRoute.task("task / one"), "/api/task/task%20%2F%20one")
+        XCTAssertEqual(BridgeReadRoute.runs("t1"), "/api/task/t1/runs")
+        XCTAssertEqual(BridgeReadRoute.comments("t1"), "/api/task/t1/comments")
+        XCTAssertEqual(
+            BridgeReadRoute.taskEvents("t1", limit: 25, before: "900"),
+            "/api/task/t1/events?limit=25&before=900")
+        XCTAssertEqual(
+            BridgeReadRoute.boardEvents(limit: 50, before: "700"),
+            "/api/events?limit=50&before=700")
+        XCTAssertEqual(
+            BridgeReadRoute.boardOutputs(limit: 100, before: "next:cursor"),
+            "/api/outputs?limit=100&before=next%3Acursor")
+        XCTAssertEqual(BridgeReadRoute.taskOutputs("t1"), "/api/task/t1/outputs")
+        XCTAssertEqual(
+            BridgeReadRoute.outputContent("t1", outputID: "output/2"),
+            "/api/task/t1/outputs/output%2F2")
+        XCTAssertEqual(BridgeReadRoute.agents, "/api/agents")
+    }
+
+    func testTaskDetailResponseMapsTaskFieldsAndRelations() throws {
+        let payload: [String: Any] = [
+            "ok": true,
+            "task": [
+                "id": "task-1",
+                "title": "Prepare release",
+                "status": "review",
+                "assignee": "forge",
+                "created_at": "2026-12-01T10:00:00Z",
+                "result": "Release notes drafted.",
+                "priority": "high",
+            ],
+            "parents": ["parent-1"],
+            "children": ["child-1"],
+            "comment_count": 2,
+            "run_count": 3,
+        ]
+        let detail = try XCTUnwrap(BridgeClient.mapTaskDetailResponse(statusCode: 200, payload: payload))
+        XCTAssertEqual(detail.request.id, "task-1")
+        XCTAssertEqual(detail.request.status, .review)
+        XCTAssertEqual(detail.parents, ["parent-1"])
+        XCTAssertEqual(detail.children, ["child-1"])
+        XCTAssertEqual(detail.result, "Release notes drafted.")
+        XCTAssertEqual(detail.taskFields.first(where: { $0.label == "Priority" })?.value, "high")
+        XCTAssertEqual(detail.commentCount, 2)
+        XCTAssertEqual(detail.runCount, 3)
+    }
+
+    func testTaskAndTaskOutput404ResponsesMeanNotFound() throws {
+        XCTAssertNil(try BridgeClient.mapTaskDetailResponse(statusCode: 404, payload: ["error": "not found"]))
+        XCTAssertNil(try BridgeClient.mapTaskOutputsResponse(
+            statusCode: 404,
+            payload: ["error": "not found"],
+            taskID: "task-404",
+            request: nil,
+            runs: []))
+    }
+
+    func testBoardAndTaskEventResponseMappingPreservesCursorAndPayload() throws {
+        let board = try BridgeClient.mapBoardEventsResponse(payload: [
+            "ok": true,
+            "events": [[
+                "id": "44",
+                "task_id": "task-44",
+                "task_title": "Review deployment",
+                "task_status": "blocked",
+                "event_type": "blocked",
+                "message": "Review is needed.",
+                "payload": ["reason": "review-required: check"],
+                "created_at": "2026-12-01T10:00:00Z",
+            ]],
+            "next_before": "40",
+        ])
+        XCTAssertEqual(board.nextBefore, "40")
+        XCTAssertEqual(board.events.first?.eventId, 44)
+        XCTAssertEqual(board.events.first?.taskTitle, "Review deployment")
+        XCTAssertEqual(board.events.first?.payloadText, #"{"reason":"review-required: check"}"#)
+
+        let taskPage = try BridgeClient.mapTaskEventsResponse(payload: [
+            "ok": true,
+            "events": [[
+                "id": 30,
+                "type": "comment",
+                "actor": "forge",
+                "message": "Added context.",
+                "created_at": "2026-12-01T09:00:00Z",
+            ]],
+            "next_before": "29",
+        ], taskID: "task-1")
+        XCTAssertEqual(taskPage.events.first?.taskId, "task-1")
+        XCTAssertEqual(taskPage.events.first?.eventId, 30)
+        XCTAssertEqual(taskPage.nextBefore, "29")
+    }
+
+    func testBoardOutputResponseMapsAvailabilityAndNeverApproves() throws {
+        let request = HermesRequest(
+            id: "task-1",
+            title: "Prepare release",
+            body: "",
+            status: .done,
+            assignee: "forge",
+            tenant: "default",
+            createdAt: "")
+        let payload: [String: Any] = [
+            "ok": true,
+            "outputs": [[
+                "id": "out-1",
+                "task_id": "task-1",
+                "run_id": "run-1",
+                "title": "release.txt",
+                "kind": "text",
+                "content_type": "text/plain",
+                "created_at": "2026-12-01T10:00:00Z",
+                "available": false,
+                "size": 40,
+            ]],
+            "next_before": "cursor-2",
+        ]
+        let page = try BridgeClient.mapBoardOutputsResponse(
+            statusCode: 200,
+            payload: payload,
+            tasks: [request],
+            runsByTask: [:])
+        XCTAssertEqual(page.nextBefore, "cursor-2")
+        XCTAssertEqual(page.outputs.count, 1)
+        XCTAssertEqual(page.outputs[0].taskId, "task-1")
+        XCTAssertEqual(page.outputs[0].status, .ready)
+        XCTAssertFalse(page.outputs[0].available)
+    }
+
+    func testOutputContentMapsMetadataAndTruncationAndHandlesMissingFile() throws {
+        let content = try BridgeClient.mapOutputContentResponse(statusCode: 200, payload: [
+            "ok": true,
+            "content": "long content",
+            "preview": "short",
+            "truncated": true,
+            "preview_truncated": false,
+            "metadata_only": false,
+        ])
+        XCTAssertEqual(content.content, "long content")
+        XCTAssertEqual(content.preview, "short")
+        XCTAssertTrue(content.truncated)
+        XCTAssertFalse(content.previewTruncated)
+        XCTAssertFalse(content.metadataOnly)
+        XCTAssertFalse(content.missing)
+
+        let metadata = try BridgeClient.mapOutputContentResponse(statusCode: 200, payload: [
+            "ok": true,
+            "content": NSNull(),
+            "preview": NSNull(),
+            "truncated": false,
+            "preview_truncated": false,
+            "metadata_only": true,
+        ])
+        XCTAssertTrue(metadata.metadataOnly)
+        XCTAssertNil(metadata.content)
+
+        let missing = try BridgeClient.mapOutputContentResponse(statusCode: 410, payload: nil)
+        XCTAssertTrue(missing.missing)
+        XCTAssertThrowsError(try BridgeClient.mapOutputContentResponse(statusCode: 404, payload: ["error": "refused"])) { error in
+            guard let bridgeError = error as? BridgeError,
+                  case BridgeError.http(status: 404, _) = bridgeError else {
+                return XCTFail("Expected the bridge's HTTP 404 refusal to remain visible.")
+            }
+        }
+    }
+
+    // MARK: - In-app notification derivation and per-environment cursors
+
+    func testNotificationDerivationIncludesTerminalFailuresAndReviewRequiredOnly() {
+        let events = [
+            boardEvent(1, "completed"),
+            boardEvent(2, "gave_up"),
+            boardEvent(3, "worker_lost"),
+            boardEvent(4, "protocol_violation"),
+            boardEvent(5, "blocked", message: "Waiting on a decision."),
+            boardEvent(6, "blocked", payloadText: #"{"reason":"review-required: approve deployment"}"#),
+            boardEvent(7, "crashed"),
+            boardEvent(8, "heartbeat"),
+            boardEvent(9, "rate_limited"),
+            boardEvent(10, "worker_started"),
+        ]
+        let notifications = deriveNotifications(events: events)
+        XCTAssertEqual(notifications.map(\.notificationClass), [
+            .completed, .failed, .failed, .failed, .blocked, .approvalRequired,
+        ])
+        XCTAssertFalse(notifications.contains { $0.eventId == 7 })
+        XCTAssertEqual(countUnread(notifications: notifications, cursor: 3), 3)
+        XCTAssertEqual(countUnread(notifications: notifications, cursor: nil), 0)
+    }
+
+    func testNotificationCursorIsScopedPerEnvironmentAndDemo() {
+        let suite = "MissionControlTests.Notifications.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = NotificationCursorStore(defaults: defaults)
+
+        XCTAssertNil(store.read(scope: "environment-a"))
+        store.write(eventId: 42, scope: "environment-a")
+        XCTAssertEqual(store.read(scope: "environment-a"), 42)
+        XCTAssertNil(store.read(scope: "environment-b"))
+        XCTAssertNil(store.read(scope: "demo"))
+        store.write(eventId: 9, scope: "environment-b")
+        XCTAssertEqual(store.read(scope: "environment-b"), 9)
+        XCTAssertEqual(store.read(scope: "environment-a"), 42)
+    }
+
+    func testDemoBoardProvidesDetailOutputsAndNotificationParity() {
+        XCTAssertNotNil(DemoBoard.taskDetail(id: "demo-1042"))
+        XCTAssertFalse(DemoBoard.runs(for: "demo-1042").isEmpty)
+        XCTAssertEqual(DemoBoard.taskOutputs(for: "demo-1042").count, 1)
+        let demoNotifications = deriveNotifications(events: DemoBoard.boardEvents)
+        XCTAssertTrue(demoNotifications.contains { $0.notificationClass == .completed })
+        XCTAssertTrue(demoNotifications.contains { $0.notificationClass == .failed })
+        XCTAssertFalse(demoNotifications.contains { $0.eventId == 116 })
+        XCTAssertTrue(DemoBoard.outputContent(taskID: "demo-1042", outputID: "demo-output-1").content != nil)
+        XCTAssertTrue(DemoBoard.outputContent(taskID: "demo-1039", outputID: "demo-output-3").missing)
+    }
+
+    private func boardEvent(
+        _ id: Int,
+        _ type: String,
+        message: String = "",
+        payloadText: String = ""
+    ) -> HermesBoardEvent {
+        HermesBoardEvent(
+            eventId: id,
+            taskId: "task-\(id)",
+            taskTitle: "Task \(id)",
+            taskStatus: "running",
+            type: type,
+            actor: "agent",
+            message: message,
+            createdAt: "2026-12-01T10:00:00Z",
+            payloadText: payloadText)
+    }
 }

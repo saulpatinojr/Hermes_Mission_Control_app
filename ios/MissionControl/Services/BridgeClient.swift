@@ -89,6 +89,44 @@ enum BridgeWriteRoute {
     }
 }
 
+enum BridgeReadRoute {
+    static let agents = "/api/agents"
+
+    static func task(_ taskID: String) -> String { "/api/task/\(component(taskID))" }
+    static func runs(_ taskID: String) -> String { task(taskID) + "/runs" }
+    static func comments(_ taskID: String) -> String { task(taskID) + "/comments" }
+    static func taskOutputs(_ taskID: String) -> String { task(taskID) + "/outputs" }
+    static func outputContent(_ taskID: String, outputID: String) -> String {
+        taskOutputs(taskID) + "/\(component(outputID))"
+    }
+
+    static func taskEvents(_ taskID: String, limit: Int = 50, before: String? = nil) -> String {
+        page(task(taskID) + "/events", limit: limit, before: before)
+    }
+
+    static func boardEvents(limit: Int = 50, before: String? = nil) -> String {
+        page("/api/events", limit: limit, before: before)
+    }
+
+    static func boardOutputs(limit: Int = 100, before: String? = nil) -> String {
+        page("/api/outputs", limit: limit, before: before)
+    }
+
+    private static func page(_ path: String, limit: Int, before: String?) -> String {
+        var components = URLComponents()
+        components.queryItems = [URLQueryItem(name: "limit", value: String(max(1, min(200, limit))))]
+        if let before {
+            components.queryItems?.append(URLQueryItem(name: "before", value: before))
+        }
+        return "\(path)?\(components.percentEncodedQuery ?? "")"
+    }
+
+    private static func component(_ value: String) -> String {
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+        return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
+    }
+}
+
 /// Authenticated bridge client for board reads and the verified Phase 2
 /// write routes. Every mutation requires the environment's Keychain token.
 struct BridgeClient {
@@ -328,6 +366,441 @@ struct BridgeClient {
     func fetchBoard(token: String) async throws -> [HermesRequest] {
         let payload = try await fetchJSON(path: "/api/board", token: token)
         return try Self.collectTasks(payload).map(Self.mapTask)
+    }
+
+    func getTaskDetail(_ taskID: String, token: String) async throws -> HermesTaskDetail? {
+        do {
+            let payload = try await fetchJSON(path: BridgeReadRoute.task(taskID), token: token)
+            return try Self.mapTaskDetailResponse(statusCode: 200, payload: payload)
+        } catch {
+            if Self.isHTTP(error, status: 404) { return nil }
+            throw error
+        }
+    }
+
+    func listRuns(taskID: String, token: String) async throws -> [HermesRun] {
+        let payload = try await fetchJSON(path: BridgeReadRoute.runs(taskID), token: token)
+        return try Self.responseArray(payload, key: "runs", endpoint: "/api/task/:id/runs")
+            .enumerated()
+            .map { Self.mapRun($0.element, taskID: taskID, index: $0.offset) }
+    }
+
+    func listTaskEvents(
+        taskID: String,
+        token: String,
+        limit: Int = 50,
+        before: String? = nil
+    ) async throws -> HermesTaskEventPage {
+        let payload = try await fetchJSON(
+            path: BridgeReadRoute.taskEvents(taskID, limit: limit, before: before),
+            token: token)
+        return try Self.mapTaskEventsResponse(payload: payload, taskID: taskID)
+    }
+
+    func listTaskComments(taskID: String, token: String) async throws -> [HermesComment] {
+        let payload = try await fetchJSON(path: BridgeReadRoute.comments(taskID), token: token)
+        return try Self.responseArray(payload, key: "comments", endpoint: "/api/task/:id/comments")
+            .enumerated()
+            .map { Self.mapComment($0.element, taskID: taskID, index: $0.offset) }
+    }
+
+    func listAgents(token: String, requests: [HermesRequest] = []) async throws -> [HermesAgent] {
+        let payload = try await fetchJSON(path: BridgeReadRoute.agents, token: token)
+        return try Self.responseArray(payload, key: "agents", endpoint: "/api/agents")
+            .map { Self.mapAgent($0, requests: requests) }
+    }
+
+    func listBoardEvents(token: String, limit: Int = 50, before: String? = nil) async throws -> HermesBoardEventPage {
+        let payload = try await fetchJSON(
+            path: BridgeReadRoute.boardEvents(limit: limit, before: before),
+            token: token)
+        return try Self.mapBoardEventsResponse(payload: payload)
+    }
+
+    func listBoardOutputs(
+        token: String,
+        tasks: [HermesRequest],
+        runsByTask: [String: [HermesRun]],
+        limit: Int = 100,
+        before: String? = nil
+    ) async throws -> HermesOutputPage {
+        let payload = try await fetchJSON(
+            path: BridgeReadRoute.boardOutputs(limit: limit, before: before),
+            token: token)
+        return try Self.mapBoardOutputsResponse(
+            statusCode: 200,
+            payload: payload,
+            tasks: tasks,
+            runsByTask: runsByTask)
+    }
+
+    func listTaskOutputs(
+        taskID: String,
+        token: String,
+        request: HermesRequest?,
+        runs: [HermesRun]
+    ) async throws -> [HermesOutput]? {
+        do {
+            let payload = try await fetchJSON(path: BridgeReadRoute.taskOutputs(taskID), token: token)
+            return try Self.mapTaskOutputsResponse(
+                statusCode: 200,
+                payload: payload,
+                taskID: taskID,
+                request: request,
+                runs: runs)
+        } catch {
+            if Self.isHTTP(error, status: 404) { return nil }
+            throw error
+        }
+    }
+
+    func getOutputContent(taskID: String, outputID: String, token: String) async throws -> HermesOutputContent {
+        do {
+            let payload = try await fetchJSON(
+                path: BridgeReadRoute.outputContent(taskID, outputID: outputID),
+                token: token)
+            return try Self.mapOutputContentResponse(statusCode: 200, payload: payload)
+        } catch {
+            if Self.isHTTP(error, status: 410) {
+                return try Self.mapOutputContentResponse(statusCode: 410, payload: nil)
+            }
+            throw error
+        }
+    }
+
+    static func mapTaskDetailResponse(statusCode: Int, payload: Any?) throws -> HermesTaskDetail? {
+        if statusCode == 404 { return nil }
+        guard (200..<300).contains(statusCode) else {
+            throw BridgeError.http(status: statusCode, detail: errorDetail(payload))
+        }
+        guard let record = payload as? [String: Any],
+              record["ok"] as? Bool == true,
+              let task = record["task"] as? [String: Any] else {
+            throw BridgeError.malformed("Bridge task detail response is invalid.")
+        }
+        let request = try mapTask(task)
+        let labels: [(String, String)] = [
+            ("priority", "Priority"),
+            ("created_by", "Created by"),
+            ("workspace_kind", "Workspace type"),
+            ("branch_name", "Branch"),
+            ("current_step_key", "Current step"),
+            ("block_kind", "Block type"),
+            ("consecutive_failures", "Consecutive failures"),
+        ]
+        return HermesTaskDetail(
+            request: request,
+            parents: stringList(record["parents"]),
+            children: stringList(record["children"]),
+            result: readableValue(firstValue(task, ["result", "result_text", "output", "output_text"])),
+            failureInfo: readableValue(firstValue(task, ["last_failure_error", "failure_info", "failure_reason", "error_message", "error"])),
+            blockReason: readableValue(firstValue(task, ["block_reason", "blocked_reason", "block_kind"])),
+            taskFields: labels.compactMap { key, label in
+                guard let value = readableValue(task[key]) else { return nil }
+                return HermesTaskField(label: label, value: value)
+            },
+            commentCount: integerValue(record["comment_count"]) ?? 0,
+            runCount: integerValue(record["run_count"]) ?? 0)
+    }
+
+    static func mapOutputContentResponse(statusCode: Int, payload: Any?) throws -> HermesOutputContent {
+        if statusCode == 410 {
+            return HermesOutputContent(
+                content: nil, preview: nil, truncated: false,
+                previewTruncated: false, metadataOnly: false, missing: true)
+        }
+        guard (200..<300).contains(statusCode) else {
+            throw BridgeError.http(status: statusCode, detail: errorDetail(payload))
+        }
+        guard let record = payload as? [String: Any],
+              record["ok"] as? Bool == true,
+              record.keys.contains("content"),
+              record.keys.contains("preview"),
+              let truncated = record["truncated"] as? Bool,
+              let previewTruncated = record["preview_truncated"] as? Bool,
+              let metadataOnly = record["metadata_only"] as? Bool else {
+            throw BridgeError.malformed("Bridge output content response is invalid.")
+        }
+        guard isOptionalString(record["content"]), isOptionalString(record["preview"]) else {
+            throw BridgeError.malformed("Bridge output content response is invalid.")
+        }
+        return HermesOutputContent(
+            content: optionalString(record["content"]),
+            preview: optionalString(record["preview"]),
+            truncated: truncated,
+            previewTruncated: previewTruncated,
+            metadataOnly: metadataOnly,
+            missing: false)
+    }
+
+    static func mapBoardOutputsResponse(
+        statusCode: Int,
+        payload: Any?,
+        tasks: [HermesRequest],
+        runsByTask: [String: [HermesRun]]
+    ) throws -> HermesOutputPage {
+        guard (200..<300).contains(statusCode) else {
+            throw BridgeError.http(status: statusCode, detail: errorDetail(payload))
+        }
+        guard let payload,
+              let record = payload as? [String: Any] else {
+            throw BridgeError.malformed("Bridge board outputs response is invalid.")
+        }
+        let records = try responseArray(payload, key: "outputs", endpoint: "/api/outputs")
+        let cursor = record["next_before"]
+        if cursor == nil || (!(cursor is NSNull) && !(cursor is String)) {
+            throw BridgeError.malformed("Bridge outputs cursor is invalid.")
+        }
+        return HermesOutputPage(
+            outputs: try mapOutputs(records, tasks: tasks, runsByTask: runsByTask),
+            nextBefore: cursor as? String)
+    }
+
+    static func mapTaskEventsResponse(payload: Any, taskID: String) throws -> HermesTaskEventPage {
+        guard let record = payload as? [String: Any] else {
+            throw BridgeError.malformed("Bridge task events response is invalid.")
+        }
+        let records = try responseArray(payload, key: "events", endpoint: "/api/task/:id/events")
+        let cursor = try eventCursor(record["next_before"], message: "Bridge task events cursor is invalid.")
+        return HermesTaskEventPage(
+            events: records.enumerated().map { mapTaskEvent($0.element, taskID: taskID, index: $0.offset) },
+            nextBefore: cursor)
+    }
+
+    static func mapBoardEventsResponse(payload: Any) throws -> HermesBoardEventPage {
+        guard let record = payload as? [String: Any] else {
+            throw BridgeError.malformed("Bridge board events response is invalid.")
+        }
+        let records = try responseArray(payload, key: "events", endpoint: "/api/events")
+        let cursor = try eventCursor(record["next_before"], message: "Bridge board events cursor is invalid.")
+        return HermesBoardEventPage(
+            events: try records.map(mapBoardEvent),
+            nextBefore: cursor)
+    }
+
+    static func mapTaskOutputsResponse(
+        statusCode: Int,
+        payload: Any?,
+        taskID: String,
+        request: HermesRequest?,
+        runs: [HermesRun]
+    ) throws -> [HermesOutput]? {
+        if statusCode == 404 { return nil }
+        guard (200..<300).contains(statusCode) else {
+            throw BridgeError.http(status: statusCode, detail: errorDetail(payload))
+        }
+        guard let payload else {
+            throw BridgeError.malformed("Bridge task outputs response is invalid.")
+        }
+        let records = try responseArray(payload, key: "outputs", endpoint: "/api/task/:id/outputs")
+        return try mapOutputs(
+            records,
+            tasks: request.map { [$0] } ?? [],
+            runsByTask: [taskID: runs])
+    }
+
+    private static func responseArray(_ payload: Any, key: String, endpoint: String) throws -> [[String: Any]] {
+        guard let record = payload as? [String: Any], record["ok"] as? Bool == true,
+              let values = record[key] as? [Any],
+              values.allSatisfy({ $0 is [String: Any] }) else {
+            throw BridgeError.malformed("Bridge \(endpoint) response is invalid.")
+        }
+        return values as! [[String: Any]]
+    }
+
+    private static func mapRun(_ run: [String: Any], taskID: String, index: Int) -> HermesRun {
+        let rawStatus = (nonEmptyString(firstValue(run, ["status", "outcome", "state"])) ?? "").lowercased()
+        let status: HermesRunStatus
+        switch rawStatus {
+        case "queued", "pending": status = .queued
+        case "running", "in_progress", "active": status = .running
+        case "succeeded", "success", "done", "completed": status = .succeeded
+        case "failed", "error", "gave_up", "worker_lost": status = .failed
+        case "cancelled", "canceled": status = .cancelled
+        default: status = .unknown
+        }
+        return HermesRun(
+            id: displayValue(firstValue(run, ["id", "run_id"])) ?? "\(taskID)-run-\(index + 1)",
+            requestId: displayValue(firstValue(run, ["request_id", "task_id", "requestId"])) ?? taskID,
+            status: status,
+            profile: displayValue(run["profile"]),
+            startedAt: timestampString(firstValue(run, ["started_at", "startedAt", "created_at", "createdAt"])) ?? "",
+            finishedAt: timestampString(firstValue(run, ["ended_at", "finished_at", "finishedAt", "completed_at", "completedAt"])),
+            summary: readableValue(run["summary"]),
+            error: readableValue(run["error"]))
+    }
+
+    private static func mapComment(_ value: [String: Any], taskID: String, index: Int) -> HermesComment {
+        HermesComment(
+            id: displayValue(value["id"]) ?? "\(taskID)-comment-\(index + 1)",
+            author: displayValue(firstValue(value, ["author", "created_by", "profile", "user"])) ?? "Unknown",
+            body: nonEmptyString(firstValue(value, ["body", "content", "text"])) ?? "",
+            createdAt: timestampString(firstValue(value, ["created_at", "createdAt", "timestamp"])) ?? "")
+    }
+
+    private static func mapTaskEvent(_ value: [String: Any], taskID: String, index: Int) -> HermesTaskEvent {
+        let payload = value["payload"]
+        let payloadRecord = payload as? [String: Any] ?? [:]
+        let messageValue = firstValue(value, ["message", "summary", "description", "body", "details"])
+            ?? firstValue(payloadRecord, ["message", "summary", "description", "text", "detail"])
+            ?? payload
+        return HermesTaskEvent(
+            id: displayValue(value["id"]) ?? "\(taskID)-event-\(index + 1)",
+            eventId: integerValue(value["id"]),
+            taskId: displayValue(firstValue(value, ["task_id", "request_id", "taskId"])) ?? taskID,
+            type: nonEmptyString(firstValue(value, ["event_type", "kind", "type", "action"])) ?? "update",
+            actor: displayValue(firstValue(value, ["actor", "author", "profile", "user"]))
+                ?? displayValue(firstValue(payloadRecord, ["actor", "author", "profile", "agent"]))
+                ?? "System",
+            message: readableValue(messageValue) ?? "Task activity recorded.",
+            createdAt: timestampString(firstValue(value, ["created_at", "createdAt", "timestamp"])) ?? "",
+            payloadText: serializePayload(payload))
+    }
+
+    private static func mapBoardEvent(_ value: [String: Any]) throws -> HermesBoardEvent {
+        guard let eventID = integerValue(value["id"]) else {
+            throw BridgeError.malformed("Bridge board event has an invalid numeric id.")
+        }
+        let taskID = displayValue(firstValue(value, ["task_id", "request_id", "taskId"])) ?? "unknown"
+        let event = mapTaskEvent(value, taskID: taskID, index: 0)
+        return HermesBoardEvent(
+            eventId: eventID,
+            taskId: taskID,
+            taskTitle: nonEmptyString(value["task_title"]) ?? taskID,
+            taskStatus: nonEmptyString(value["task_status"]) ?? "",
+            type: event.type,
+            actor: event.actor,
+            message: event.message,
+            createdAt: event.createdAt,
+            payloadText: event.payloadText)
+    }
+
+    private static func mapAgent(_ value: [String: Any], requests: [HermesRequest]) -> HermesAgent {
+        let profile = value["profile"] as? [String: Any] ?? [:]
+        let name = displayValue(value["profile"]) ?? nonEmptyString(value["name"]) ?? "unknown"
+        let runningRequest = requests.first { $0.assignee == name && $0.status == .running }
+        return HermesAgent(
+            name: name,
+            role: nonEmptyString(firstValue(profile, ["role", "title"])) ?? "Bridge agent",
+            description: nonEmptyString(profile["description"]) ?? "Profile supplied by the Desktop bridge.",
+            availability: runningRequest == nil ? "available" : "busy",
+            currentRequestId: runningRequest?.id,
+            runCount: integerValue(value["runs"]),
+            doneCount: integerValue(value["done"]),
+            failedCount: integerValue(value["failed"]),
+            lastActive: timestampString(firstValue(value, ["last_active", "lastActive"])))
+    }
+
+    private static func mapOutputs(
+        _ values: [[String: Any]],
+        tasks: [HermesRequest],
+        runsByTask: [String: [HermesRun]]
+    ) throws -> [HermesOutput] {
+        try values.map { value in
+            guard let id = nonEmptyString(value["id"]),
+                  let taskID = nonEmptyString(value["task_id"]),
+                  let title = nonEmptyString(value["title"]),
+                  let kindText = nonEmptyString(value["kind"]),
+                  let kind = HermesOutputKind(rawValue: kindText),
+                  let contentType = nonEmptyString(value["content_type"]),
+                  let createdAt = timestampString(value["created_at"]),
+                  let available = value["available"] as? Bool else {
+                throw BridgeError.malformed("Bridge output item is invalid.")
+            }
+            let runID = displayValue(value["run_id"])
+            let size: Int?
+            if value["size"] is NSNull || value["size"] == nil {
+                size = nil
+            } else if let valueSize = integerValue(value["size"]), valueSize >= 0 {
+                size = valueSize
+            } else {
+                throw BridgeError.malformed("Bridge output size is invalid.")
+            }
+            let task = tasks.first { $0.id == taskID }
+            let run = runID.flatMap { wantedRunID in
+                runsByTask[taskID]?.first { $0.id == wantedRunID }
+            }
+            return HermesOutput(
+                id: id,
+                taskId: taskID,
+                runId: runID,
+                title: title,
+                producingAgent: run?.profile ?? task?.assignee ?? "Unknown",
+                status: task?.status == .done ? .ready : .draft,
+                kind: kind,
+                contentType: contentType,
+                size: size,
+                createdAt: createdAt,
+                available: available)
+        }
+    }
+
+    private static func firstValue(_ record: [String: Any], _ keys: [String]) -> Any? {
+        for key in keys where record[key] != nil && !(record[key] is NSNull) {
+            return record[key]
+        }
+        return nil
+    }
+
+    private static func readableValue(_ value: Any?) -> String? {
+        if let string = nonEmptyString(value) { return string }
+        if let number = value as? NSNumber { return number.stringValue }
+        if let record = value as? [String: Any] {
+            return nonEmptyString(record["message"])
+                ?? nonEmptyString(record["text"])
+                ?? serializePayload(record)
+        }
+        return nil
+    }
+
+    private static func serializePayload(_ value: Any?) -> String {
+        guard let value, !(value is NSNull) else { return "" }
+        if let string = value as? String { return string }
+        guard JSONSerialization.isValidJSONObject(value),
+              let data = try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]) else {
+            return ""
+        }
+        return String(data: data, encoding: .utf8) ?? ""
+    }
+
+    private static func stringList(_ value: Any?) -> [String] {
+        guard let values = value as? [Any] else { return [] }
+        return values.compactMap { displayValue($0) }
+    }
+
+    private static func eventCursor(_ value: Any?, message: String) throws -> String? {
+        guard let value, !(value is NSNull) else { return nil }
+        guard value is String || value is NSNumber,
+              let cursor = displayValue(value) else {
+            throw BridgeError.malformed(message)
+        }
+        return cursor
+    }
+
+    private static func integerValue(_ value: Any?) -> Int? {
+        if let string = value as? String { return Int(string) }
+        if let number = value as? NSNumber { return number.intValue }
+        return nil
+    }
+
+    private static func optionalString(_ value: Any?) -> String? {
+        if value == nil || value is NSNull { return nil }
+        return value as? String
+    }
+
+    private static func isOptionalString(_ value: Any?) -> Bool {
+        value == nil || value is NSNull || value is String
+    }
+
+    private static func errorDetail(_ payload: Any?) -> String? {
+        guard let record = payload as? [String: Any] else { return nil }
+        return nonEmptyString(record["error"])
+    }
+
+    private static func isHTTP(_ error: Error, status: Int) -> Bool {
+        guard let bridgeError = error as? BridgeError,
+              case let .http(actualStatus, _) = bridgeError else { return false }
+        return actualStatus == status
     }
 
     // MARK: - Board payload mapping (port of `collectTasks` / `mapBridgeTask`)

@@ -43,6 +43,236 @@ struct HermesRequest: Codable, Identifiable, Equatable {
     var createdAt: String
 }
 
+struct HermesTaskDetail: Codable, Equatable {
+    var request: HermesRequest
+    var parents: [String]
+    var children: [String]
+    var result: String?
+    var failureInfo: String?
+    var blockReason: String?
+    var taskFields: [HermesTaskField]
+    var commentCount: Int
+    var runCount: Int
+}
+
+struct HermesTaskField: Codable, Equatable, Identifiable {
+    var label: String
+    var value: String
+    var id: String { label }
+}
+
+struct HermesComment: Codable, Equatable, Identifiable {
+    var id: String
+    var author: String
+    var body: String
+    var createdAt: String
+}
+
+enum HermesRunStatus: String, Codable {
+    case queued
+    case running
+    case succeeded
+    case failed
+    case cancelled
+    case unknown
+}
+
+struct HermesRun: Codable, Equatable, Identifiable {
+    var id: String
+    var requestId: String
+    var status: HermesRunStatus
+    var profile: String?
+    var startedAt: String
+    var finishedAt: String?
+    var summary: String?
+    var error: String?
+}
+
+struct HermesTaskEvent: Codable, Equatable, Identifiable {
+    var id: String
+    var eventId: Int?
+    var taskId: String
+    var type: String
+    var actor: String
+    var message: String
+    var createdAt: String
+    var payloadText: String
+}
+
+struct HermesTaskEventPage: Codable, Equatable {
+    var events: [HermesTaskEvent]
+    var nextBefore: String?
+}
+
+struct HermesBoardEvent: Codable, Equatable, Identifiable {
+    var eventId: Int
+    var id: String { String(eventId) }
+    var taskId: String
+    var taskTitle: String
+    var taskStatus: String
+    var type: String
+    var actor: String
+    var message: String
+    var createdAt: String
+    var payloadText: String
+}
+
+struct HermesBoardEventPage: Codable, Equatable {
+    var events: [HermesBoardEvent]
+    var nextBefore: String?
+}
+
+enum HermesNotificationClass: String, Codable {
+    case completed
+    case failed
+    case blocked
+    case approvalRequired = "approval-required"
+}
+
+struct HermesNotification: Codable, Equatable, Identifiable {
+    var id: String
+    var eventId: Int
+    var taskId: String
+    var taskTitle: String
+    var notificationClass: HermesNotificationClass
+    var message: String
+    var createdAt: String
+}
+
+enum HermesOutputKind: String, Codable {
+    case file
+    case text
+    case log
+    case attachment
+}
+
+enum HermesOutputStatus: String, Codable {
+    case draft
+    case ready
+}
+
+struct HermesOutput: Codable, Equatable, Identifiable {
+    var id: String
+    var taskId: String
+    var runId: String?
+    var title: String
+    var producingAgent: String
+    var status: HermesOutputStatus
+    var kind: HermesOutputKind
+    var contentType: String
+    var size: Int?
+    var createdAt: String
+    var available: Bool
+}
+
+struct HermesOutputContent: Codable, Equatable {
+    var content: String?
+    var preview: String?
+    var truncated: Bool
+    var previewTruncated: Bool
+    var metadataOnly: Bool
+    var missing: Bool
+}
+
+struct HermesOutputPage: Codable, Equatable {
+    var outputs: [HermesOutput]
+    var nextBefore: String?
+}
+
+struct HermesAgent: Codable, Equatable, Identifiable {
+    var name: String
+    var role: String
+    var description: String
+    var availability: String
+    var currentRequestId: String?
+    var runCount: Int?
+    var doneCount: Int?
+    var failedCount: Int?
+    var lastActive: String?
+    var id: String { name }
+}
+
+enum NativeFeedStatus: String, Codable {
+    case live
+    case cached
+    case offline
+    case demo
+    case capabilityOff
+}
+
+struct NativeFeedState: Equatable {
+    var status: NativeFeedStatus
+    var fetchedAt: String?
+    var error: String?
+}
+
+struct NativeTaskDetailState: Equatable {
+    var request: HermesRequest?
+    var detail: HermesTaskDetail?
+    var runs: [HermesRun]
+    var comments: [HermesComment]
+    var events: [HermesTaskEvent]
+    var nextBefore: String?
+    var outputs: [HermesOutput]
+    var agents: [HermesAgent]
+    var detailFeed: NativeFeedState
+    var runsFeed: NativeFeedState
+    var commentsFeed: NativeFeedState
+    var eventsFeed: NativeFeedState
+    var outputsFeed: NativeFeedState
+    var agentsFeed: NativeFeedState
+    var isLoading: Bool
+
+    static func empty(request: HermesRequest? = nil, loading: Bool = true) -> NativeTaskDetailState {
+        let offline = NativeFeedState(status: .offline, fetchedAt: nil, error: nil)
+        return NativeTaskDetailState(
+            request: request,
+            detail: nil,
+            runs: [],
+            comments: [],
+            events: [],
+            nextBefore: nil,
+            outputs: [],
+            agents: [],
+            detailFeed: offline,
+            runsFeed: offline,
+            commentsFeed: offline,
+            eventsFeed: offline,
+            outputsFeed: offline,
+            agentsFeed: offline,
+            isLoading: loading)
+    }
+}
+
+struct NativeTaskDetailCache: Codable {
+    var request: HermesRequest?
+    var detail: HermesTaskDetail?
+    var runs: [HermesRun]
+    var comments: [HermesComment]
+    var events: [HermesTaskEvent]
+    var nextBefore: String?
+    var outputs: [HermesOutput]
+    var agents: [HermesAgent]
+    var fetchedAt: String
+}
+
+struct NativeOutputsCache: Codable {
+    var outputs: [HermesOutput]
+    var nextBefore: String?
+    var fetchedAt: String
+}
+
+struct NativeEventsCache: Codable {
+    var events: [HermesBoardEvent]
+    var nextBefore: String?
+    var fetchedAt: String
+}
+
+struct NativeAgentsCache: Codable {
+    var agents: [HermesAgent]
+    var fetchedAt: String
+}
+
 /// The identity a bridge reports about itself from `GET /api/health`
 /// (`environment` object). Absent when the bridge is not configured
 /// with an identity.

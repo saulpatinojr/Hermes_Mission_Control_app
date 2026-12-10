@@ -24,8 +24,25 @@ final class AppState: ObservableObject {
     @Published private(set) var isWriting = false
     @Published private(set) var writeNotice: String?
     @Published private(set) var writeError: String?
+    @Published private(set) var taskDetailStates: [String: NativeTaskDetailState] = [:]
+    @Published private(set) var boardOutputs: [HermesOutput] = []
+    @Published private(set) var outputsNextBefore: String?
+    @Published private(set) var outputsFeed = NativeFeedState(status: .offline, fetchedAt: nil, error: nil)
+    @Published private(set) var isLoadingOutputs = false
+    @Published private(set) var outputContents: [String: HermesOutputContent] = [:]
+    @Published private(set) var outputErrors: [String: String] = [:]
+    @Published private(set) var boardEvents: [HermesBoardEvent] = []
+    @Published private(set) var notifications: [HermesNotification] = []
+    @Published private(set) var notificationsNextBefore: String?
+    @Published private(set) var notificationsFeed = NativeFeedState(status: .offline, fetchedAt: nil, error: nil)
+    @Published private(set) var notificationsUnreadCount = 0
+    @Published private(set) var isLoadingNotifications = false
+    @Published private(set) var agents: [HermesAgent] = []
+    @Published private(set) var agentsFeed = NativeFeedState(status: .offline, fetchedAt: nil, error: nil)
+    @Published private(set) var isLoadingAgents = false
 
     private let store = RegistryStore()
+    private let notificationCursors = NotificationCursorStore()
 
     init() {
         let registry = store.loadRegistry()
@@ -62,7 +79,14 @@ final class AppState: ObservableObject {
                 outputs: .init(list: false, preview: false, approve: false),
                 push: .init(subscribe: false))
         }
-        return .effective(verified: entry.verifiedCapabilities?.flags, identityState: identityState)
+        var effective = HermesCapabilities.effective(
+            verified: entry.verifiedCapabilities?.flags,
+            identityState: identityState)
+        if identityState != .verified {
+            effective.outputs.list = false
+            effective.outputs.preview = false
+        }
+        return effective
     }
 
     func canWrite(_ action: NativeWriteAction) -> Bool {
@@ -111,6 +135,7 @@ final class AppState: ObservableObject {
     func selectDemo() {
         source = .demo
         clearWriteFeedback()
+        clearScopedContent()
         store.saveDataSource(.demo)
         Task { await refresh() }
     }
@@ -122,6 +147,7 @@ final class AppState: ObservableObject {
         store.saveRegistry(registry)
         store.saveDataSource(.environment(id: id))
         clearWriteFeedback()
+        clearScopedContent()
         identityState = .unverified
         bridgeIdentity = nil
         if let cached = store.loadCachedBoard(environmentId: id) {
@@ -209,6 +235,474 @@ final class AppState: ObservableObject {
 
     func hasToken(for environmentId: String) -> Bool {
         !(KeychainStore.token(for: environmentId) ?? "").isEmpty
+    }
+
+    private var currentScope: String {
+        if case .demo = source { return "demo" }
+        return activeEnvironment?.id ?? "demo"
+    }
+
+    private func clearScopedContent() {
+        taskDetailStates = [:]
+        boardOutputs = []
+        outputsNextBefore = nil
+        outputsFeed = NativeFeedState(status: .offline, fetchedAt: nil, error: nil)
+        outputContents = [:]
+        outputErrors = [:]
+        boardEvents = []
+        notifications = []
+        notificationsNextBefore = nil
+        notificationsFeed = NativeFeedState(status: .offline, fetchedAt: nil, error: nil)
+        notificationsUnreadCount = 0
+        agents = []
+        agentsFeed = NativeFeedState(status: .offline, fetchedAt: nil, error: nil)
+    }
+
+    func loadAgents() async {
+        if source == .demo {
+            agents = DemoBoard.agents
+            agentsFeed = NativeFeedState(status: .demo, fetchedAt: nil, error: nil)
+            return
+        }
+        guard let entry = activeEnvironment else { return }
+        let scope = entry.id
+        let cached = store.loadCached(NativeAgentsCache.self, bucket: "agents", scope: scope)
+        if let cached {
+            agents = cached.agents
+            agentsFeed = NativeFeedState(status: .cached, fetchedAt: cached.fetchedAt, error: nil)
+        }
+        isLoadingAgents = true
+        defer { isLoadingAgents = false }
+        do {
+            let client = try BridgeClient(bridgeUrl: entry.bridgeUrl)
+            let fetched = try await client.listAgents(
+                token: KeychainStore.token(for: entry.id) ?? "",
+                requests: requests)
+            guard currentScope == scope else { return }
+            let stamp = nowStamp()
+            agents = fetched
+            agentsFeed = NativeFeedState(status: .live, fetchedAt: stamp, error: nil)
+            store.saveCached(NativeAgentsCache(agents: fetched, fetchedAt: stamp), bucket: "agents", scope: scope)
+        } catch {
+            guard currentScope == scope else { return }
+            agentsFeed = NativeFeedState(
+                status: cached == nil ? .offline : .cached,
+                fetchedAt: cached?.fetchedAt,
+                error: errorText(error))
+        }
+    }
+
+    func loadBoardOutputs() async {
+        if source == .demo {
+            boardOutputs = DemoBoard.outputs
+            outputsNextBefore = nil
+            outputsFeed = NativeFeedState(status: .demo, fetchedAt: nil, error: nil)
+            return
+        }
+        guard let entry = activeEnvironment else { return }
+        guard capabilities.outputs.list else {
+            boardOutputs = []
+            outputsNextBefore = nil
+            outputsFeed = NativeFeedState(status: .capabilityOff, fetchedAt: nil, error: nil)
+            return
+        }
+        let scope = entry.id
+        let cached = store.loadCached(NativeOutputsCache.self, bucket: "outputs", scope: scope)
+        if let cached {
+            boardOutputs = cached.outputs
+            outputsNextBefore = cached.nextBefore
+            outputsFeed = NativeFeedState(status: .cached, fetchedAt: cached.fetchedAt, error: nil)
+        }
+        isLoadingOutputs = true
+        defer { isLoadingOutputs = false }
+        do {
+            let client = try BridgeClient(bridgeUrl: entry.bridgeUrl)
+            let fetched = try await client.listBoardOutputs(
+                token: KeychainStore.token(for: entry.id) ?? "",
+                tasks: requests,
+                runsByTask: taskDetailStates.mapValues(\.runs),
+                limit: 100)
+            guard currentScope == scope, capabilities.outputs.list else { return }
+            boardOutputs = fetched.outputs
+            outputsNextBefore = fetched.nextBefore
+            let stamp = nowStamp()
+            outputsFeed = NativeFeedState(status: .live, fetchedAt: stamp, error: nil)
+            store.saveCached(
+                NativeOutputsCache(outputs: fetched.outputs, nextBefore: fetched.nextBefore, fetchedAt: stamp),
+                bucket: "outputs",
+                scope: scope)
+        } catch {
+            guard currentScope == scope else { return }
+            guard capabilities.outputs.list else {
+                outputsFeed = NativeFeedState(status: .capabilityOff, fetchedAt: nil, error: nil)
+                return
+            }
+            outputsFeed = NativeFeedState(
+                status: cached == nil ? .offline : .cached,
+                fetchedAt: cached?.fetchedAt,
+                error: errorText(error))
+        }
+    }
+
+    func loadMoreBoardOutputs() async {
+        guard let before = outputsNextBefore,
+              case .environment(let scope) = source,
+              capabilities.outputs.list,
+              !isLoadingOutputs,
+              let entry = activeEnvironment else { return }
+        isLoadingOutputs = true
+        defer { isLoadingOutputs = false }
+        do {
+            let client = try BridgeClient(bridgeUrl: entry.bridgeUrl)
+            let page = try await client.listBoardOutputs(
+                token: KeychainStore.token(for: entry.id) ?? "",
+                tasks: requests,
+                runsByTask: taskDetailStates.mapValues(\.runs),
+                limit: 100,
+                before: before)
+            guard currentScope == scope, capabilities.outputs.list else { return }
+            boardOutputs.append(contentsOf: page.outputs)
+            outputsNextBefore = page.nextBefore
+            let stamp = nowStamp()
+            outputsFeed = NativeFeedState(status: .live, fetchedAt: stamp, error: nil)
+            store.saveCached(
+                NativeOutputsCache(outputs: boardOutputs, nextBefore: page.nextBefore, fetchedAt: stamp),
+                bucket: "outputs",
+                scope: scope)
+        } catch {
+            guard capabilities.outputs.list else {
+                boardOutputs = []
+                outputsNextBefore = nil
+                outputsFeed = NativeFeedState(status: .capabilityOff, fetchedAt: nil, error: nil)
+                return
+            }
+            outputsFeed.error = errorText(error)
+        }
+    }
+
+    func loadOutputContent(taskID: String, outputID: String) async {
+        let key = outputContentKey(taskID: taskID, outputID: outputID)
+        guard outputContents[key] == nil else { return }
+        let output = boardOutputs.first { $0.id == outputID && $0.taskId == taskID }
+            ?? taskDetailStates[taskID]?.outputs.first { $0.id == outputID }
+        guard let output, output.available else { return }
+        if source == .demo {
+            let content = DemoBoard.outputContent(taskID: taskID, outputID: outputID)
+            outputContents[key] = content
+            if content.missing { markOutputMissing(taskID: taskID, outputID: outputID) }
+            return
+        }
+        guard capabilities.outputs.preview else {
+            outputErrors[key] = "Output previews are not enabled for this environment."
+            return
+        }
+        guard connection == .live, let entry = activeEnvironment else {
+            outputErrors[key] = "The bridge is not LIVE. Refresh the connection before loading this preview."
+            return
+        }
+        do {
+            let client = try BridgeClient(bridgeUrl: entry.bridgeUrl)
+            let content = try await client.getOutputContent(
+                taskID: taskID,
+                outputID: outputID,
+                token: KeychainStore.token(for: entry.id) ?? "")
+            guard currentScope == entry.id, capabilities.outputs.preview else { return }
+            outputContents[key] = content
+            outputErrors[key] = nil
+            if content.missing { markOutputMissing(taskID: taskID, outputID: outputID) }
+        } catch {
+            guard currentScope == entry.id, capabilities.outputs.preview else { return }
+            outputErrors[key] = errorText(error)
+        }
+    }
+
+    func outputContent(taskID: String, outputID: String) -> HermesOutputContent? {
+        outputContents[outputContentKey(taskID: taskID, outputID: outputID)]
+    }
+
+    func outputContentError(taskID: String, outputID: String) -> String? {
+        outputErrors[outputContentKey(taskID: taskID, outputID: outputID)]
+    }
+
+    func loadBoardEvents() async {
+        if source == .demo {
+            boardEvents = DemoBoard.boardEvents
+            notificationsNextBefore = nil
+            notificationsFeed = NativeFeedState(status: .demo, fetchedAt: nil, error: nil)
+            notifications = deriveNotifications(events: boardEvents)
+            initializeNotificationCursorIfNeeded()
+            updateUnreadCount()
+            return
+        }
+        guard let entry = activeEnvironment else { return }
+        let scope = entry.id
+        let cached = store.loadCached(NativeEventsCache.self, bucket: "events", scope: scope)
+        if let cached {
+            boardEvents = cached.events
+            notificationsNextBefore = cached.nextBefore
+            notifications = deriveNotifications(events: cached.events)
+            notificationsFeed = NativeFeedState(status: .cached, fetchedAt: cached.fetchedAt, error: nil)
+            initializeNotificationCursorIfNeeded()
+            updateUnreadCount()
+        }
+        isLoadingNotifications = true
+        defer { isLoadingNotifications = false }
+        do {
+            let client = try BridgeClient(bridgeUrl: entry.bridgeUrl)
+            let page = try await client.listBoardEvents(
+                token: KeychainStore.token(for: entry.id) ?? "",
+                limit: 50)
+            guard currentScope == scope else { return }
+            boardEvents = page.events
+            notifications = deriveNotifications(events: page.events)
+            notificationsNextBefore = page.nextBefore
+            let stamp = nowStamp()
+            notificationsFeed = NativeFeedState(status: .live, fetchedAt: stamp, error: nil)
+            store.saveCached(
+                NativeEventsCache(events: page.events, nextBefore: page.nextBefore, fetchedAt: stamp),
+                bucket: "events",
+                scope: scope)
+            initializeNotificationCursorIfNeeded()
+            updateUnreadCount()
+        } catch {
+            guard currentScope == scope else { return }
+            notificationsFeed = NativeFeedState(
+                status: cached == nil ? .offline : .cached,
+                fetchedAt: cached?.fetchedAt,
+                error: errorText(error))
+        }
+    }
+
+    func loadMoreNotifications() async {
+        guard let before = notificationsNextBefore,
+              !isLoadingNotifications else { return }
+        let scope = currentScope
+        guard case .environment(let environmentID) = source,
+              let entry = activeEnvironment else { return }
+        isLoadingNotifications = true
+        defer { isLoadingNotifications = false }
+        do {
+            let client = try BridgeClient(bridgeUrl: entry.bridgeUrl)
+            let page = try await client.listBoardEvents(
+                token: KeychainStore.token(for: environmentID) ?? "",
+                limit: 50,
+                before: before)
+            guard currentScope == scope else { return }
+            boardEvents.append(contentsOf: page.events)
+            notifications = deriveNotifications(events: boardEvents)
+            notificationsNextBefore = page.nextBefore
+            let stamp = nowStamp()
+            notificationsFeed = NativeFeedState(status: .live, fetchedAt: stamp, error: nil)
+            store.saveCached(
+                NativeEventsCache(events: boardEvents, nextBefore: page.nextBefore, fetchedAt: stamp),
+                bucket: "events",
+                scope: environmentID)
+            updateUnreadCount()
+        } catch {
+            notificationsFeed.error = errorText(error)
+        }
+    }
+
+    func markNotificationsRead() {
+        guard let newestEventID = boardEvents.map(\.eventId).max() else { return }
+        notificationCursors.write(eventId: newestEventID, scope: currentScope)
+        updateUnreadCount()
+    }
+
+    private func initializeNotificationCursorIfNeeded() {
+        guard notificationCursors.read(scope: currentScope) == nil,
+              let newestEventID = boardEvents.map(\.eventId).max() else { return }
+        notificationCursors.write(eventId: newestEventID, scope: currentScope)
+    }
+
+    private func updateUnreadCount() {
+        notificationsUnreadCount = countUnread(
+            notifications: notifications,
+            cursor: notificationCursors.read(scope: currentScope))
+    }
+
+    func loadTaskDetail(requestID: String, initialRequest: HermesRequest? = nil) async {
+        if source == .demo {
+            guard let detail = DemoBoard.taskDetail(id: requestID) else {
+                taskDetailStates[requestID] = .empty(request: nil, loading: false)
+                return
+            }
+            let events = DemoBoard.taskEvents(for: requestID)
+            taskDetailStates[requestID] = NativeTaskDetailState(
+                request: detail.request,
+                detail: detail,
+                runs: DemoBoard.runs(for: requestID),
+                comments: DemoBoard.comments(for: requestID),
+                events: events,
+                nextBefore: nil,
+                outputs: DemoBoard.taskOutputs(for: requestID),
+                agents: DemoBoard.agents,
+                detailFeed: NativeFeedState(status: .demo, fetchedAt: nil, error: nil),
+                runsFeed: NativeFeedState(status: .demo, fetchedAt: nil, error: nil),
+                commentsFeed: NativeFeedState(status: .demo, fetchedAt: nil, error: nil),
+                eventsFeed: NativeFeedState(status: .demo, fetchedAt: nil, error: nil),
+                outputsFeed: NativeFeedState(status: .demo, fetchedAt: nil, error: nil),
+                agentsFeed: NativeFeedState(status: .demo, fetchedAt: nil, error: nil),
+                isLoading: false)
+            return
+        }
+
+        guard let entry = activeEnvironment else {
+            taskDetailStates[requestID] = .empty(request: initialRequest, loading: false)
+            return
+        }
+        let scope = entry.id
+        let cached = store.loadCached(NativeTaskDetailCache.self, bucket: "task-detail", scope: scope, item: requestID)
+        var state = NativeTaskDetailState.empty(
+            request: cached?.request ?? initialRequest,
+            loading: true)
+        if let cached {
+            let cachedFeed = NativeFeedState(status: .cached, fetchedAt: cached.fetchedAt, error: nil)
+            state.detail = cached.detail
+            state.runs = cached.runs
+            state.comments = cached.comments
+            state.events = cached.events
+            state.nextBefore = cached.nextBefore
+            state.outputs = cached.outputs
+            state.agents = cached.agents
+            state.detailFeed = cachedFeed
+            state.runsFeed = cachedFeed
+            state.commentsFeed = cachedFeed
+            state.eventsFeed = cachedFeed
+            state.outputsFeed = capabilities.outputs.list
+                ? cachedFeed
+                : NativeFeedState(status: .capabilityOff, fetchedAt: nil, error: nil)
+            state.agentsFeed = cachedFeed
+        }
+        if !capabilities.outputs.list {
+            state.outputsFeed = NativeFeedState(status: .capabilityOff, fetchedAt: nil, error: nil)
+            state.outputs = []
+        }
+        taskDetailStates[requestID] = state
+
+        let client: BridgeClient
+        do {
+            client = try BridgeClient(bridgeUrl: entry.bridgeUrl)
+        } catch {
+            state.detailFeed = NativeFeedState(status: cached == nil ? .offline : .cached, fetchedAt: cached?.fetchedAt, error: errorText(error))
+            state.isLoading = false
+            taskDetailStates[requestID] = state
+            return
+        }
+
+        do {
+            let detail = try await client.getTaskDetail(
+                requestID,
+                token: KeychainStore.token(for: entry.id) ?? "")
+            guard currentScope == scope else { return }
+            guard let detail else {
+                store.removeCached(bucket: "task-detail", scope: scope, item: requestID)
+                taskDetailStates[requestID] = .empty(request: nil, loading: false)
+                taskDetailStates[requestID]?.detailFeed = NativeFeedState(status: .live, fetchedAt: nowStamp(), error: nil)
+                return
+            }
+            state.detail = detail
+            state.request = detail.request
+            state.detailFeed = NativeFeedState(status: .live, fetchedAt: nowStamp(), error: nil)
+        } catch {
+            guard currentScope == scope else { return }
+            state.detailFeed = NativeFeedState(
+                status: cached == nil ? .offline : .cached,
+                fetchedAt: cached?.fetchedAt,
+                error: errorText(error))
+        }
+
+        let token = KeychainStore.token(for: entry.id) ?? ""
+        let runsTask = Task { try await client.listRuns(taskID: requestID, token: token) }
+        let commentsTask = Task { try await client.listTaskComments(taskID: requestID, token: token) }
+        let eventsTask = Task { try await client.listTaskEvents(taskID: requestID, token: token, limit: 25) }
+        let boardRequests = requests
+        let agentsTask = Task { try await client.listAgents(token: token, requests: boardRequests) }
+        let detailRequest = state.request
+        let detailRuns = state.runs
+        let outputsTask: Task<[HermesOutput]?, Error>? = capabilities.outputs.list
+            ? Task {
+                try await client.listTaskOutputs(
+                    taskID: requestID,
+                    token: token,
+                    request: detailRequest,
+                    runs: detailRuns)
+            }
+            : nil
+
+        let runsResult = await captureRead { try await runsTask.value }
+        let commentsResult = await captureRead { try await commentsTask.value }
+        let eventsResult = await captureRead { try await eventsTask.value }
+        let agentsResult = await captureRead { try await agentsTask.value }
+        let outputsResult: Result<[HermesOutput]?, Error>? = if let outputsTask {
+            await captureRead { try await outputsTask.value }
+        } else {
+            nil
+        }
+        guard currentScope == scope else { return }
+
+        let stamp = nowStamp()
+        applyResult(runsResult, cachedAt: cached?.fetchedAt, fetchedAt: stamp, value: \.runs, feed: \.runsFeed, to: &state)
+        applyResult(commentsResult, cachedAt: cached?.fetchedAt, fetchedAt: stamp, value: \.comments, feed: \.commentsFeed, to: &state)
+        switch eventsResult {
+        case .success(let page):
+            state.events = page.events
+            state.nextBefore = page.nextBefore
+            state.eventsFeed = NativeFeedState(status: .live, fetchedAt: stamp, error: nil)
+        case .failure(let error):
+            state.eventsFeed = NativeFeedState(status: cached == nil ? .offline : .cached, fetchedAt: cached?.fetchedAt, error: errorText(error))
+        }
+        applyResult(agentsResult, cachedAt: cached?.fetchedAt, fetchedAt: stamp, value: \.agents, feed: \.agentsFeed, to: &state)
+        if capabilities.outputs.list, let outputsResult {
+            switch outputsResult {
+            case .success(let items):
+                state.outputs = items ?? []
+                state.outputsFeed = NativeFeedState(status: .live, fetchedAt: stamp, error: nil)
+            case .failure(let error):
+                state.outputsFeed = NativeFeedState(status: cached == nil ? .offline : .cached, fetchedAt: cached?.fetchedAt, error: errorText(error))
+            }
+        } else {
+            state.outputs = []
+            state.outputsFeed = NativeFeedState(status: .capabilityOff, fetchedAt: nil, error: nil)
+        }
+        state.isLoading = false
+        taskDetailStates[requestID] = state
+        let cache = NativeTaskDetailCache(
+            request: state.request,
+            detail: state.detail,
+            runs: state.runs,
+            comments: state.comments,
+            events: state.events,
+            nextBefore: state.nextBefore,
+            outputs: state.outputs,
+            agents: state.agents,
+            fetchedAt: stamp)
+        store.saveCached(cache, bucket: "task-detail", scope: scope, item: requestID)
+    }
+
+    func loadMoreTaskEvents(requestID: String) async {
+        guard var state = taskDetailStates[requestID],
+              let before = state.nextBefore,
+              case .environment(let scope) = source,
+              let entry = activeEnvironment else { return }
+        do {
+            let client = try BridgeClient(bridgeUrl: entry.bridgeUrl)
+            let page = try await client.listTaskEvents(
+                taskID: requestID,
+                token: KeychainStore.token(for: entry.id) ?? "",
+                limit: 25,
+                before: before)
+            guard currentScope == scope else { return }
+            state.events.append(contentsOf: page.events)
+            state.nextBefore = page.nextBefore
+            let stamp = nowStamp()
+            state.eventsFeed = NativeFeedState(status: .live, fetchedAt: stamp, error: nil)
+            taskDetailStates[requestID] = state
+            saveTaskDetailCache(requestID: requestID, state: state, scope: scope, fetchedAt: stamp)
+        } catch {
+            state.eventsFeed.error = errorText(error)
+            taskDetailStates[requestID] = state
+        }
     }
 
     // MARK: - Verified bridge writes
@@ -318,6 +812,8 @@ final class AppState: ObservableObject {
         switch source {
         case .demo:
             requests = DemoBoard.requests
+            agents = DemoBoard.agents
+            agentsFeed = NativeFeedState(status: .demo, fetchedAt: nil, error: nil)
             connection = .simulated
             identityState = .unverified
             bridgeIdentity = nil
@@ -391,6 +887,94 @@ final class AppState: ObservableObject {
             registry.environments[index].identity = reported
             store.saveRegistry(registry)
             identityState = classifyIdentity(recorded: reported, reported: reported)
+        }
+        if identityState != .verified {
+            boardOutputs = []
+            outputsNextBefore = nil
+            outputsFeed = NativeFeedState(status: .capabilityOff, fetchedAt: nil, error: nil)
+            outputContents = [:]
+            outputErrors = [:]
+            for requestID in Array(taskDetailStates.keys) {
+                guard var detail = taskDetailStates[requestID] else { continue }
+                detail.outputs = []
+                detail.outputsFeed = NativeFeedState(status: .capabilityOff, fetchedAt: nil, error: nil)
+                taskDetailStates[requestID] = detail
+            }
+        }
+    }
+
+    private func applyResult<Value>(
+        _ result: Result<Value, Error>,
+        cachedAt: String?,
+        fetchedAt: String,
+        value: WritableKeyPath<NativeTaskDetailState, Value>,
+        feed: WritableKeyPath<NativeTaskDetailState, NativeFeedState>,
+        to state: inout NativeTaskDetailState
+    ) {
+        switch result {
+        case .success(let fetched):
+            state[keyPath: value] = fetched
+            state[keyPath: feed] = NativeFeedState(status: .live, fetchedAt: fetchedAt, error: nil)
+        case .failure(let error):
+            state[keyPath: feed] = NativeFeedState(
+                status: cachedAt == nil ? .offline : .cached,
+                fetchedAt: cachedAt,
+                error: errorText(error))
+        }
+    }
+
+    private func saveTaskDetailCache(
+        requestID: String,
+        state: NativeTaskDetailState,
+        scope: String,
+        fetchedAt: String
+    ) {
+        store.saveCached(
+            NativeTaskDetailCache(
+                request: state.request,
+                detail: state.detail,
+                runs: state.runs,
+                comments: state.comments,
+                events: state.events,
+                nextBefore: state.nextBefore,
+                outputs: state.outputs,
+                agents: state.agents,
+                fetchedAt: fetchedAt),
+            bucket: "task-detail",
+            scope: scope,
+            item: requestID)
+    }
+
+    private func markOutputMissing(taskID: String, outputID: String) {
+        if let index = boardOutputs.firstIndex(where: { $0.id == outputID && $0.taskId == taskID }) {
+            boardOutputs[index].available = false
+        }
+        if var state = taskDetailStates[taskID],
+           let index = state.outputs.firstIndex(where: { $0.id == outputID }) {
+            state.outputs[index].available = false
+            taskDetailStates[taskID] = state
+        }
+    }
+
+    private func outputContentKey(taskID: String, outputID: String) -> String {
+        "\(taskID):\(outputID)"
+    }
+
+    private func nowStamp() -> String {
+        ISO8601DateFormatter().string(from: Date())
+    }
+
+    private func errorText(_ error: Error) -> String {
+        (error as? BridgeError)?.description ?? error.localizedDescription
+    }
+
+    private func captureRead<Value>(
+        _ operation: () async throws -> Value
+    ) async -> Result<Value, Error> {
+        do {
+            return .success(try await operation())
+        } catch {
+            return .failure(error)
         }
     }
 }
