@@ -192,7 +192,7 @@ jobs:
             local uuid
             uuid="$(security cms -D -i "$tmp" | plutil -extract UUID raw -)"
             cp "$tmp" "$PP_DIR/$uuid.mobileprovision"
-            echo "Installed $label profile ($uuid)"
+            echo "Installed $label profile ($uuid)" >&2
             echo "$uuid"
           }
           if [ "$TARGETS" != "visionos" ]; then
