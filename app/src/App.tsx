@@ -7,7 +7,8 @@ import {
 } from 'lucide-react';
 import { MockAdapter } from './lib/mock-adapter';
 import {
-  DesktopAdapter, type DesktopConnectionConfig, type DesktopWriteAdapter,
+  createEnvironmentAdapter, DesktopAdapter,
+  type BridgeIdentity, type DesktopConnectionConfig, type DesktopWriteAdapter,
 } from './lib/desktop-adapter';
 import {
   addEnvironment, loadEnvironmentRegistry, saveEnvironmentRegistry, setActiveEnvironment,
@@ -257,6 +258,8 @@ function useWorkspace(adapter: WorkspaceAdapter, source: DataSource) {
 
 function App() {
   const [registry, setRegistry] = useState<EnvironmentRegistry>(loadEnvironmentRegistry);
+  const registryRef = useRef(registry);
+  registryRef.current = registry;
   const [source, setSourceState] = useState<DataSource>(() => readDataSource(registry));
   const sourceEnvironment = source === 'demo'
     ? null
@@ -269,15 +272,50 @@ function App() {
     : { bridgeUrl: '', token: '' },
   [selectedEnvironment?.id, selectedEnvironment?.bridgeUrl, selectedEnvironment?.token]);
   const desktopLabel = selectedEnvironment?.name || 'Desktop';
+  const recordIdentityForEntry = useCallback((
+    environmentId: string,
+    bridgeUrl: string,
+    token: string,
+    identity: BridgeIdentity,
+  ) => {
+    const current = registryRef.current;
+    const existing = current.environments.find((entry) => entry.id === environmentId);
+    if (!existing || existing.bridgeUrl !== bridgeUrl || existing.token !== token) return;
+    if (existing.identity?.id === identity.id
+      && existing.identity.name === identity.name
+      && existing.identity.role === identity.role) return;
+    const updated: EnvironmentRegistry = {
+      ...current,
+      environments: current.environments.map((entry) => entry.id === environmentId
+        ? { ...entry, identity: { ...identity } }
+        : entry),
+    };
+    saveEnvironmentRegistry(updated);
+    registryRef.current = updated;
+    setRegistry(updated);
+  }, []);
   const adapter = useMemo<WorkspaceAdapter>(() => source === 'demo'
     ? mockAdapter
     : sourceEnvironment
-      ? new DesktopAdapter(
-        { bridgeUrl: sourceEnvironment.bridgeUrl, token: sourceEnvironment.token },
-        sourceEnvironment.id,
-      )
+      ? createEnvironmentAdapter(sourceEnvironment, {
+        onIdentityRecorded: (identity) => recordIdentityForEntry(
+          sourceEnvironment.id,
+          sourceEnvironment.bridgeUrl,
+          sourceEnvironment.token,
+          identity,
+        ),
+      })
       : mockAdapter,
-  [source, sourceEnvironment?.id, sourceEnvironment?.bridgeUrl, sourceEnvironment?.token]);
+  [
+    source,
+    sourceEnvironment?.id,
+    sourceEnvironment?.bridgeUrl,
+    sourceEnvironment?.token,
+    sourceEnvironment?.verifiedCapabilities,
+    sourceEnvironment?.identity,
+    sourceEnvironment?.name,
+    recordIdentityForEntry,
+  ]);
   const workspace = useWorkspace(adapter, source);
   const unreadCount = countUnread(workspace.data?.notifications ?? [], workspace.seenEventCursor);
   const [toast, setToast] = useState('');

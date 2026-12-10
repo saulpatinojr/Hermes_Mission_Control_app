@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DesktopAdapter } from './desktop-adapter';
+import { createEnvironmentAdapter, DesktopAdapter } from './desktop-adapter';
+import type { HermesCapabilities } from './hermes-types';
 import { deriveNotifications } from './notifications';
 
 const bridgeUrl = 'https://hermes.tailnet-abc.ts.net';
@@ -54,6 +55,14 @@ function setAdapterWindow(): void {
 function createAdapter(url = bridgeUrl, environmentId?: string): DesktopAdapter {
   return new DesktopAdapter({ bridgeUrl: url, token: 'test-bridge-token' }, environmentId);
 }
+
+const baselineCapabilities: HermesCapabilities = {
+  requests: { read: true, create: true, comment: true, reassign: true, block: true, unblock: true, complete: false, archive: true },
+  agents: { list: true, status: true, activity: true },
+  execution: { history: true, cancel: false, stop: true, events: true },
+  outputs: { list: true, preview: true, approve: false },
+  push: { subscribe: true },
+};
 
 const oneTaskBoard = {
   tasks: [{
@@ -270,6 +279,186 @@ describe('DesktopAdapter connection states and capabilities', () => {
       execution: { history: true, cancel: false, stop: true, events: true },
       outputs: { list: true, preview: true, approve: false },
       push: { subscribe: true },
+    });
+  });
+});
+
+describe('DesktopAdapter environment posture and identity', () => {
+  it('uses a read-only posture for an environment without verified capabilities', async () => {
+    const adapter = new DesktopAdapter(
+      { bridgeUrl, token: 'test-bridge-token' },
+      'new-environment',
+    );
+
+    await expect(adapter.getCapabilities()).resolves.toEqual({
+      requests: { read: true, create: false, comment: false, reassign: false, block: false, unblock: false, complete: false, archive: false },
+      agents: { list: true, status: true, activity: true },
+      execution: { history: true, cancel: false, stop: false, events: true },
+      outputs: { list: false, preview: false, approve: false },
+      push: { subscribe: true },
+    });
+  });
+
+  it('intersects verified capabilities with the bridge baseline while preserving per-device push', async () => {
+    const adapter = new DesktopAdapter(
+      { bridgeUrl, token: 'test-bridge-token' },
+      'verified-environment',
+      {
+        verifiedCapabilities: {
+          flags: { ...baselineCapabilities, push: { subscribe: false } },
+          verifiedAt: '2026-12-10T12:00:00.000Z',
+        },
+      },
+    );
+
+    await expect(adapter.getCapabilities()).resolves.toEqual(baselineCapabilities);
+  });
+
+  it('turns off verified flags that are absent from a partial posture', async () => {
+    const partialFlags: HermesCapabilities = {
+      ...baselineCapabilities,
+      requests: { ...baselineCapabilities.requests, comment: false, archive: false },
+      outputs: { ...baselineCapabilities.outputs, preview: false },
+      push: { subscribe: false },
+    };
+    const adapter = new DesktopAdapter(
+      { bridgeUrl, token: 'test-bridge-token' },
+      'partially-verified',
+      { verifiedCapabilities: { flags: partialFlags, verifiedAt: '2026-12-10T12:00:00.000Z' } },
+    );
+
+    await expect(adapter.getCapabilities()).resolves.toEqual({
+      ...baselineCapabilities,
+      requests: { ...baselineCapabilities.requests, comment: false, archive: false },
+      outputs: { ...baselineCapabilities.outputs, preview: false },
+      push: { subscribe: true },
+    });
+  });
+
+  it('records a first-seen bridge identity and treats it as verified', async () => {
+    const onIdentityRecorded = vi.fn();
+    stubFetch(async () => jsonResponse({
+      ok: true,
+      status: 'healthy',
+      environment: { id: 'surface', name: 'Surface', role: 'primary' },
+    }));
+    const adapter = new DesktopAdapter(
+      { bridgeUrl, token: 'test-bridge-token' },
+      'surface-entry',
+      { environmentName: 'Surface entry', onIdentityRecorded },
+    );
+
+    await adapter.getHealth();
+    const environment = await adapter.getEnvironment();
+
+    expect(onIdentityRecorded).toHaveBeenCalledOnce();
+    expect(onIdentityRecorded).toHaveBeenCalledWith({ id: 'surface', name: 'Surface', role: 'primary' });
+    expect(environment).toMatchObject({
+      identityState: 'verified',
+      bridgeIdentity: { id: 'surface', name: 'Surface', role: 'primary' },
+      environmentName: 'Surface entry',
+    });
+  });
+
+  it('verifies a bridge identity when its id matches the recorded identity', async () => {
+    stubFetch(async () => jsonResponse({
+      ok: true,
+      status: 'healthy',
+      environment: { id: 'surface', name: 'Surface', role: 'primary' },
+    }));
+    const adapter = new DesktopAdapter(
+      { bridgeUrl, token: 'test-bridge-token' },
+      'surface-entry',
+      { recordedIdentity: { id: 'surface', name: 'Surface on device' } },
+    );
+
+    await adapter.getHealth();
+
+    await expect(adapter.getEnvironment()).resolves.toMatchObject({
+      identityState: 'verified',
+      bridgeIdentity: { id: 'surface', name: 'Surface', role: 'primary' },
+    });
+  });
+
+  it('marks a different bridge identity as mismatched and disables writes and outputs', async () => {
+    stubFetch(async () => jsonResponse({
+      ok: true,
+      status: 'healthy',
+      environment: { id: 'other-machine', name: 'Other machine' },
+    }));
+    const adapter = new DesktopAdapter(
+      { bridgeUrl, token: 'test-bridge-token' },
+      'surface-entry',
+      {
+        verifiedCapabilities: { flags: baselineCapabilities, verifiedAt: '2026-12-10T12:00:00.000Z' },
+        recordedIdentity: { id: 'surface', name: 'Surface' },
+      },
+    );
+
+    await adapter.getHealth();
+    const environment = await adapter.getEnvironment();
+    const effective = await adapter.getCapabilities();
+
+    expect(environment.identityState).toBe('mismatch');
+    expect(environment.detail).toContain('The bridge reports a different identity than expected; writes are disabled.');
+    expect(effective).toEqual({
+      requests: { read: true, create: false, comment: false, reassign: false, block: false, unblock: false, complete: false, archive: false },
+      agents: { list: true, status: true, activity: true },
+      execution: { history: true, cancel: false, stop: false, events: true },
+      outputs: { list: false, preview: false, approve: false },
+      push: { subscribe: true },
+    });
+  });
+
+  it('keeps verified posture but reports the unverified identity when health has no environment', async () => {
+    stubFetch(async () => jsonResponse({ ok: true, status: 'healthy' }));
+    const adapter = new DesktopAdapter(
+      { bridgeUrl, token: 'test-bridge-token' },
+      'verified-environment',
+      {
+        environmentName: 'Surface',
+        verifiedCapabilities: { flags: baselineCapabilities, verifiedAt: '2026-12-10T12:00:00.000Z' },
+        recordedIdentity: { id: 'surface', name: 'Surface' },
+      },
+    );
+
+    await adapter.getHealth();
+
+    const environment = await adapter.getEnvironment();
+    expect(environment).toMatchObject({
+      identityState: 'unverified',
+      bridgeIdentity: null,
+      environmentName: 'Surface',
+    });
+    expect(environment.detail).toContain('Bridge identity is as configured on this device.');
+    await expect(adapter.getCapabilities()).resolves.toEqual(baselineCapabilities);
+  });
+
+  it('creates an environment adapter with the entry posture and identity callback', async () => {
+    const onIdentityRecorded = vi.fn();
+    stubFetch(async () => jsonResponse({
+      ok: true,
+      status: 'healthy',
+      environment: { id: 'surface', name: 'Surface', role: 'primary' },
+    }));
+    const adapter = createEnvironmentAdapter({
+      id: 'surface-entry',
+      name: 'Surface environment',
+      kind: 'bridge',
+      bridgeUrl,
+      token: 'test-bridge-token',
+      verifiedCapabilities: {
+        flags: baselineCapabilities,
+        verifiedAt: '2026-12-10T12:00:00.000Z',
+      },
+    }, { onIdentityRecorded });
+
+    await adapter.getHealth();
+
+    expect(onIdentityRecorded).toHaveBeenCalledWith({ id: 'surface', name: 'Surface', role: 'primary' });
+    await expect(adapter.getEnvironment()).resolves.toMatchObject({
+      environmentName: 'Surface environment',
+      identityState: 'verified',
     });
   });
 });

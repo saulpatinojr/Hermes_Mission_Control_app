@@ -16,6 +16,7 @@ import type {
   HermesTaskEventOptions,
   HermesTaskEventPage,
 } from './hermes-types';
+import type { EnvironmentEntry } from './environments';
 
 const DESKTOP_CONFIG_KEY = 'hermes.desktop.connection.v1';
 const DESKTOP_CACHE_KEY = 'hermes.desktop.board.v1';
@@ -26,6 +27,15 @@ const requestStatuses: HermesRequestStatus[] = [
 export type DesktopConnectionConfig = {
   bridgeUrl: string;
   token: string;
+};
+
+export type BridgeIdentity = { id: string; name: string; role?: string };
+
+export type DesktopAdapterOptions = {
+  verifiedCapabilities?: { flags: HermesCapabilities; verifiedAt: string };
+  recordedIdentity?: BridgeIdentity;
+  environmentName?: string;
+  onIdentityRecorded?: (identity: BridgeIdentity) => void;
 };
 
 export type DesktopCreateTaskInput = {
@@ -452,11 +462,103 @@ const capabilities: HermesCapabilities = {
   push: { subscribe: true },
 };
 
+function capabilitiesForEnvironment(
+  verifiedFlags: HermesCapabilities | undefined,
+  usesEnvironmentPosture: boolean,
+  identityState: 'verified' | 'mismatch' | 'unverified',
+): HermesCapabilities {
+  const effective = structuredClone(capabilities);
+  if (usesEnvironmentPosture) {
+    if (verifiedFlags) {
+      effective.requests = {
+        read: capabilities.requests.read && verifiedFlags.requests.read,
+        create: capabilities.requests.create && verifiedFlags.requests.create,
+        comment: capabilities.requests.comment && verifiedFlags.requests.comment,
+        reassign: capabilities.requests.reassign && verifiedFlags.requests.reassign,
+        block: capabilities.requests.block && verifiedFlags.requests.block,
+        unblock: capabilities.requests.unblock && verifiedFlags.requests.unblock,
+        complete: capabilities.requests.complete && verifiedFlags.requests.complete,
+        archive: capabilities.requests.archive && verifiedFlags.requests.archive,
+      };
+      effective.agents = {
+        list: capabilities.agents.list && verifiedFlags.agents.list,
+        status: capabilities.agents.status && verifiedFlags.agents.status,
+        activity: capabilities.agents.activity && verifiedFlags.agents.activity,
+      };
+      effective.execution = {
+        history: capabilities.execution.history && verifiedFlags.execution.history,
+        cancel: capabilities.execution.cancel && verifiedFlags.execution.cancel,
+        stop: capabilities.execution.stop && verifiedFlags.execution.stop,
+        events: capabilities.execution.events && verifiedFlags.execution.events,
+      };
+      effective.outputs = {
+        list: capabilities.outputs.list && verifiedFlags.outputs.list,
+        preview: capabilities.outputs.preview && verifiedFlags.outputs.preview,
+        approve: capabilities.outputs.approve && verifiedFlags.outputs.approve,
+      };
+    } else {
+      effective.requests = {
+        read: capabilities.requests.read,
+        create: false,
+        comment: false,
+        reassign: false,
+        block: false,
+        unblock: false,
+        complete: false,
+        archive: false,
+      };
+      effective.agents = { ...capabilities.agents };
+      effective.execution = {
+        history: capabilities.execution.history,
+        cancel: false,
+        stop: false,
+        events: capabilities.execution.events,
+      };
+      effective.outputs = { list: false, preview: false, approve: false };
+    }
+  }
+
+  // Push subscription is per-device, not an environment capability.
+  effective.push = { ...capabilities.push };
+  if (identityState === 'mismatch') {
+    effective.requests = {
+      ...effective.requests,
+      create: false,
+      comment: false,
+      reassign: false,
+      block: false,
+      unblock: false,
+      archive: false,
+    };
+    effective.execution = { ...effective.execution, stop: false };
+    effective.outputs = { ...effective.outputs, list: false, preview: false };
+  }
+  return effective;
+}
+
+function bridgeIdentityFromHealth(payload: unknown): BridgeIdentity | null {
+  if (!isRecord(payload) || !isRecord(payload.environment)) return null;
+  const environment = payload.environment;
+  if (typeof environment.id !== 'string' || typeof environment.name !== 'string') return null;
+  return {
+    id: environment.id,
+    name: environment.name,
+    ...(typeof environment.role === 'string' ? { role: environment.role } : {}),
+  };
+}
+
 export class DesktopAdapter implements HermesAdapter, DesktopWriteAdapter {
   private readonly config: DesktopConnectionConfig;
   private readonly baseUrl: string;
   private readonly configurationError: string | null;
   private readonly boardCacheKey: string;
+  private readonly environmentName: string;
+  private readonly verifiedCapabilities?: HermesCapabilities;
+  private readonly usesEnvironmentPosture: boolean;
+  private recordedIdentity?: BridgeIdentity;
+  private readonly onIdentityRecorded?: (identity: BridgeIdentity) => void;
+  private bridgeIdentity: BridgeIdentity | null = null;
+  private identityState: 'verified' | 'mismatch' | 'unverified' = 'unverified';
   private requests: HermesRequest[] = [];
   private agentProfiles = new Map<string, BridgeProfile>();
   private connection: HermesEnvironment['connection'] = 'offline';
@@ -469,8 +571,13 @@ export class DesktopAdapter implements HermesAdapter, DesktopWriteAdapter {
     simulated: false,
   };
 
-  constructor(config: DesktopConnectionConfig, environmentId?: string) {
+  constructor(config: DesktopConnectionConfig, environmentId?: string, options?: DesktopAdapterOptions) {
     this.config = config;
+    this.environmentName = options?.environmentName || 'Desktop';
+    this.verifiedCapabilities = options?.verifiedCapabilities?.flags;
+    this.usesEnvironmentPosture = environmentId !== undefined || options !== undefined;
+    this.recordedIdentity = options?.recordedIdentity;
+    this.onIdentityRecorded = options?.onIdentityRecorded;
     try {
       this.baseUrl = normalizeBaseUrl(config.bridgeUrl);
       this.configurationError = null;
@@ -495,6 +602,16 @@ export class DesktopAdapter implements HermesAdapter, DesktopWriteAdapter {
   }
 
   async getEnvironment(): Promise<HermesEnvironment> {
+    const connectionDetail = this.connection === 'live'
+      ? 'The board was fetched successfully from the Desktop bridge.'
+      : this.connection === 'cached'
+        ? `Showing the last successful board fetch. Refresh failed: ${this.boardError}`
+        : `No cached board is available. Refresh failed: ${this.boardError}`;
+    const identityDetail = this.identityState === 'mismatch'
+      ? 'The bridge reports a different identity than expected; writes are disabled.'
+      : this.identityState === 'unverified'
+        ? 'Bridge identity is as configured on this device.'
+        : `Bridge identity verified${this.bridgeIdentity?.name ? `: ${this.bridgeIdentity.name}` : ''}.`;
     return {
       deployment: 'desktop',
       gateway: this.health.state === 'healthy' ? 'running' : this.health.state === 'offline' ? 'stopped' : 'unknown',
@@ -502,16 +619,19 @@ export class DesktopAdapter implements HermesAdapter, DesktopWriteAdapter {
       connection: this.connection,
       isLive: this.connection === 'live',
       fetchedAt: this.fetchedAt,
-      detail: this.connection === 'live'
-        ? 'The board was fetched successfully from the Desktop bridge.'
-        : this.connection === 'cached'
-          ? `Showing the last successful board fetch. Refresh failed: ${this.boardError}`
-          : `No cached board is available. Refresh failed: ${this.boardError}`,
+      detail: `${connectionDetail} ${identityDetail}`,
+      identityState: this.identityState,
+      bridgeIdentity: this.bridgeIdentity ? { ...this.bridgeIdentity } : null,
+      environmentName: this.environmentName,
     };
   }
 
   async getCapabilities(): Promise<HermesCapabilities> {
-    return structuredClone(capabilities);
+    return capabilitiesForEnvironment(
+      this.verifiedCapabilities,
+      this.usesEnvironmentPosture,
+      this.identityState,
+    );
   }
 
   async getPushPublicKey(): Promise<string | null> {
@@ -547,6 +667,7 @@ export class DesktopAdapter implements HermesAdapter, DesktopWriteAdapter {
     const checkedAt = new Date().toISOString();
     try {
       const payload = await this.fetchJson('/api/health', false);
+      this.updateBridgeIdentity(payload);
       const statusText = isRecord(payload) ? nonEmptyString(payload.status) : undefined;
       const status = statusText?.toLowerCase();
       const responseOk = isRecord(payload)
@@ -562,6 +683,7 @@ export class DesktopAdapter implements HermesAdapter, DesktopWriteAdapter {
         simulated: false,
       };
     } catch (error) {
+      this.recomputeIdentityState();
       this.health = {
         state: this.connection === 'live' ? 'degraded' : 'offline',
         checkedAt,
@@ -570,6 +692,32 @@ export class DesktopAdapter implements HermesAdapter, DesktopWriteAdapter {
       };
     }
     return structuredClone(this.health);
+  }
+
+  private updateBridgeIdentity(payload: unknown): void {
+    this.bridgeIdentity = bridgeIdentityFromHealth(payload);
+    this.recomputeIdentityState();
+  }
+
+  private recomputeIdentityState(): void {
+    const identity = this.bridgeIdentity;
+    if (!identity) {
+      this.identityState = 'unverified';
+      return;
+    }
+
+    if (!this.recordedIdentity) {
+      this.recordedIdentity = { ...identity };
+      this.identityState = 'verified';
+      try {
+        this.onIdentityRecorded?.({ ...identity });
+      } catch {
+        // Identity recording must not turn a valid health response into a health failure.
+      }
+      return;
+    }
+
+    this.identityState = identity.id === this.recordedIdentity.id ? 'verified' : 'mismatch';
   }
 
   async listRequests(): Promise<HermesRequest[]> {
@@ -988,6 +1136,22 @@ export class DesktopAdapter implements HermesAdapter, DesktopWriteAdapter {
     if (this.connection === 'offline') return `No board data available: ${this.boardError}`;
     return 'Board data was fetched from the Desktop bridge.';
   }
+}
+
+export function createEnvironmentAdapter(
+  entry: EnvironmentEntry,
+  callbacks: { onIdentityRecorded: (identity: BridgeIdentity) => void },
+): DesktopAdapter {
+  return new DesktopAdapter(
+    { bridgeUrl: entry.bridgeUrl, token: entry.token },
+    entry.id,
+    {
+      verifiedCapabilities: entry.verifiedCapabilities,
+      recordedIdentity: entry.identity,
+      environmentName: entry.name,
+      onIdentityRecorded: callbacks.onIdentityRecorded,
+    },
+  );
 }
 
 function errorMessage(error: unknown): string {

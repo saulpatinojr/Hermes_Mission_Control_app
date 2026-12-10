@@ -168,6 +168,9 @@ export type HermesEnvironment = {
   isLive: boolean;
   fetchedAt?: string | null;
   detail?: string;
+  identityState?: 'verified' | 'mismatch' | 'unverified';
+  bridgeIdentity?: { id: string; name: string; role?: string } | null;
+  environmentName?: string;
 };
 
 export type HermesHealth = {

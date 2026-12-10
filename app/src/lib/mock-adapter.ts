@@ -124,7 +124,16 @@ export class MockAdapter implements HermesAdapter, HermesDemoActions {
   async connect(): Promise<void> { this.connected = true; }
   async disconnect(): Promise<void> { this.connected = false; }
   async getEnvironment(): Promise<HermesEnvironment> {
-    return { deployment: 'desktop', gateway: 'running', dispatcher: 'active', connection: this.connected ? 'cached' : 'offline', isLive: false };
+    return {
+      deployment: 'desktop',
+      gateway: 'running',
+      dispatcher: 'active',
+      connection: this.connected ? 'cached' : 'offline',
+      isLive: false,
+      identityState: 'unverified',
+      bridgeIdentity: null,
+      environmentName: 'Demo',
+    };
   }
   async getCapabilities(): Promise<HermesCapabilities> { return structuredClone(capabilities); }
   async getPushPublicKey(): Promise<string | null> { return null; }

@@ -13,11 +13,12 @@ describe('MockAdapter', () => {
     const adapter = new MockAdapter();
 
     await adapter.connect();
-    const [requests, agents, outputs, health] = await Promise.all([
+    const [requests, agents, outputs, health, environment] = await Promise.all([
       adapter.listRequests(),
       adapter.listAgents(),
       adapter.listOutputs(),
       adapter.getHealth(),
+      adapter.getEnvironment(),
     ]);
 
     expect(requests).toHaveLength(8);
@@ -29,6 +30,11 @@ describe('MockAdapter', () => {
       available: false,
       contentType: 'text/markdown',
       createdAt: expect.any(String),
+    });
+    expect(environment).toMatchObject({
+      identityState: 'unverified',
+      bridgeIdentity: null,
+      environmentName: 'Demo',
     });
     expect(await adapter.getCapabilities()).toMatchObject({
       outputs: { list: true, preview: true, approve: false },
