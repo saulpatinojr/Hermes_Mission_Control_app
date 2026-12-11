@@ -134,9 +134,17 @@ on-device performance remains IMPLEMENTED BUT UNVERIFIED; version remains
   back from the repository (133 app tests and typechecks reported in
   the commit); on-device observation remains pending. P-08 is
   implemented as deliverable 21, the living verified-API inventory.
-  P-03 is partly realized through mandatory idempotent task creation;
-  P-07's Agents data exists, without a separate claim that every proposed
-  heartbeat field is present. P-06's model-routing policy is adopted in
+  P-03 is PARTIAL (code-inspected December 11, 2026): task creation
+  requires an idempotency key and a replay resolves to the original task,
+  but the dispatch endpoint itself accepts no `Idempotency-Key` and has
+  no deduplication window — each authorized call invokes the dispatcher.
+  P-07 is PARTIAL (code-inspected December 11, 2026): `/api/agents`
+  supplies per-profile run counts and `last_active`, the web and native
+  adapters derive the current running assignment from the board, and the
+  native roster reports Working / No task is running / No runs yet; the
+  endpoint does not name the most recently touched card, and no explicit
+  blocked or idle-since agent state is reported. P-06's model-routing
+  policy is adopted in
   deliverable 14, and this page implements P-05.
 
 ## Reading the classifications
