@@ -36,6 +36,10 @@ final class AppState: ObservableObject {
     @Published private(set) var outputProvenanceStates: [String: OutputProvenanceLoadState] = [:]
     @Published private(set) var pressureSnapshot: NativePressureSnapshot?
     @Published private(set) var pressureLoadState: NativePressureLoadState = .idle
+    @Published private(set) var recordedActivityWindow: RecordedActivityWindow?
+    @Published private(set) var recordedActivitySupport: RecordedActivitySupport = .unchecked
+    @Published private(set) var recordedActivityLoadState: RecordedActivityLoadState = .idle
+    @Published private(set) var recordedActivityMessage: String?
     @Published private(set) var boardEvents: [HermesBoardEvent] = []
     @Published private(set) var notifications: [HermesNotification] = []
     @Published private(set) var notificationsNextBefore: String?
@@ -62,6 +66,7 @@ final class AppState: ObservableObject {
     private var eventStreamGeneration = 0
     private var pressureGeneration = 0
     private var outputProvenanceGeneration = 0
+    private var recordedActivityGeneration = 0
     private var outputProvenanceRequestGenerations: [String: Int] = [:]
     private var applicationIsActive = false
     private var healthReceivedEnvironmentID: String?
@@ -194,6 +199,12 @@ final class AppState: ObservableObject {
             effective.outputs.preview = false
         }
         return effective
+    }
+
+    var canOpenRecordedActivity: Bool {
+        source != .demo
+            && capabilities.execution.events
+            && recordedActivitySupport != .unsupported
     }
 
     func canWrite(_ action: NativeWriteAction) -> Bool {
@@ -589,6 +600,7 @@ final class AppState: ObservableObject {
         outputProvenanceRequestGenerations = [:]
         outputProvenances = [:]
         outputProvenanceStates = [:]
+        clearRecordedActivityWindow()
     }
 
     private func clearScopedContent() {
@@ -820,6 +832,116 @@ final class AppState: ObservableObject {
                 pressureLoadState = .failed
             }
         }
+    }
+
+    func loadRecordedActivityWindow() async {
+        guard recordedActivityLoadState != .loading else { return }
+        guard recordedActivitySupport != .unsupported else {
+            recordedActivityLoadState = .unsupported
+            return
+        }
+        guard source != .demo, capabilities.execution.events else {
+            recordedActivityLoadState = .unavailable
+            recordedActivityMessage = "Recorded activity isn't available for this source."
+            return
+        }
+        recordedActivityGeneration += 1
+        let generation = recordedActivityGeneration
+        recordedActivityWindow = nil
+        recordedActivityMessage = nil
+        guard let configuration = nativeReadConfiguration(requiresOutputList: false) else {
+            recordedActivityLoadState = .unavailable
+            recordedActivityMessage = "Connect to the bridge to see recorded activity."
+            return
+        }
+
+        recordedActivityLoadState = .loading
+        do {
+            let client = try BridgeClient(bridgeUrl: configuration.bridgeURL)
+            var didResync = false
+            while true {
+                try Task.checkCancellation()
+                let snapshot = try await client.fetchSpineSnapshot(token: configuration.token)
+                guard isCurrentRecordedActivityRead(configuration, generation: generation) else { return }
+
+                let windowWidth = Int64(max(1, min(1_000, snapshot.buffer)))
+                let afterOldest = snapshot.oldestSeq > 0 ? snapshot.oldestSeq - 1 : 0
+                let afterRecent = max(0, snapshot.headSeq - windowWidth)
+                let after = max(afterOldest, afterRecent)
+                do {
+                    let page = try await client.fetchSpineEvents(
+                        token: configuration.token,
+                        after: after,
+                        limit: 1_000,
+                        streamID: snapshot.streamId)
+                    guard isCurrentRecordedActivityRead(configuration, generation: generation) else { return }
+                    guard page.streamId == snapshot.streamId,
+                          page.events.allSatisfy({ $0.streamId == snapshot.streamId }) else {
+                        throw BridgeError.http(status: 409, detail: nil)
+                    }
+                    recordedActivityWindow = RecordedActivityWindow.derive(
+                        events: page.events,
+                        streamId: page.streamId)
+                    recordedActivitySupport = .available
+                    recordedActivityLoadState = .loaded
+                    return
+                } catch {
+                    guard isCurrentRecordedActivityRead(configuration, generation: generation) else { return }
+                    if bridgeHTTPStatus(error) == 409, !didResync {
+                        recordedActivityMessage = "That history is no longer in the bridge's recent window."
+                        didResync = true
+                        continue
+                    }
+                    throw error
+                }
+            }
+        } catch {
+            guard !Task.isCancelled,
+                  isCurrentRecordedActivityRead(configuration, generation: generation) else { return }
+            switch RecordedActivityFailure.classify(statusCode: bridgeHTTPStatus(error) ?? 0) {
+            case .historyExpired:
+                recordedActivityLoadState = .failed
+                recordedActivityMessage = "That history is no longer in the bridge's recent window."
+            case .unsupported:
+                recordedActivitySupport = .unsupported
+                recordedActivityLoadState = .unsupported
+                recordedActivityMessage = "Recorded activity isn't available from this bridge."
+            case .unauthorized:
+                recordedActivityLoadState = .unauthorized
+                recordedActivityMessage = "The bridge didn't allow recorded activity."
+            case .transient:
+                recordedActivityLoadState = .failed
+                recordedActivityMessage = "We couldn't load recorded activity."
+            }
+        }
+    }
+
+    func cancelRecordedActivityWindowLoad() {
+        recordedActivityGeneration += 1
+        if recordedActivityLoadState == .loading {
+            recordedActivityLoadState = recordedActivityWindow == nil ? .idle : .loaded
+        }
+    }
+
+    private func isCurrentRecordedActivityRead(
+        _ configuration: NativeReadConfiguration,
+        generation: Int
+    ) -> Bool {
+        generation == recordedActivityGeneration
+            && capabilities.execution.events
+            && isCurrentNativeRead(
+                configuration,
+                generation: generation,
+                currentGeneration: recordedActivityGeneration,
+                requiresOutputList: false)
+    }
+
+    private func clearRecordedActivityWindow() {
+        recordedActivityGeneration += 1
+        recordedActivityWindow = nil
+        recordedActivitySupport = .unchecked
+        recordedActivityLoadState = .idle
+        recordedActivityMessage = nil
     }
 
     func loadOutputProvenance(taskID: String, outputID: String) async {

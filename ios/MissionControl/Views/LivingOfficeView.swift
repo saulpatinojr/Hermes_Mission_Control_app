@@ -106,6 +106,15 @@ struct LivingOfficeView: View {
                     }
                     .accessibilityLabel(isListMode ? "Show room view" : "Show list view")
 
+                    if state.canOpenRecordedActivity {
+                        Button {
+                            destination = .recordedActivity
+                        } label: {
+                            Image(systemName: "clock.arrow.circlepath")
+                        }
+                        .accessibilityLabel("Recorded activity")
+                    }
+
                     Button {
                         Task { await refreshOffice() }
                     } label: {
@@ -154,6 +163,9 @@ struct LivingOfficeView: View {
                         .environmentObject(state)
                 case .provenance(let output):
                     OutputProvenanceInspector(output: output)
+                        .environmentObject(state)
+                case .recordedActivity:
+                    RecordedActivityView()
                         .environmentObject(state)
                 }
             }
@@ -536,6 +548,7 @@ private enum LivingOfficeDestination: Identifiable {
     case inTray
     case workload(WorkloadCounter)
     case provenance(HermesOutput)
+    case recordedActivity
 
     var id: String {
         switch self {
@@ -546,6 +559,7 @@ private enum LivingOfficeDestination: Identifiable {
         case .inTray: "in-tray"
         case .workload(let counter): "workload:\(counter.id)"
         case .provenance(let output): "provenance:\(output.taskId):\(output.id)"
+        case .recordedActivity: "recorded-activity"
         }
     }
 }

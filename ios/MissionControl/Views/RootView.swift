@@ -3,10 +3,73 @@ import SwiftUI
 /// The app shell keeps the active source visible above every destination.
 struct RootView: View {
     @EnvironmentObject private var state: AppState
-    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @State private var selectedDestination: RootDestination? = .board
 
     var body: some View {
         VStack(spacing: 0) {
+            RootStatusHeader()
+            if RootShellMode.select(for: horizontalSizeClass) == .regular {
+                regularShell
+            } else {
+                compactShell
+            }
+        }
+    }
+
+    private var compactShell: some View {
+        TabView(selection: $selectedDestination) {
+            rootSurface(.board)
+                .tabItem { Label("Board", systemImage: RootDestination.board.symbol) }
+                .tag(Optional(RootDestination.board))
+            rootSurface(.office)
+                .tabItem { Label("Office", systemImage: RootDestination.office.symbol) }
+                .tag(Optional(RootDestination.office))
+            rootSurface(.outputs)
+                .tabItem { Label("Outputs", systemImage: RootDestination.outputs.symbol) }
+                .tag(Optional(RootDestination.outputs))
+            rootSurface(.notifications)
+                .tabItem { Label("Notifications", systemImage: RootDestination.notifications.symbol) }
+                .badge(state.notificationsUnreadCount)
+                .tag(Optional(RootDestination.notifications))
+            rootSurface(.settings)
+                .tabItem { Label("Settings", systemImage: RootDestination.settings.symbol) }
+                .tag(Optional(RootDestination.settings))
+        }
+    }
+
+    private var regularShell: some View {
+        NavigationSplitView {
+            List(selection: $selectedDestination) {
+                ForEach(RootDestination.allCases) { destination in
+                    Label(destination.title, systemImage: destination.symbol)
+                        .tag(Optional(destination))
+                }
+            }
+            .navigationTitle("Mission Control")
+        } detail: {
+            rootSurface(selectedDestination ?? .board)
+        }
+    }
+
+    @ViewBuilder
+    private func rootSurface(_ destination: RootDestination) -> some View {
+        switch destination {
+        case .board: BoardView()
+        case .office: LivingOfficeView()
+        case .outputs: OutputsView()
+        case .notifications: NotificationsView()
+        case .settings: SettingsView()
+        }
+    }
+}
+
+struct RootStatusHeader: View {
+    @EnvironmentObject private var state: AppState
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        Group {
             if state.source == .demo {
                 Text("Demo data — not your real board.")
                     .font(.caption.bold())
@@ -35,7 +98,7 @@ struct RootView: View {
                                 Capsule().strokeBorder(
                                     state.identityState == .mismatch
                                         ? Color.red.opacity(0.45)
-                                        : connectionColor.opacity(0.45),
+                                        : state.connection.semanticTint.opacity(0.45),
                                     lineWidth: 0.75)
                             }
                     }
@@ -67,34 +130,7 @@ struct RootView: View {
                 .padding(.horizontal)
                 .padding(.vertical, 7)
             }
-            TabView {
-                BoardView()
-                    .tabItem {
-                        Label("Board", systemImage: "rectangle.grid.1x2")
-                    }
-                LivingOfficeView()
-                    .tabItem {
-                        Label("Office", systemImage: "building.2")
-                    }
-                OutputsView()
-                    .tabItem {
-                        Label("Outputs", systemImage: "doc.text")
-                    }
-                NotificationsView()
-                    .tabItem {
-                        Label("Notifications", systemImage: "bell")
-                    }
-                    .badge(state.notificationsUnreadCount)
-                SettingsView()
-                    .tabItem {
-                        Label("Settings", systemImage: "gearshape")
-                    }
-            }
         }
-    }
-
-    private var connectionColor: Color {
-        state.connection.semanticTint
     }
 
     private var demoTint: Color {
@@ -102,5 +138,43 @@ struct RootView: View {
             ? Color(red: 1.0, green: 0.66, blue: 0.23)
             : Color(red: 0.58, green: 0.25, blue: 0.02)
     }
+}
 
+enum RootShellMode: Equatable {
+    case compact
+    case regular
+
+    static func select(for horizontalSizeClass: UserInterfaceSizeClass?) -> RootShellMode {
+        horizontalSizeClass == .regular ? .regular : .compact
+    }
+}
+
+private enum RootDestination: String, CaseIterable, Identifiable, Hashable {
+    case board
+    case office
+    case outputs
+    case notifications
+    case settings
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .board: "Board"
+        case .office: "Office"
+        case .outputs: "Outputs"
+        case .notifications: "Notifications"
+        case .settings: "Settings"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .board: "rectangle.grid.1x2"
+        case .office: "building.2"
+        case .outputs: "doc.text"
+        case .notifications: "bell"
+        case .settings: "gearshape"
+        }
+    }
 }

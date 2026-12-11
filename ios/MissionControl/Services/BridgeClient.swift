@@ -95,6 +95,11 @@ enum BridgeReadRoute {
     static let spineSnapshot = EventStreamRoute.snapshot
     static let spineStream = EventStreamRoute.stream
 
+    static func spineEvents(after: Int64, limit: Int = 1_000, streamID: String) -> String {
+        let boundedLimit = max(1, min(1_000, limit))
+        return "/api/spine/events?after=\(after)&limit=\(boundedLimit)&stream_id=\(formEncoded(streamID))"
+    }
+
     static func task(_ taskID: String) -> String { "/api/task/\(component(taskID))" }
     static func runs(_ taskID: String) -> String { task(taskID) + "/runs" }
     static func comments(_ taskID: String) -> String { task(taskID) + "/comments" }
@@ -200,6 +205,26 @@ struct BridgeClient {
                 forHTTPHeaderField: "X-Bridge-Token")
         }
         return request
+    }
+
+    static func makeSpineEventsRequest(
+        baseURLString: String,
+        token: String,
+        after: Int64,
+        limit: Int,
+        streamID: String
+    ) throws -> URLRequest {
+        guard after >= 0, !streamID.isEmpty else {
+            throw BridgeError.invalidRequest("A valid activity cursor is required.")
+        }
+        let trimmedToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedToken.isEmpty else {
+            throw BridgeError.invalidRequest("A bridge token is required for recorded activity.")
+        }
+        return try makeReadRequest(
+            baseURLString: baseURLString,
+            path: BridgeReadRoute.spineEvents(after: after, limit: limit, streamID: streamID),
+            token: trimmedToken)
     }
 
     private func fetchJSON(path: String, token: String?) async throws -> Any {
@@ -397,6 +422,73 @@ struct BridgeClient {
     func fetchSpineSnapshot(token: String) async throws -> EventStreamSnapshot {
         let payload = try await fetchJSON(path: BridgeReadRoute.spineSnapshot, token: token)
         return try Self.mapSpineSnapshotResponse(payload)
+    }
+
+    func fetchSpineEvents(
+        token: String,
+        after: Int64,
+        limit: Int,
+        streamID: String
+    ) async throws -> SpineEventsPage {
+        let request = try Self.makeSpineEventsRequest(
+            baseURLString: baseURLString,
+            token: token,
+            after: after,
+            limit: limit,
+            streamID: streamID)
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw BridgeError.malformed("Bridge response was not an HTTP response.")
+        }
+        let payload: Any? = try? JSONSerialization.jsonObject(with: data)
+        guard (200..<300).contains(http.statusCode) else {
+            throw BridgeError.http(status: http.statusCode, detail: Self.errorDetail(payload))
+        }
+        guard let payload else {
+            throw BridgeError.malformed("Bridge activity response was not valid JSON.")
+        }
+        return try Self.mapSpineEventsResponse(payload)
+    }
+
+    static func mapSpineEventsResponse(_ payload: Any) throws -> SpineEventsPage {
+        guard let root = payload as? [String: Any],
+              root["ok"] as? Bool == true,
+              let streamID = root["stream_id"] as? String,
+              !streamID.isEmpty,
+              let oldestSeq = NativeReadJSON.integer(root["oldest_seq"]),
+              let headSeq = NativeReadJSON.integer(root["head_seq"]),
+              let buffer = NativeReadJSON.count(root["buffer"]),
+              let nextAfter = NativeReadJSON.integer(root["next_after"]),
+              let hasMore = root["has_more"] as? Bool,
+              let rawEvents = root["events"] as? [Any],
+              oldestSeq >= 0, headSeq >= 0, nextAfter >= 0 else {
+            throw BridgeError.malformed("Bridge activity response was incomplete.")
+        }
+
+        var events: [EventStreamRecord] = []
+        events.reserveCapacity(rawEvents.count)
+        for value in rawEvents {
+            guard let event = value as? [String: Any],
+                  let data = try? JSONSerialization.data(withJSONObject: event, options: [.sortedKeys]),
+                  let text = String(data: data, encoding: .utf8) else {
+                throw BridgeError.malformed("Bridge activity contained an invalid event.")
+            }
+            let frame = SSEFrame(id: nil, event: "kanban", data: text, retryMilliseconds: nil)
+            switch try EventStreamFrameDecoder.decode(frame) {
+            case .event(let record), .heartbeat(let record):
+                events.append(record)
+            default:
+                throw BridgeError.malformed("Bridge activity contained an unsupported event.")
+            }
+        }
+        return SpineEventsPage(
+            streamId: streamID,
+            oldestSeq: Int64(oldestSeq),
+            headSeq: Int64(headSeq),
+            buffer: buffer,
+            events: events,
+            nextAfter: Int64(nextAfter),
+            hasMore: hasMore)
     }
 
     func fetchPressure(token: String) async throws -> NativePressureSnapshot {
