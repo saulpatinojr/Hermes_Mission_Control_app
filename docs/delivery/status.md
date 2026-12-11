@@ -15,18 +15,86 @@ register (deliverable 08) holds owner decisions and validations.
 | 2 — Operational Controls | IMPLEMENTED BUT UNVERIFIED in-app | Bridge write controls live-verified, including idempotent create and composite Stop; full web control set enabled; owner in-app check pending |
 | 3 — Outputs & Notifications | IMPLEMENTED BUT UNVERIFIED in-app | Outputs, notifications feed, acceptance replay, and Web Push bridge/app legs verified at code, fixture, CI, or live-contract level as recorded in S3-02–S3-05; owner device checks pending |
 | 4 — Multiple Environments | IMPLEMENTED BUT UNVERIFIED on device | Bridge identity, environment registry, migration, per-environment posture/caches/cursors, and mismatch handling verified in tests/fixtures and CI; a second real environment and owner device replay remain |
-| 5 — Native apps | VERIFIED WORKING pipeline; iPhone install verified, other devices pending | Universal iOS/iPadOS and visionOS targets on the 27 SDKs; read path, write controls, request detail, outputs, and in-app notifications verified in CI; both signed apps uploaded to TestFlight in run #26; owner iPhone install verified (LIVE, identity verified, real board), iPad/Vision Pro installs pending; S5-07 native capability-verification/enablement flow landed in `891b4e1` and code-read-back verified, CI verified green on that head (iOS #28 unsigned simulator build and tests, CI #73, CodeQL #121; the roster/insights/appearance commit `fdc8b26` likewise green at iOS #27), a human-copy and discovery increment landed in `618ad94` (plain-language copy and human times, board brief, search and filters, agent recent work, share summary without connection details; marketing version remains 0.1.0), code-read-back verified; its first iOS CI runs (#29, #30) failed in the unsigned build-and-test job, and fix commit `33ffcfa` is verified green from the actual workflow runs (iOS #31 unsigned build and tests 21m 20s, TestFlight job skipped as designed on main; CI #76; CodeQL #124), a further native fix `1504566` (duplicate IDs in native insights) is verified green from the actual workflow runs (iOS #32 unsigned build and tests 21m 59s, TestFlight job skipped as designed on main; CI #77; CodeQL #125), the single TestFlight release carrying these increments succeeded from the release branch at `baaf77a` (iOS #33: unsigned build and tests 11m 6s, then archive and upload to TestFlight 13m 8s, both jobs successful; version remains 0.1.0) — upload success is verified, App Store Connect processing/availability is not yet verified, and on-device enablement remains pending that build becoming available |
-| 6 — Pixel Office in Mission Control | NOT STARTED | Phase-gated; no phase start has been authorized |
+| 5 — Native apps | VERIFIED WORKING pipeline; iPhone install verified, other devices pending | Universal iOS/iPadOS and visionOS targets on the 27 SDKs; read path, write controls, request detail, outputs, and in-app notifications verified in CI; both signed apps uploaded to TestFlight in run #26; owner iPhone install verified (LIVE, identity verified, real board), iPad/Vision Pro installs pending; S5-07 native capability-verification/enablement flow landed in `891b4e1` and code-read-back verified, CI verified green on that head (iOS #28 unsigned simulator build and tests, CI #73, CodeQL #121; the roster/insights/appearance commit `fdc8b26` likewise green at iOS #27), a human-copy and discovery increment landed in `618ad94` (plain-language copy and human times, board brief, search and filters, agent recent work, share summary without connection details; marketing version remains 0.1.0), code-read-back verified; its first iOS CI runs (#29, #30) failed in the unsigned build-and-test job, and fix commit `33ffcfa` is verified green from the actual workflow runs (iOS #31 unsigned build and tests 21m 20s, TestFlight job skipped as designed on main; CI #76; CodeQL #124), a further native fix `1504566` (duplicate IDs in native insights) is verified green from the actual workflow runs (iOS #32 unsigned build and tests 21m 59s, TestFlight job skipped as designed on main; CI #77; CodeQL #125), the single TestFlight release carrying these increments succeeded from the release branch at `baaf77a` (iOS #33: unsigned build and tests 11m 6s, then archive and upload to TestFlight 13m 8s, both jobs successful; version remains 0.1.0) — build 0.1.0 (33) was verified available for testing in both apps on Dec 10, 2026; on-device enablement remains an owner check |
+| 6 — Pixel Office in Mission Control | IMPLEMENTED BUT UNVERIFIED on device | Started Dec 10, 2026 at the project owner's explicit direction; native Living Office landed in `889fe64` from real bridge data only (honest running/blocked/review/queued/done-for-now/idle states, pulse card, agent detail, reduced motion, 6 targeted tests; version remains 0.1.0), verified green from the actual workflow runs (iOS #35, CI #80, CodeQL #128); the single TestFlight release carrying it (iOS #36, release branch `dd5786b`) completed successfully (unsigned build/tests plus iOS and visionOS archive/upload), and build 0.1.0 (36) was verified available for testing in both apps on Dec 10, 2026; on-device behavior remains an owner check |
 
 ### Native Living Office
 
-**IMPLEMENTED BUT UNVERIFIED** pending CI and owner device checks. The
-native Office view groups the existing agent roster into team desk areas,
-shows task states and a short pulse from the loaded board, and keeps unknown
-bridge agents separate. It uses only existing board, agent, event, and output
-data; activity and output recency is limited to loaded records. Demo agents
-remain clearly labeled as sample data. No bridge routes or background polling
-were added.
+**IMPLEMENTED BUT UNVERIFIED** on device. The native Office view groups the
+existing agent roster into team desk areas, shows task states and a short pulse
+from the loaded board, and keeps unknown bridge agents separate. It uses only
+existing board, agent, event, and output data; activity and output recency is
+limited to loaded records. Demo agents remain clearly labeled as sample data.
+No bridge routes or background polling were added.
+
+### Argon Phase 0 — event spine
+
+**VERIFIED WORKING at fixture, live-contract, and CI level; native client
+landed and CI-green, on-device behavior unverified.** Commit `34dbf3a` (Dec 10, 2026) evolves the existing
+bridge events into an ordered, resumable spine: a one-transaction snapshot,
+paged events after a cursor, and a server-sent-events stream with
+Last-Event-ID resume, heartbeat, bounded buffer and stream caps, and an
+honest `409 snapshot_required` for old, future, or mismatched cursors.
+Sequence numbers are the store's native event ids; stream authentication
+is header-only. The spine fixture probe passes 20/20 (resume without loss
+or duplication, restart mid-stream, snapshot plus events equals the board,
+caps and 409 cases), and the actual workflow runs for `34dbf3a` are green:
+CI #81 and CodeQL #129, both successful with no failing jobs (no iOS
+workflow ran for this bridge-only commit). Known honest gaps stand:
+comments and runs are only partially represented in the event log, and
+output files have no event record. Version remains 0.1.0; no invented
+telemetry. The native live-update client landed in `d21e494` with fixes
+`b55bd8b` and `034e8ff`; after two failed iOS runs (#37, #38, unit tests),
+head `034e8ff` is verified green from the actual workflow runs (iOS #39
+unsigned build and tests, CI #85, CodeQL #133; TestFlight job skipped as
+designed on main). Argon Phase 1/2 bridge extensions landed in `3fc0085`
+(derived pressure counters with basis and no score, output provenance,
+add-on inventory with enabled state honestly unknown; queued directives
+design-only and plan-only fork unsupported — no fake endpoints), verified
+green in CI #84 and CodeQL #132. On-device streaming behavior remains an
+owner check.
+
+Argon Phase 1A (native Drafting Floor and task triage) landed in
+`11cbeb5`, `9200e65`, and `2c7df90`, with a test-only fixture correction in
+`c5c7943`. It includes the deterministic representative-task selection fix.
+Head `c5c7943` is verified green from the actual workflow runs: iOS #44
+(unsigned build and tests, 18m 46s; TestFlight job skipped as designed on
+main), CI #90, and CodeQL #138. On-device behavior remains IMPLEMENTED BUT
+UNVERIFIED; version remains 0.1.0.
+
+Argon Phase 1B (labelled workload/pressure counters with no score or
+percentage, plus document proxy and output-provenance surfaces, in `ios/`)
+landed in `545df4a`, with fixes `765cc5a` and
+`6f51d1f`. Verified green from the actual
+workflow runs on Dec 11, 2026: iOS #47 successful at 00:20 CT (unsigned iOS
+build, iPhone tests, iPad tests, and visionOS build all successful;
+TestFlight job skipped), CI #93 successful, and CodeQL #141 successful. On-device behavior remains IMPLEMENTED BUT UNVERIFIED; version remains 0.1.0.
+
+Argon Phase 2A (adaptive native shell and recorded activity over the
+existing event spine, in `ios/`) landed in `ac1d228` with a test-only
+correction in `606eed7`. Verified green from the actual workflow runs on
+Dec 11, 2026: iOS #49 successful (unsigned iOS build, iPhone tests, iPad
+tests, and visionOS build all successful; TestFlight job skipped), CI #95
+successful, and CodeQL #143 successful. On-device behavior remains
+IMPLEMENTED BUT UNVERIFIED; version remains 0.1.0.
+
+Argon Phase 2B (native add-ons surface showing installed add-ons only,
+with enabled state left unknown, plus a local plan simulation, in `ios/`;
+no directive endpoint) landed in `91dd636`. Verified green from the actual
+workflow runs on Dec 11, 2026: iOS #50 successful (unsigned iOS build,
+iPhone tests, iPad tests, and visionOS build all successful; TestFlight job
+skipped), CI #96 successful, and CodeQL #144 successful. On-device
+behavior remains IMPLEMENTED BUT UNVERIFIED; version remains 0.1.0.
+
+Argon Phase 3 (native frequently-opened and sound stubs, both off by
+default, local to the device, with a single "Turn off and forget" control,
+in `ios/`) landed in `3c9783c`. Verified green from the actual workflow
+runs on Dec 11, 2026: iOS #51 successful (unsigned iOS build, iPhone tests,
+iPad tests, and visionOS build all successful; TestFlight job skipped),
+CI #97 successful, and CodeQL #145 successful. On-device
+behavior remains IMPLEMENTED BUT UNVERIFIED; version remains 0.1.0.
+
+The Argon increments were then carried in a single TestFlight release: release branch `4db1ec0`, iOS workflow #52 successful on Dec 11, 2026 — unsigned iOS build, iPhone and iPad unit tests, and visionOS build all successful, followed by successful iOS and visionOS archive and TestFlight upload steps. Upload success does not establish App Store Connect processing or TestFlight availability, which remain unverified; on-device behavior remains IMPLEMENTED BUT UNVERIFIED and version remains 0.1.0.
 
 ## Open items
 
@@ -42,9 +110,13 @@ were added.
   settings and SECURITY.md contact, D-05 second-environment preparation,
   and D-07 native push credential/security model. Native push was explicitly
   outside S5-06; the native notifications feed is in-app only.
-- **125% proposals still open or only partly realized:** P-01 standing
-  bridge-contract gate and P-02 stack supervisor are not implemented as
-  proposed. P-04 reconnect delta is implemented in commit `3baf85b`:
+- **125% proposals:** P-01 standing bridge-contract gate is implemented
+  in commit `d55a6fe` — CI gains a bridge-fixture job alongside the
+  unchanged app job, running the fixture contract, event-spine, and
+  Phase 1/2 bridge probes; CI #86 and CodeQL #134 succeeded on that
+  commit, with all three probe steps successful at step/job level
+  (job log text was not inspected). P-02 stack supervisor is not
+  implemented as proposed. P-04 reconnect delta is implemented in commit `3baf85b`:
   after a cached-board fallback, the first live board is compared
   per environment and a dismissible notice reports completed, new,
   removed, and other status changes only when nonzero; live-to-live
