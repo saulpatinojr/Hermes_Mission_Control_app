@@ -29,21 +29,20 @@ struct OutputProvenanceInspector: View {
             && content?.missing != true
     }
 
+    private func outputTextState(for currentContent: HermesOutputContent?) -> OutputDocumentTextState {
+        guard let currentContent else { return .notLoaded }
+        let hasText = currentContent.preview != nil || currentContent.content != nil
+        if currentContent.missing || currentContent.metadataOnly || !hasText {
+            return .unavailable
+        }
+        return .available
+    }
+
     var body: some View {
         let currentTask = task
         let currentProvenance = provenance
         let currentContent = content
-        let documentTextState: OutputDocumentTextState
-        if let currentContent {
-            let hasText = currentContent.preview != nil || currentContent.content != nil
-            if currentContent.missing || currentContent.metadataOnly || !hasText {
-                documentTextState = .unavailable
-            } else {
-                documentTextState = .available
-            }
-        } else {
-            documentTextState = .notLoaded
-        }
+        let documentTextState = outputTextState(for: currentContent)
         let provenanceSummary = OutputProvenanceSummary.derive(
             output: output,
             task: currentTask,
