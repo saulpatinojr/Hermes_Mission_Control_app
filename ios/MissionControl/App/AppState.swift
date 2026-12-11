@@ -14,6 +14,9 @@ final class AppState: ObservableObject {
     @Published private(set) var registry: EnvironmentRegistry
     @Published private(set) var source: DataSource
     @Published private(set) var appearance: AppAppearance
+    @Published private(set) var frequentlyOpenedEnabled = false
+    @Published private(set) var soundsEnabled = false
+    @Published private(set) var frequentlyOpenedRecords: [String: NativeFocusRecord] = [:]
 
     @Published private(set) var requests: [HermesRequest] = []
     @Published private(set) var connection: ConnectionState = .offline
@@ -59,6 +62,7 @@ final class AppState: ObservableObject {
 
     private let store = RegistryStore()
     private let appearanceStore: AppearancePreferenceStore
+    private let localFeatureStore: NativeLocalFeatureStore
     private let notificationCursors = NotificationCursorStore()
     private let eventStreamCursors = EventStreamCursorStore()
     private let eventStreamTransport: EventStreamTransport
@@ -118,8 +122,12 @@ final class AppState: ObservableObject {
         case transient
     }
 
-    init(eventStreamTransport: EventStreamTransport = URLSessionEventStreamTransport()) {
+    init(
+        eventStreamTransport: EventStreamTransport = URLSessionEventStreamTransport(),
+        localFeatureStore: NativeLocalFeatureStore = NativeLocalFeatureStore()
+    ) {
         self.eventStreamTransport = eventStreamTransport
+        self.localFeatureStore = localFeatureStore
         let appearanceStore = AppearancePreferenceStore()
         self.appearanceStore = appearanceStore
         self.appearance = appearanceStore.load()
@@ -127,11 +135,21 @@ final class AppState: ObservableObject {
         self.registry = registry
         let saved = store.loadDataSource()
         // A saved environment source whose entry is gone falls back to Demo.
+        let selectedSource: DataSource
         if case .environment(let id) = saved, registry.entry(id: id) != nil {
-            self.source = saved
+            selectedSource = saved
         } else {
-            self.source = .demo
+            selectedSource = .demo
         }
+        self.source = selectedSource
+        let environmentID = NativeLocalFeatureScope.environmentID(for: selectedSource)
+        let featurePreferences = localFeatureStore.preferences(environmentID: environmentID)
+        self.frequentlyOpenedEnabled = featurePreferences.frequentlyOpenedEnabled
+        self.soundsEnabled = false
+        localFeatureStore.setSoundsEnabled(false)
+        self.frequentlyOpenedRecords = environmentID.map {
+            localFeatureStore.records(environmentID: $0)
+        } ?? [:]
     }
 
     // MARK: - Derived state
@@ -357,6 +375,7 @@ final class AppState: ObservableObject {
     }
 
     func removeEnvironment(id: String) {
+        localFeatureStore.removeEnvironmentData(environmentID: id)
         eventStreamCursors.clear(environmentID: id)
         authBlockedEnvironmentIDs.remove(id)
         unsupportedEnvironmentIDs.remove(id)
@@ -383,6 +402,37 @@ final class AppState: ObservableObject {
     func setAppearance(_ appearance: AppAppearance) {
         self.appearance = appearance
         appearanceStore.save(appearance)
+    }
+
+    func setFrequentlyOpenedEnabled(_ enabled: Bool) {
+        guard let environmentID = NativeLocalFeatureScope.environmentID(for: source) else {
+            frequentlyOpenedEnabled = false
+            frequentlyOpenedRecords = [:]
+            return
+        }
+        localFeatureStore.setFrequentlyOpenedEnabled(enabled, environmentID: environmentID)
+        frequentlyOpenedEnabled = enabled
+        frequentlyOpenedRecords = localFeatureStore.records(environmentID: environmentID)
+    }
+
+    func recordFrequentlyOpenedFocus(_ target: NativeFocusTarget) {
+        guard frequentlyOpenedEnabled,
+              let environmentID = NativeLocalFeatureScope.environmentID(for: source) else { return }
+        localFeatureStore.recordFocus(target, environmentID: environmentID, at: nowStamp())
+        frequentlyOpenedRecords = localFeatureStore.records(environmentID: environmentID)
+    }
+
+    func focusRecord(for target: NativeFocusTarget) -> NativeFocusRecord? {
+        guard frequentlyOpenedEnabled,
+              NativeLocalFeatureScope.environmentID(for: source) != nil else { return nil }
+        return frequentlyOpenedRecords[target.storageKey]
+    }
+
+    func turnOffAndForgetLocalFeatures() {
+        localFeatureStore.turnOffAndForget()
+        frequentlyOpenedEnabled = false
+        soundsEnabled = false
+        frequentlyOpenedRecords = [:]
     }
 
     /// Runs only read routes for a currently LIVE, identity-matched
@@ -610,6 +660,7 @@ final class AppState: ObservableObject {
     }
 
     private func clearScopedContent() {
+        refreshLocalFeatureScope()
         clearArgonReadData()
         taskDetailStates = [:]
         boardOutputs = []
@@ -624,6 +675,16 @@ final class AppState: ObservableObject {
         notificationsUnreadCount = 0
         agents = []
         agentsFeed = NativeFeedState(status: .offline, fetchedAt: nil, error: nil)
+    }
+
+    private func refreshLocalFeatureScope() {
+        let environmentID = NativeLocalFeatureScope.environmentID(for: source)
+        let preferences = localFeatureStore.preferences(environmentID: environmentID)
+        frequentlyOpenedEnabled = preferences.frequentlyOpenedEnabled
+        soundsEnabled = false
+        frequentlyOpenedRecords = environmentID.map {
+            localFeatureStore.records(environmentID: $0)
+        } ?? [:]
     }
 
     func loadAgents() async {

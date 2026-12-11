@@ -8,6 +8,7 @@ struct LivingOfficeTeamArea: View {
     let isListMode: Bool
     let focusedOccupantID: String?
     let documentStacks: [String: OfficeDocumentStack]
+    let focusRecordForDesk: (LivingOfficeOccupant) -> NativeFocusRecord?
     let onSelect: (LivingOfficeOccupant) -> Void
     let onNeedsAttention: () -> Void
     let onSelectDocument: (HermesOutput) -> Void
@@ -67,6 +68,7 @@ struct LivingOfficeTeamArea: View {
             isDemo: isDemo,
             isDimmed: focusedOccupantID != nil && focusedOccupantID != occupant.id,
             documentStack: documentStacks[occupant.id],
+            frequentlyOpenedRecord: focusRecordForDesk(occupant),
             action: { onSelect(occupant) },
             onNeedsAttention: onNeedsAttention,
             onSelectDocument: onSelectDocument)
@@ -79,6 +81,7 @@ struct LivingOfficeDesk: View {
     let isDemo: Bool
     let isDimmed: Bool
     let documentStack: OfficeDocumentStack?
+    let frequentlyOpenedRecord: NativeFocusRecord?
     let action: () -> Void
     let onNeedsAttention: () -> Void
     let onSelectDocument: (HermesOutput) -> Void
@@ -111,7 +114,16 @@ struct LivingOfficeDesk: View {
                 deskContent
                     .padding(10)
                     .frame(maxWidth: .infinity, minHeight: 252, alignment: .top)
-                    .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 14))
+                    .background {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 14)
+                                .fill(Color.primary.opacity(0.035))
+                            RoundedRectangle(cornerRadius: 14)
+                                .fill(Color.accentColor.opacity(
+                                    NativeDeskWear.tintOpacity(
+                                        focusCount: frequentlyOpenedRecord?.count ?? 0)))
+                        }
+                    }
                     .overlay {
                         RoundedRectangle(cornerRadius: 14)
                             .strokeBorder(Color.primary.opacity(0.10), lineWidth: 1)
@@ -209,6 +221,16 @@ struct LivingOfficeDesk: View {
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity)
+            }
+
+            if let record = frequentlyOpenedRecord {
+                let unit = record.count == 1 ? "time" : "times"
+                Text("Focused \(record.count) \(unit) · last \(HumanTimeFormatter.label(record.lastFocusedAt))")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
                     .frame(maxWidth: .infinity)
             }
         }

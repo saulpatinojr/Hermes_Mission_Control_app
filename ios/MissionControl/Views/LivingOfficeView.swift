@@ -6,6 +6,7 @@ struct LivingOfficeView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var destination: LivingOfficeDestination?
+    @State private var isForgetConfirmationPresented = false
     @State private var isListMode = false
     @State private var standbyExpanded = false
     @State private var focusedOccupantID: String?
@@ -69,6 +70,13 @@ struct LivingOfficeView: View {
             eventsLoaded: eventsLoaded)
     }
 
+    private var untouchedLongest: NativeUntouchedActivityItem? {
+        NativeUntouchedActivity.longest(
+            requests: state.requests,
+            events: eventsLoaded ? state.boardEvents : [],
+            eventsLoaded: eventsLoaded)
+    }
+
     private var hasBoardSnapshot: Bool {
         state.source == .demo || state.fetchedAt != nil || !state.requests.isEmpty
     }
@@ -98,6 +106,14 @@ struct LivingOfficeView: View {
                             destination = .insights
                         } label: {
                             Label("Insights", systemImage: "chart.bar")
+                        }
+                        if state.frequentlyOpenedEnabled || state.soundsEnabled {
+                            Divider()
+                            Button(role: .destructive) {
+                                isForgetConfirmationPresented = true
+                            } label: {
+                                Label("Turn off and forget", systemImage: "trash")
+                            }
                         }
                     } label: {
                         Image(systemName: "ellipsis.circle")
@@ -180,6 +196,18 @@ struct LivingOfficeView: View {
                         .environmentObject(state)
                 }
             }
+            .confirmationDialog(
+                NativeLocalFeatureCopy.forgetConfirmationTitle,
+                isPresented: $isForgetConfirmationPresented,
+                titleVisibility: .visible
+            ) {
+                Button("Turn off and forget", role: .destructive) {
+                    state.turnOffAndForgetLocalFeatures()
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text(NativeLocalFeatureCopy.forgetConfirmationMessage)
+            }
         }
     }
 
@@ -221,6 +249,11 @@ struct LivingOfficeView: View {
                         pressureState: state.pressureLoadState,
                         onSelectCounter: { destination = .workload($0) })
                         .environmentObject(state)
+                    if let untouchedLongest {
+                        Text("Untouched longest among tasks with loaded event times: “\(untouchedLongest.request.title)” · last event \(HumanTimeFormatter.label(untouchedLongest.lastEventAt))")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                     if isListMode {
                         officeSections
                     } else {
@@ -356,6 +389,7 @@ struct LivingOfficeView: View {
                                 isListMode: isListMode,
                                 focusedOccupantID: focusedOccupant?.id,
                                 documentStacks: documentPlacement.byOccupantID,
+                                focusRecordForDesk: { state.focusRecord(for: .desk($0.id)) },
                                 onSelect: selectAgent,
                                 onNeedsAttention: { destination = .triage },
                                 onSelectDocument: { destination = .provenance($0) })
@@ -491,6 +525,7 @@ struct LivingOfficeView: View {
             isDemo: state.source == .demo,
             isDimmed: focusedOccupant?.id != nil && focusedOccupant?.id != occupant.id,
             documentStack: documentPlacement.byOccupantID[occupant.id],
+            frequentlyOpenedRecord: state.focusRecord(for: .desk(occupant.id)),
             action: { selectAgent(occupant) },
             onNeedsAttention: { destination = .triage },
             onSelectDocument: { destination = .provenance($0) })
@@ -501,6 +536,7 @@ struct LivingOfficeView: View {
     }
 
     private func selectAgent(_ occupant: LivingOfficeOccupant) {
+        state.recordFrequentlyOpenedFocus(.desk(occupant.id))
         focusedOccupantID = occupant.id
         destination = .agent(occupant)
     }

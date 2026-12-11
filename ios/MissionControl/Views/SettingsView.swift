@@ -35,6 +35,8 @@ struct SettingsView: View {
                     }
                 }
 
+                NativeLocalFeaturesSection()
+
                 Section("Data source") {
                     sourceRow(title: "Demo", subtitle: "Demo data — not your real board", isSelected: state.source == .demo) {
                         state.selectDemo()
