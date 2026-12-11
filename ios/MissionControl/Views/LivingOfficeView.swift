@@ -182,16 +182,6 @@ struct LivingOfficeView: View {
                         .buttonStyle(.plain)
                         .accessibilityHint("Opens the list of tasks waiting on you.")
                     }
-                    if let focusedOccupant {
-                        DraftingFloorFocusCard(
-                            task: focusedOccupant.representativeTask,
-                            links: DraftingFloorLinks.derive(
-                                detail: focusedOccupant.representativeTask
-                                    .flatMap { state.taskDetailStates[$0.id]?.detail },
-                                requests: state.requests),
-                            onClear: { focusedOccupantID = nil })
-                            .environmentObject(state)
-                    }
                     if isListMode {
                         officeSections
                     } else {
@@ -279,6 +269,17 @@ struct LivingOfficeView: View {
 
     private var officeSections: some View {
         VStack(alignment: .leading, spacing: 14) {
+            if let focusedOccupant {
+                DraftingFloorFocusCard(
+                    task: focusedOccupant.representativeTask,
+                    links: DraftingFloorLinks.derive(
+                        detail: focusedOccupant.representativeTask
+                            .flatMap { state.taskDetailStates[$0.id]?.detail },
+                        requests: state.requests),
+                    onClear: { focusedOccupantID = nil })
+                    .environmentObject(state)
+            }
+
             if let orchestrator = floor.orchestrator {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Orchestrator room")
