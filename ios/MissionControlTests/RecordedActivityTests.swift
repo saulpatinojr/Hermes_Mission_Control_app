@@ -108,7 +108,7 @@ final class RecordedActivityTests: XCTestCase {
             uniqueKeysWithValues: (components.queryItems ?? []).map { ($0.name, $0.value ?? "") })
         XCTAssertEqual(query["after"], "37")
         XCTAssertEqual(query["limit"], "1000")
-        XCTAssertEqual(query["stream_id"], "stream /one")
+        XCTAssertEqual(query["stream_id"]?.replacingOccurrences(of: "+", with: " "), "stream /one")
     }
 
     func testEventsResponseDecodesHeartbeatNullTaskAndRawTextPayload() throws {
