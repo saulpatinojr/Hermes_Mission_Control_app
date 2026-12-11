@@ -4,15 +4,10 @@ struct LivingOfficeAgentDetailSheet: View {
     @EnvironmentObject private var state: AppState
     @Environment(\.dismiss) private var dismiss
     let occupant: LivingOfficeOccupant
+    let recentWork: AgentRecentWork
 
     private var displayName: String {
         occupant.card.callsign.map(NativeHumanCopy.agentDisplayName) ?? occupant.card.displayName
-    }
-
-    private var recentWork: AgentRecentWork {
-        AgentRecentWork.derive(
-            profileName: occupant.card.callsign ?? occupant.card.displayName,
-            requests: state.requests)
     }
 
     var body: some View {

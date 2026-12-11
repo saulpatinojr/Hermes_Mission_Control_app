@@ -10,84 +10,16 @@ struct LivingOfficeView: View {
     @State private var isListMode = false
     @State private var standbyExpanded = false
     @State private var focusedOccupantID: String?
-    @State private var floorScale: CGFloat = 1
-    @State private var floorScaleBase: CGFloat = 1
-    @State private var floorOffset = CGSize.zero
-    @State private var floorOffsetBase = CGSize.zero
-
-    private var cards: [AgentRosterCard] {
-        AgentRoster.makeCards(
-            agents: state.agents,
-            requests: state.requests,
-            isDemo: state.source == .demo)
-    }
-
-    private var office: LivingOfficeSnapshot {
-        LivingOfficeSnapshot.derive(cards: cards, requests: state.requests)
-    }
-
-    private var floor: DraftingFloorSnapshot {
-        DraftingFloorSnapshot.derive(office: office, requests: state.requests)
-    }
-
-    private var eventsLoaded: Bool {
-        state.source != .demo && hasLoaded(state.notificationsFeed.status)
-    }
-
-    private var outputsLoaded: Bool {
-        state.source != .demo && hasLoaded(state.outputsFeed.status)
-    }
-
-    private var pulse: LivingOfficePulse {
-        LivingOfficePulse.derive(
-            requests: state.requests,
-            events: eventsLoaded ? state.boardEvents : [],
-            outputs: outputsLoaded ? state.boardOutputs : [],
-            eventsLoaded: eventsLoaded,
-            outputsLoaded: outputsLoaded)
-    }
-
-    private var workload: NativeWorkloadSnapshot {
-        NativeWorkloadSnapshot.derive(
-            requests: state.requests,
-            events: eventsLoaded ? state.boardEvents : [],
-            eventsLoaded: eventsLoaded)
-    }
-
-    private var documentPlacement: OfficeDocumentPlacement {
-        OfficeDocumentPlacement.derive(
-            outputs: state.boardOutputs,
-            cards: cards,
-            outputsLoaded: outputsLoaded,
-            outputsAllowed: state.capabilities.outputs.list,
-            isDemo: state.source == .demo)
-    }
-
-    private var exception: DraftingFloorException {
-        DraftingFloorException.derive(
-            requests: state.requests,
-            events: eventsLoaded ? state.boardEvents : [],
-            eventsLoaded: eventsLoaded)
-    }
-
-    private var untouchedLongest: NativeUntouchedActivityItem? {
-        NativeUntouchedActivity.longest(
-            requests: state.requests,
-            events: eventsLoaded ? state.boardEvents : [],
-            eventsLoaded: eventsLoaded)
-    }
+    @State private var floorViewportState = LivingOfficeFloorViewportState()
 
     private var hasBoardSnapshot: Bool {
         state.source == .demo || state.fetchedAt != nil || !state.requests.isEmpty
     }
 
-    private var focusedOccupant: LivingOfficeOccupant? {
-        office.occupants.first { $0.id == focusedOccupantID }
-    }
-
     var body: some View {
+        let model = state.officeScreenModel()
         NavigationStack {
-            officeContent
+            officeContent(model: model)
             .navigationTitle("Office")
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
@@ -148,7 +80,7 @@ struct LivingOfficeView: View {
             .task { await loadOfficeFeeds() }
             .onChange(of: state.source) { _, _ in
                 focusedOccupantID = nil
-                resetFloorViewport()
+                floorViewportState.reset()
                 Task { await loadOfficeFeeds() }
             }
             .onChange(of: state.capabilities.execution.events) { _, _ in
@@ -171,13 +103,15 @@ struct LivingOfficeView: View {
                         InsightsView().environmentObject(state)
                     }
                 case .agent(let occupant):
-                    LivingOfficeAgentDetailSheet(occupant: occupant)
+                    LivingOfficeAgentDetailSheet(
+                        occupant: occupant,
+                        recentWork: model.roster.recentWork(for: occupant.card))
                         .environmentObject(state)
                 case .triage:
                     DraftingFloorTriageSheet()
                         .environmentObject(state)
                 case .inTray:
-                    DraftingFloorInTraySheet(tasks: floor.unassignedTasks)
+                    DraftingFloorInTraySheet(tasks: model.floor.unassignedTasks)
                         .environmentObject(state)
                 case .workload(let counter):
                     WorkloadTaskListSheet(counter: counter)
@@ -191,8 +125,8 @@ struct LivingOfficeView: View {
                 case .planSimulation:
                     PlanSimulationView(
                         requests: state.requests,
-                        events: eventsLoaded ? state.boardEvents : [],
-                        eventsLoaded: eventsLoaded)
+                        events: model.eventsLoaded ? state.boardEvents : [],
+                        eventsLoaded: model.eventsLoaded)
                         .environmentObject(state)
                 }
             }
@@ -212,30 +146,30 @@ struct LivingOfficeView: View {
     }
 
     @ViewBuilder
-    private var officeContent: some View {
+    private func officeContent(model: NativeOfficeScreenModel) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 if state.source == .demo {
                     demoNotice
                 }
                 if hasBoardSnapshot {
-                    LivingOfficePulseCard(pulse: pulse) {
+                    LivingOfficePulseCard(pulse: model.pulse) {
                         destination = .triage
                     }
-                    if let sentence = exception.sentence {
+                    if let sentence = model.exception.sentence {
                         Button {
                             destination = .triage
                         } label: {
                             Label(
                                 sentence,
-                                systemImage: exception.level == .trouble
+                                systemImage: model.exception.level == .trouble
                                     ? "exclamationmark.triangle.fill"
                                     : "hand.raised.fill")
                                 .font(.subheadline.bold())
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(12)
                                 .background(
-                                    exception.level == .trouble
+                                    model.exception.level == .trouble
                                         ? Color.red.opacity(0.12)
                                         : Color.orange.opacity(0.13),
                                     in: RoundedRectangle(cornerRadius: 12))
@@ -244,20 +178,20 @@ struct LivingOfficeView: View {
                         .accessibilityHint("Opens the list of tasks waiting on you.")
                     }
                     NativeWorkloadCard(
-                        workload: workload,
+                        workload: model.workload,
                         pressure: state.pressureSnapshot,
                         pressureState: state.pressureLoadState,
                         onSelectCounter: { destination = .workload($0) })
                         .environmentObject(state)
-                    if let untouchedLongest {
+                    if let untouchedLongest = model.untouchedLongest {
                         Text("Untouched longest among tasks with loaded event times: “\(untouchedLongest.request.title)” · last event \(HumanTimeFormatter.label(untouchedLongest.lastEventAt))")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                     if isListMode {
-                        officeSections
+                        officeSections(model: model)
                     } else {
-                        floorCanvas
+                        floorCanvas(model: model)
                     }
                 } else if state.isRefreshing {
                     ProgressView("Loading the board…")
@@ -306,40 +240,24 @@ struct LivingOfficeView: View {
         colorScheme == .dark ? Color.white.opacity(0.055) : Color.white.opacity(0.72)
     }
 
-    private var floorCanvas: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("The office floor")
-                    .font(.title3.bold())
-                Spacer()
-                Button("Reset view") { resetFloorViewport() }
-                    .font(.caption)
+    private func floorCanvas(model: NativeOfficeScreenModel) -> some View {
+        LivingOfficeFloorViewport(viewportState: floorViewportState) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text("The office floor")
+                        .font(.title3.bold())
+                    Spacer()
+                    Button("Reset view") { floorViewportState.reset() }
+                        .font(.caption)
+                }
+                officeSections(model: model)
             }
-            officeSections
         }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            colorScheme == .dark
-                ? Color(red: 0.13, green: 0.16, blue: 0.21)
-                : Color(red: 0.88, green: 0.91, blue: 0.94),
-            in: RoundedRectangle(cornerRadius: 20))
-        .overlay {
-            RoundedRectangle(cornerRadius: 20)
-                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
-        }
-        .scaleEffect(floorScale)
-        .offset(floorOffset)
-        .gesture(panGesture)
-        .simultaneousGesture(zoomGesture)
-        .simultaneousGesture(
-            TapGesture(count: 2).onEnded {
-                resetFloorViewport()
-            })
-        .accessibilityHint("Drag to move the floor, pinch to zoom, or double-tap to reset.")
     }
 
-    private var officeSections: some View {
+    private func officeSections(model: NativeOfficeScreenModel) -> some View {
+        let floor = model.floor
+        let focusedOccupant = model.occupant(id: focusedOccupantID)
         VStack(alignment: .leading, spacing: 14) {
             if let focusedOccupant {
                 DraftingFloorFocusCard(
@@ -359,7 +277,7 @@ struct LivingOfficeView: View {
                     Text("A separate room for the orchestrator.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                    deskCollection([orchestrator])
+                    deskCollection([orchestrator], model: model, focusedOccupant: focusedOccupant)
                 }
                 .padding(14)
                 .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18))
@@ -385,10 +303,10 @@ struct LivingOfficeView: View {
                                 summary: area.summary,
                                 occupants: area.occupants,
                                 reducedMotion: reduceMotion,
-                                isDemo: state.source == .demo,
+                                isDemo: model.isDemo,
                                 isListMode: isListMode,
                                 focusedOccupantID: focusedOccupant?.id,
-                                documentStacks: documentPlacement.byOccupantID,
+                                documentStacks: model.documentPlacement.byOccupantID,
                                 focusRecordForDesk: { state.focusRecord(for: .desk($0.id)) },
                                 onSelect: selectAgent,
                                 onNeedsAttention: { destination = .triage },
@@ -405,14 +323,17 @@ struct LivingOfficeView: View {
                              : "These active profiles have no roster team recorded.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                        deskCollection(floor.alsoHereActive)
+                        deskCollection(
+                            floor.alsoHereActive,
+                            model: model,
+                            focusedOccupant: focusedOccupant)
                     }
                     .padding(14)
                     .background(areaBackground, in: RoundedRectangle(cornerRadius: 16))
                 }
             }
 
-            if !floor.unassignedTasks.isEmpty || !documentPlacement.inTray.isEmpty {
+            if !floor.unassignedTasks.isEmpty || !model.documentPlacement.inTray.isEmpty {
                 VStack(alignment: .leading, spacing: 9) {
                     Text("In-tray")
                         .font(.headline)
@@ -430,7 +351,7 @@ struct LivingOfficeView: View {
                     }
                     OfficeDocumentMarkerList(
                         title: "Documents without a matching profile",
-                        outputs: documentPlacement.inTray,
+                        outputs: model.documentPlacement.inTray,
                         remainingCount: 0,
                         onSelect: { destination = .provenance($0) })
                 }
@@ -438,19 +359,22 @@ struct LivingOfficeView: View {
                 .background(Color.accentColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 14))
             }
 
-            standbyArea
+            standbyArea(model: model, focusedOccupant: focusedOccupant)
         }
     }
 
     @ViewBuilder
-    private var standbyArea: some View {
-        let allStandby = floor.standby + floor.alsoHereStandby
+    private func standbyArea(
+        model: NativeOfficeScreenModel,
+        focusedOccupant: LivingOfficeOccupant?
+    ) -> some View {
+        let allStandby = model.floor.standby + model.floor.alsoHereStandby
         if !allStandby.isEmpty {
             if horizontalSizeClass == .compact {
                 DisclosureGroup(
                     "\(allStandby.count) in standby",
                     isExpanded: $standbyExpanded) {
-                        standbyContents
+                        standbyContents(model: model, focusedOccupant: focusedOccupant)
                     }
                     .padding(14)
                     .background(areaBackground, in: RoundedRectangle(cornerRadius: 16))
@@ -458,7 +382,7 @@ struct LivingOfficeView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Standby")
                         .font(.title3.bold())
-                    standbyContents
+                    standbyContents(model: model, focusedOccupant: focusedOccupant)
                 }
                 .padding(14)
                 .background(areaBackground, in: RoundedRectangle(cornerRadius: 16))
@@ -466,22 +390,31 @@ struct LivingOfficeView: View {
         }
     }
 
-    private var standbyContents: some View {
+    private func standbyContents(
+        model: NativeOfficeScreenModel,
+        focusedOccupant: LivingOfficeOccupant?
+    ) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            ForEach(floor.teamSummaries.filter {
+            ForEach(model.floor.teamSummaries.filter {
                 $0.runningCount + $0.blockedCount + $0.reviewCount + $0.queuedCount == 0
             }) { summary in
                 Text("\(summary.team) · \(summary.doneForNowCount) done for now · \(summary.idleCount) with nothing assigned")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            if !floor.standby.isEmpty {
-                deskCollection(floor.standby)
+            if !model.floor.standby.isEmpty {
+                deskCollection(
+                    model.floor.standby,
+                    model: model,
+                    focusedOccupant: focusedOccupant)
             }
-            if !floor.alsoHereStandby.isEmpty {
+            if !model.floor.alsoHereStandby.isEmpty {
                 Text(state.source == .demo ? "Demo agents" : "Also here")
                     .font(.headline)
-                deskCollection(floor.alsoHereStandby)
+                deskCollection(
+                    model.floor.alsoHereStandby,
+                    model: model,
+                    focusedOccupant: focusedOccupant)
             }
         }
     }
@@ -502,29 +435,37 @@ struct LivingOfficeView: View {
     }
 
     @ViewBuilder
-    private func deskCollection(_ occupants: [LivingOfficeOccupant]) -> some View {
+    private func deskCollection(
+        _ occupants: [LivingOfficeOccupant],
+        model: NativeOfficeScreenModel,
+        focusedOccupant: LivingOfficeOccupant?
+    ) -> some View {
         if isListMode {
             LazyVStack(spacing: 10) {
                 ForEach(occupants) { occupant in
-                    desk(occupant)
+                    desk(occupant, model: model, focusedOccupant: focusedOccupant)
                 }
             }
         } else {
             LazyVGrid(columns: deskColumns, alignment: .leading, spacing: 12) {
                 ForEach(occupants) { occupant in
-                    desk(occupant)
+                    desk(occupant, model: model, focusedOccupant: focusedOccupant)
                 }
             }
         }
     }
 
-    private func desk(_ occupant: LivingOfficeOccupant) -> some View {
+    private func desk(
+        _ occupant: LivingOfficeOccupant,
+        model: NativeOfficeScreenModel,
+        focusedOccupant: LivingOfficeOccupant?
+    ) -> some View {
         LivingOfficeDesk(
             occupant: occupant,
             reduceMotion: reduceMotion,
-            isDemo: state.source == .demo,
+            isDemo: model.isDemo,
             isDimmed: focusedOccupant?.id != nil && focusedOccupant?.id != occupant.id,
-            documentStack: documentPlacement.byOccupantID[occupant.id],
+            documentStack: model.documentPlacement.byOccupantID[occupant.id],
             frequentlyOpenedRecord: state.focusRecord(for: .desk(occupant.id)),
             action: { selectAgent(occupant) },
             onNeedsAttention: { destination = .triage },
@@ -541,52 +482,100 @@ struct LivingOfficeView: View {
         destination = .agent(occupant)
     }
 
+    private func loadOfficeFeeds(force: Bool = false) async {
+        await state.loadAgents(force: force)
+        guard state.source != .demo else { return }
+        await state.loadBoardEvents(force: force)
+        await state.loadBoardOutputs(force: force)
+        await state.loadPressure(force: force)
+    }
+
+    private func refreshOffice() async {
+        await state.refresh()
+        await loadOfficeFeeds(force: true)
+    }
+}
+
+private struct LivingOfficeFloorViewport<Content: View>: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject var viewportState: LivingOfficeFloorViewportState
+
+    let content: Content
+
+    init(
+        viewportState: LivingOfficeFloorViewportState,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.viewportState = viewportState
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            content
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            colorScheme == .dark
+                ? Color(red: 0.13, green: 0.16, blue: 0.21)
+                : Color(red: 0.88, green: 0.91, blue: 0.94),
+            in: RoundedRectangle(cornerRadius: 20))
+        .overlay {
+            RoundedRectangle(cornerRadius: 20)
+                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
+        }
+        .scaleEffect(viewportState.scale)
+        .offset(viewportState.offset)
+        .gesture(panGesture)
+        .simultaneousGesture(zoomGesture)
+        .simultaneousGesture(
+            TapGesture(count: 2).onEnded {
+                viewportState.reset()
+            })
+        .accessibilityHint("Drag to move the floor, pinch to zoom, or double-tap to reset.")
+    }
+
     private var panGesture: some Gesture {
         DragGesture(minimumDistance: 8)
             .onChanged { value in
-                floorOffset = CGSize(
-                    width: floorOffsetBase.width + value.translation.width,
-                    height: floorOffsetBase.height + value.translation.height)
+                viewportState.offset = CGSize(
+                    width: viewportState.offsetBase.width + value.translation.width,
+                    height: viewportState.offsetBase.height + value.translation.height)
             }
             .onEnded { _ in
-                floorOffsetBase = floorOffset
+                viewportState.offsetBase = viewportState.offset
             }
     }
 
     private var zoomGesture: some Gesture {
         MagnifyGesture()
             .onChanged { value in
-                floorScale = min(1.8, max(0.72, floorScaleBase * value.magnification))
+                viewportState.scale = min(
+                    1.8,
+                    max(0.72, viewportState.scaleBase * value.magnification))
             }
             .onEnded { _ in
-                floorScaleBase = floorScale
+                viewportState.scaleBase = viewportState.scale
             }
     }
 
-    private func resetFloorViewport() {
-        floorScale = 1
-        floorScaleBase = 1
-        floorOffset = .zero
-        floorOffsetBase = .zero
-    }
+}
 
-    private func hasLoaded(_ status: NativeFeedStatus) -> Bool {
-        status == .live || status == .cached || status == .demo
-    }
+private final class LivingOfficeFloorViewportState: ObservableObject {
+    @Published var scale: CGFloat = 1
+    @Published var scaleBase: CGFloat = 1
+    @Published var offset = CGSize.zero
+    @Published var offsetBase = CGSize.zero
 
-    private func loadOfficeFeeds() async {
-        await state.loadAgents()
-        guard state.source != .demo else { return }
-        await state.loadBoardEvents()
-        await state.loadBoardOutputs()
-        await state.loadPressure()
-    }
-
-    private func refreshOffice() async {
-        await state.refresh()
-        await loadOfficeFeeds()
+    func reset() {
+        scale = 1
+        scaleBase = 1
+        offset = .zero
+        offsetBase = .zero
     }
 }
+
 private enum LivingOfficeDestination: Identifiable {
     case roster
     case insights

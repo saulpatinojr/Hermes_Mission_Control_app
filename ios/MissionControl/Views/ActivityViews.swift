@@ -4,14 +4,8 @@ struct AgentsView: View {
     @EnvironmentObject private var state: AppState
     @State private var selectedAgent: AgentRosterCard?
 
-    private var rosterCards: [AgentRosterCard] {
-        AgentRoster.makeCards(
-            agents: state.agents,
-            requests: state.requests,
-            isDemo: state.source == .demo)
-    }
-
     var body: some View {
+        let roster = state.rosterScreenModel()
         NavigationStack {
             List {
                 Section {
@@ -31,7 +25,7 @@ struct AgentsView: View {
                 }
                 Section(state.source == .demo ? "Sample profiles" : "Agent roster") {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 138), spacing: 10)], alignment: .leading, spacing: 10) {
-                        ForEach(rosterCards) { card in
+                        ForEach(roster.cards) { card in
                             rosterCardLink(card)
                         }
                     }
@@ -83,7 +77,7 @@ struct AgentsView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
-                        Task { await state.loadAgents() }
+                        Task { await state.loadAgents(force: true) }
                     } label: {
                         Image(systemName: "arrow.clockwise")
                     }
@@ -94,9 +88,11 @@ struct AgentsView: View {
             .onChange(of: state.source) { _, _ in
                 Task { await state.loadAgents() }
             }
-            .refreshable { await state.loadAgents() }
+            .refreshable { await state.loadAgents(force: true) }
             .sheet(item: $selectedAgent) { card in
-                AgentRosterDetailSheet(card: card)
+                AgentRosterDetailSheet(
+                    card: card,
+                    recentWork: state.rosterScreenModel().recentWork(for: card))
                 .environmentObject(state)
             }
         }
@@ -177,12 +173,7 @@ private struct AgentRosterDetailSheet: View {
     @EnvironmentObject private var state: AppState
     @Environment(\.dismiss) private var dismiss
     let card: AgentRosterCard
-
-    private var recentWork: AgentRecentWork {
-        AgentRecentWork.derive(
-            profileName: card.callsign ?? card.displayName,
-            requests: state.requests)
-    }
+    let recentWork: AgentRecentWork
 
     var body: some View {
         NavigationStack {
@@ -373,7 +364,7 @@ struct NotificationsView: View {
                         .accessibilityLabel("Recorded activity")
                     }
                     Button {
-                        Task { await state.loadBoardEvents() }
+                        Task { await state.loadBoardEvents(force: true) }
                     } label: {
                         Image(systemName: "arrow.clockwise")
                     }
@@ -401,7 +392,7 @@ struct NotificationsView: View {
                 }
             }
             .refreshable {
-                await state.loadBoardEvents()
+                await state.loadBoardEvents(force: true)
                 state.markNotificationsRead()
             }
         }

@@ -11,16 +11,39 @@ import Foundation
 ///   and flags a different id as a mismatch, which disables writes.
 @MainActor
 final class AppState: ObservableObject {
-    @Published private(set) var registry: EnvironmentRegistry
-    @Published private(set) var source: DataSource
+    @Published private(set) var registry: EnvironmentRegistry {
+        didSet {
+            if oldValue != registry { invalidateOfficeScreenModel() }
+        }
+    }
+    @Published private(set) var source: DataSource {
+        didSet {
+            if oldValue != source {
+                invalidateRosterScreenModel()
+                invalidateOfficeScreenModel()
+            }
+        }
+    }
     @Published private(set) var appearance: AppAppearance
     @Published private(set) var frequentlyOpenedEnabled = false
     @Published private(set) var soundsEnabled = false
     @Published private(set) var frequentlyOpenedRecords: [String: NativeFocusRecord] = [:]
 
-    @Published private(set) var requests: [HermesRequest] = []
+    @Published private(set) var requests: [HermesRequest] = [] {
+        didSet {
+            if oldValue != requests {
+                invalidateRosterScreenModel()
+                invalidateOfficeScreenModel()
+                invalidateBoardScreenModel()
+            }
+        }
+    }
     @Published private(set) var connection: ConnectionState = .offline
-    @Published private(set) var identityState: IdentityState = .unverified
+    @Published private(set) var identityState: IdentityState = .unverified {
+        didSet {
+            if oldValue != identityState { invalidateOfficeScreenModel() }
+        }
+    }
     @Published private(set) var bridgeIdentity: BridgeIdentity?
     @Published private(set) var fetchedAt: String?
     @Published private(set) var statusDetail: String = "No board data has been loaded."
@@ -29,9 +52,19 @@ final class AppState: ObservableObject {
     @Published private(set) var writeNotice: String?
     @Published private(set) var writeError: String?
     @Published private(set) var taskDetailStates: [String: NativeTaskDetailState] = [:]
-    @Published private(set) var boardOutputs: [HermesOutput] = []
+    @Published private(set) var boardOutputs: [HermesOutput] = [] {
+        didSet {
+            if oldValue != boardOutputs { invalidateOfficeScreenModel() }
+        }
+    }
     @Published private(set) var outputsNextBefore: String?
-    @Published private(set) var outputsFeed = NativeFeedState(status: .offline, fetchedAt: nil, error: nil)
+    @Published private(set) var outputsFeed = NativeFeedState(status: .offline, fetchedAt: nil, error: nil) {
+        didSet {
+            if hasLoaded(oldValue.status) != hasLoaded(outputsFeed.status) {
+                invalidateOfficeScreenModel()
+            }
+        }
+    }
     @Published private(set) var isLoadingOutputs = false
     @Published private(set) var outputContents: [String: HermesOutputContent] = [:]
     @Published private(set) var outputErrors: [String: String] = [:]
@@ -47,18 +80,40 @@ final class AppState: ObservableObject {
     @Published private(set) var recordedActivitySupport: RecordedActivitySupport = .unchecked
     @Published private(set) var recordedActivityLoadState: RecordedActivityLoadState = .idle
     @Published private(set) var recordedActivityMessage: String?
-    @Published private(set) var boardEvents: [HermesBoardEvent] = []
+    @Published private(set) var boardEvents: [HermesBoardEvent] = [] {
+        didSet {
+            if oldValue != boardEvents {
+                invalidateOfficeScreenModel()
+                invalidateBoardScreenModel()
+            }
+        }
+    }
     @Published private(set) var notifications: [HermesNotification] = []
     @Published private(set) var notificationsNextBefore: String?
-    @Published private(set) var notificationsFeed = NativeFeedState(status: .offline, fetchedAt: nil, error: nil)
+    @Published private(set) var notificationsFeed = NativeFeedState(status: .offline, fetchedAt: nil, error: nil) {
+        didSet {
+            if hasLoaded(oldValue.status) != hasLoaded(notificationsFeed.status) {
+                invalidateOfficeScreenModel()
+                invalidateBoardScreenModel()
+            }
+        }
+    }
     @Published private(set) var notificationsUnreadCount = 0
     @Published private(set) var isLoadingNotifications = false
-    @Published private(set) var agents: [HermesAgent] = []
+    @Published private(set) var agents: [HermesAgent] = [] {
+        didSet {
+            if oldValue != agents {
+                invalidateRosterScreenModel()
+                invalidateOfficeScreenModel()
+            }
+        }
+    }
     @Published private(set) var agentsFeed = NativeFeedState(status: .offline, fetchedAt: nil, error: nil)
     @Published private(set) var isLoadingAgents = false
     @Published private(set) var isVerifyingReads = false
     @Published private(set) var readVerificationReport: NativeReadVerificationReport?
     @Published private(set) var eventStreamState: EventStreamState = .off
+    private(set) var eventStreamStateAssignmentCount = 0
 
     private let store = RegistryStore()
     private let appearanceStore: AppearancePreferenceStore
@@ -66,6 +121,12 @@ final class AppState: ObservableObject {
     private let notificationCursors = NotificationCursorStore()
     private let eventStreamCursors = EventStreamCursorStore()
     private let eventStreamTransport: EventStreamTransport
+    private var rosterDataRevision: UInt64 = 0
+    private var officeDataRevision: UInt64 = 0
+    private var boardDataRevision: UInt64 = 0
+    private var rosterModelCache = RevisionedModelCache<UInt64, AgentRosterScreenModel>()
+    private var officeModelCache = RevisionedModelCache<UInt64, NativeOfficeScreenModel>()
+    private var boardModelCache = RevisionedModelCache<NativeBoardModelCacheKey, NativeBoardScreenModel>()
     private var eventStreamTask: Task<Void, Never>?
     private var fallbackRefreshTask: Task<Void, Never>?
     private var quietBoardRefreshTask: Task<Void, Never>?
@@ -296,12 +357,12 @@ final class AppState: ObservableObject {
         identityState = .unverified
         bridgeIdentity = nil
         if let cached = store.loadCachedBoard(environmentId: id) {
-            requests = cached.requests
+            if requests != cached.requests { requests = cached.requests }
             fetchedAt = cached.fetchedAt
             connection = .cached
             statusDetail = "Showing the last board saved for \(entry.name)."
         } else {
-            requests = []
+            if !requests.isEmpty { requests = [] }
             fetchedAt = nil
             connection = .offline
             statusDetail = "We couldn't reach \(entry.name), and no board has been saved yet."
@@ -356,7 +417,7 @@ final class AppState: ObservableObject {
                 identityState = .unverified
                 bridgeIdentity = nil
                 connection = .offline
-                requests = []
+                if !requests.isEmpty { requests = [] }
                 fetchedAt = nil
             }
         }
@@ -418,8 +479,14 @@ final class AppState: ObservableObject {
     func recordFrequentlyOpenedFocus(_ target: NativeFocusTarget) {
         guard frequentlyOpenedEnabled,
               let environmentID = NativeLocalFeatureScope.environmentID(for: source) else { return }
-        localFeatureStore.recordFocus(target, environmentID: environmentID, at: nowStamp())
-        frequentlyOpenedRecords = localFeatureStore.records(environmentID: environmentID)
+        if let updated = localFeatureStore.recordFocus(
+            target,
+            environmentID: environmentID,
+            at: nowStamp(),
+            isEnabled: frequentlyOpenedEnabled,
+            currentRecords: frequentlyOpenedRecords) {
+            frequentlyOpenedRecords = updated
+        }
     }
 
     func focusRecord(for target: NativeFocusTarget) -> NativeFocusRecord? {
@@ -490,7 +557,7 @@ final class AppState: ObservableObject {
             guard capabilityVerificationConfigurationIsCurrent(
                 environmentID: scope, bridgeUrl: bridgeUrl, token: token, identityID: expectedIdentityID) else { return }
             probeRequests = fetched
-            requests = fetched
+            if requests != fetched { requests = fetched }
             connection = .live
             let stamp = nowStamp()
             fetchedAt = stamp
@@ -507,7 +574,7 @@ final class AppState: ObservableObject {
             let fetched = try await client.listAgents(token: token, requests: probeRequests)
             guard capabilityVerificationConfigurationIsCurrent(
                 environmentID: scope, bridgeUrl: bridgeUrl, token: token, identityID: expectedIdentityID) else { return }
-            agents = fetched
+            if agents != fetched { agents = fetched }
             agentsFeed = NativeFeedState(status: .live, fetchedAt: nowStamp(), error: nil)
             probeResults.append(.init(probe: .agents, outcome: .passed("The agents route returned a valid response.")))
         } catch {
@@ -554,16 +621,18 @@ final class AppState: ObservableObject {
             verifiedAt: nowStamp())
         store.saveRegistry(registry)
         if !report.eventsAvailable {
-            boardEvents = []
-            notifications = []
+            if !boardEvents.isEmpty { boardEvents = [] }
+            if !notifications.isEmpty { notifications = [] }
             notificationsNextBefore = nil
             notificationsUnreadCount = 0
-            notificationsFeed = NativeFeedState(status: .capabilityOff, fetchedAt: nil, error: nil)
+            let disabledFeed = NativeFeedState(status: .capabilityOff, fetchedAt: nil, error: nil)
+            if notificationsFeed != disabledFeed { notificationsFeed = disabledFeed }
         }
         if !report.outputsAvailable {
-            boardOutputs = []
+            if !boardOutputs.isEmpty { boardOutputs = [] }
             outputsNextBefore = nil
-            outputsFeed = NativeFeedState(status: .capabilityOff, fetchedAt: nil, error: nil)
+            let disabledFeed = NativeFeedState(status: .capabilityOff, fetchedAt: nil, error: nil)
+            if outputsFeed != disabledFeed { outputsFeed = disabledFeed }
             outputContents = [:]
             outputErrors = [:]
         }
@@ -617,6 +686,78 @@ final class AppState: ObservableObject {
         return activeEnvironment?.id ?? "demo"
     }
 
+    var rosterScreenDerivationCount: Int { rosterModelCache.derivationCount }
+    var officeScreenDerivationCount: Int { officeModelCache.derivationCount }
+    var boardScreenDerivationCount: Int { boardModelCache.derivationCount }
+
+    func rosterScreenModel() -> AgentRosterScreenModel {
+        let currentAgents = agents
+        let currentRequests = requests
+        let isDemo = source == .demo
+        return rosterModelCache.value(for: rosterDataRevision) {
+            AgentRosterScreenModel.derive(
+                agents: currentAgents,
+                requests: currentRequests,
+                isDemo: isDemo)
+        }
+    }
+
+    func officeScreenModel() -> NativeOfficeScreenModel {
+        let roster = rosterScreenModel()
+        let currentRequests = requests
+        let currentEvents = boardEvents
+        let currentOutputs = boardOutputs
+        let currentSourceIsDemo = source == .demo
+        let eventsLoaded = !currentSourceIsDemo && hasLoaded(notificationsFeed.status)
+        let outputsLoaded = !currentSourceIsDemo && hasLoaded(outputsFeed.status)
+        let outputsAllowed = capabilities.outputs.list
+        return officeModelCache.value(for: officeDataRevision) {
+            NativeOfficeScreenModel.derive(
+                roster: roster,
+                requests: currentRequests,
+                events: eventsLoaded ? currentEvents : [],
+                outputs: currentOutputs,
+                eventsLoaded: eventsLoaded,
+                outputsLoaded: outputsLoaded,
+                outputsAllowed: outputsAllowed,
+                isDemo: currentSourceIsDemo)
+        }
+    }
+
+    func boardScreenModel(filters: BoardTaskFilters) -> NativeBoardScreenModel {
+        let key = NativeBoardModelCacheKey(revision: boardDataRevision, filters: filters)
+        let currentRequests = requests
+        let currentEvents = boardEvents
+        let eventsAvailable: Bool
+        switch notificationsFeed.status {
+        case .live, .cached, .demo: eventsAvailable = true
+        case .offline, .capabilityOff: eventsAvailable = false
+        }
+        return boardModelCache.value(for: key) {
+            NativeBoardScreenModel.derive(
+                requests: currentRequests,
+                events: currentEvents,
+                eventsAvailable: eventsAvailable,
+                filters: filters)
+        }
+    }
+
+    private func hasLoaded(_ status: NativeFeedStatus) -> Bool {
+        status == .live || status == .cached || status == .demo
+    }
+
+    private func invalidateRosterScreenModel() {
+        rosterDataRevision &+= 1
+    }
+
+    private func invalidateOfficeScreenModel() {
+        officeDataRevision &+= 1
+    }
+
+    private func invalidateBoardScreenModel() {
+        boardDataRevision &+= 1
+    }
+
     private func nativeReadConfiguration(requiresOutputList: Bool) -> NativeReadConfiguration? {
         guard case .environment(let environmentID) = source,
               let entry = registry.entry(id: environmentID),
@@ -663,18 +804,21 @@ final class AppState: ObservableObject {
         refreshLocalFeatureScope()
         clearArgonReadData()
         taskDetailStates = [:]
-        boardOutputs = []
+        if !boardOutputs.isEmpty { boardOutputs = [] }
         outputsNextBefore = nil
-        outputsFeed = NativeFeedState(status: .offline, fetchedAt: nil, error: nil)
+        let offlineOutputs = NativeFeedState(status: .offline, fetchedAt: nil, error: nil)
+        if outputsFeed != offlineOutputs { outputsFeed = offlineOutputs }
         outputContents = [:]
         outputErrors = [:]
-        boardEvents = []
-        notifications = []
+        if !boardEvents.isEmpty { boardEvents = [] }
+        if !notifications.isEmpty { notifications = [] }
         notificationsNextBefore = nil
-        notificationsFeed = NativeFeedState(status: .offline, fetchedAt: nil, error: nil)
+        let offlineEvents = NativeFeedState(status: .offline, fetchedAt: nil, error: nil)
+        if notificationsFeed != offlineEvents { notificationsFeed = offlineEvents }
         notificationsUnreadCount = 0
-        agents = []
-        agentsFeed = NativeFeedState(status: .offline, fetchedAt: nil, error: nil)
+        if !agents.isEmpty { agents = [] }
+        let offlineAgents = NativeFeedState(status: .offline, fetchedAt: nil, error: nil)
+        if agentsFeed != offlineAgents { agentsFeed = offlineAgents }
     }
 
     private func refreshLocalFeatureScope() {
@@ -687,18 +831,25 @@ final class AppState: ObservableObject {
         } ?? [:]
     }
 
-    func loadAgents() async {
+    func loadAgents(force: Bool = false) async {
         if source == .demo {
-            agents = DemoBoard.agents
-            agentsFeed = NativeFeedState(status: .demo, fetchedAt: nil, error: nil)
+            if agents != DemoBoard.agents { agents = DemoBoard.agents }
+            let demoFeed = NativeFeedState(status: .demo, fetchedAt: nil, error: nil)
+            if agentsFeed != demoFeed { agentsFeed = demoFeed }
             return
         }
         guard let entry = activeEnvironment else { return }
         let scope = entry.id
-        let cached = store.loadCached(NativeAgentsCache.self, bucket: "agents", scope: scope)
-        if let cached {
-            agents = cached.agents
-            agentsFeed = NativeFeedState(status: .cached, fetchedAt: cached.fetchedAt, error: nil)
+        let feedWasLive = currentScope == scope && agentsFeed.status == .live
+        if !force && feedWasLive { return }
+        guard !isLoadingAgents else { return }
+        let cached = feedWasLive
+            ? nil
+            : store.loadCached(NativeAgentsCache.self, bucket: "agents", scope: scope)
+        if !feedWasLive, let cached {
+            if agents != cached.agents { agents = cached.agents }
+            let cachedFeed = NativeFeedState(status: .cached, fetchedAt: cached.fetchedAt, error: nil)
+            if agentsFeed != cachedFeed { agentsFeed = cachedFeed }
         }
         isLoadingAgents = true
         defer { isLoadingAgents = false }
@@ -709,38 +860,48 @@ final class AppState: ObservableObject {
                 requests: requests)
             guard currentScope == scope else { return }
             let stamp = nowStamp()
-            agents = fetched
-            agentsFeed = NativeFeedState(status: .live, fetchedAt: stamp, error: nil)
+            if agents != fetched { agents = fetched }
+            let liveFeed = NativeFeedState(status: .live, fetchedAt: stamp, error: nil)
+            if agentsFeed != liveFeed { agentsFeed = liveFeed }
             store.saveCached(NativeAgentsCache(agents: fetched, fetchedAt: stamp), bucket: "agents", scope: scope)
         } catch {
             guard currentScope == scope else { return }
-            agentsFeed = NativeFeedState(
-                status: cached == nil ? .offline : .cached,
-                fetchedAt: cached?.fetchedAt,
+            let failedFeed = NativeFeedState(
+                status: cached == nil && !feedWasLive ? .offline : .cached,
+                fetchedAt: cached?.fetchedAt ?? (feedWasLive ? agentsFeed.fetchedAt : nil),
                 error: errorText(error))
+            if agentsFeed != failedFeed { agentsFeed = failedFeed }
         }
     }
 
-    func loadBoardOutputs() async {
+    func loadBoardOutputs(force: Bool = false) async {
         if source == .demo {
-            boardOutputs = DemoBoard.outputs
+            if boardOutputs != DemoBoard.outputs { boardOutputs = DemoBoard.outputs }
             outputsNextBefore = nil
-            outputsFeed = NativeFeedState(status: .demo, fetchedAt: nil, error: nil)
+            let demoFeed = NativeFeedState(status: .demo, fetchedAt: nil, error: nil)
+            if outputsFeed != demoFeed { outputsFeed = demoFeed }
             return
         }
         guard let entry = activeEnvironment else { return }
         guard capabilities.outputs.list else {
-            boardOutputs = []
+            if !boardOutputs.isEmpty { boardOutputs = [] }
             outputsNextBefore = nil
-            outputsFeed = NativeFeedState(status: .capabilityOff, fetchedAt: nil, error: nil)
+            let disabledFeed = NativeFeedState(status: .capabilityOff, fetchedAt: nil, error: nil)
+            if outputsFeed != disabledFeed { outputsFeed = disabledFeed }
             return
         }
         let scope = entry.id
-        let cached = store.loadCached(NativeOutputsCache.self, bucket: "outputs", scope: scope)
-        if let cached {
-            boardOutputs = cached.outputs
+        let feedWasLive = currentScope == scope && outputsFeed.status == .live
+        if !force && feedWasLive { return }
+        guard !isLoadingOutputs else { return }
+        let cached = feedWasLive
+            ? nil
+            : store.loadCached(NativeOutputsCache.self, bucket: "outputs", scope: scope)
+        if !feedWasLive, let cached {
+            if boardOutputs != cached.outputs { boardOutputs = cached.outputs }
             outputsNextBefore = cached.nextBefore
-            outputsFeed = NativeFeedState(status: .cached, fetchedAt: cached.fetchedAt, error: nil)
+            let cachedFeed = NativeFeedState(status: .cached, fetchedAt: cached.fetchedAt, error: nil)
+            if outputsFeed != cachedFeed { outputsFeed = cachedFeed }
         }
         isLoadingOutputs = true
         defer { isLoadingOutputs = false }
@@ -752,10 +913,11 @@ final class AppState: ObservableObject {
                 runsByTask: taskDetailStates.mapValues(\.runs),
                 limit: 100)
             guard currentScope == scope, capabilities.outputs.list else { return }
-            boardOutputs = fetched.outputs
+            if boardOutputs != fetched.outputs { boardOutputs = fetched.outputs }
             outputsNextBefore = fetched.nextBefore
             let stamp = nowStamp()
-            outputsFeed = NativeFeedState(status: .live, fetchedAt: stamp, error: nil)
+            let liveFeed = NativeFeedState(status: .live, fetchedAt: stamp, error: nil)
+            if outputsFeed != liveFeed { outputsFeed = liveFeed }
             store.saveCached(
                 NativeOutputsCache(outputs: fetched.outputs, nextBefore: fetched.nextBefore, fetchedAt: stamp),
                 bucket: "outputs",
@@ -763,13 +925,15 @@ final class AppState: ObservableObject {
         } catch {
             guard currentScope == scope else { return }
             guard capabilities.outputs.list else {
-                outputsFeed = NativeFeedState(status: .capabilityOff, fetchedAt: nil, error: nil)
+                let disabledFeed = NativeFeedState(status: .capabilityOff, fetchedAt: nil, error: nil)
+                if outputsFeed != disabledFeed { outputsFeed = disabledFeed }
                 return
             }
-            outputsFeed = NativeFeedState(
-                status: cached == nil ? .offline : .cached,
-                fetchedAt: cached?.fetchedAt,
+            let failedFeed = NativeFeedState(
+                status: cached == nil && !feedWasLive ? .offline : .cached,
+                fetchedAt: cached?.fetchedAt ?? (feedWasLive ? outputsFeed.fetchedAt : nil),
                 error: errorText(error))
+            if outputsFeed != failedFeed { outputsFeed = failedFeed }
         }
     }
 
@@ -790,7 +954,7 @@ final class AppState: ObservableObject {
                 limit: 100,
                 before: before)
             guard currentScope == scope, capabilities.outputs.list else { return }
-            boardOutputs.append(contentsOf: page.outputs)
+            if !page.outputs.isEmpty { boardOutputs.append(contentsOf: page.outputs) }
             outputsNextBefore = page.nextBefore
             let stamp = nowStamp()
             outputsFeed = NativeFeedState(status: .live, fetchedAt: stamp, error: nil)
@@ -800,9 +964,10 @@ final class AppState: ObservableObject {
                 scope: scope)
         } catch {
             guard capabilities.outputs.list else {
-                boardOutputs = []
+                if !boardOutputs.isEmpty { boardOutputs = [] }
                 outputsNextBefore = nil
-                outputsFeed = NativeFeedState(status: .capabilityOff, fetchedAt: nil, error: nil)
+                let disabledFeed = NativeFeedState(status: .capabilityOff, fetchedAt: nil, error: nil)
+                if outputsFeed != disabledFeed { outputsFeed = disabledFeed }
                 return
             }
             outputsFeed.error = errorText(error)
@@ -853,15 +1018,17 @@ final class AppState: ObservableObject {
         outputErrors[outputContentKey(taskID: taskID, outputID: outputID)]
     }
 
-    func loadPressure() async {
+    func loadPressure(force: Bool = false) async {
         guard pressureLoadState != .loading else { return }
-        pressureGeneration += 1
-        let generation = pressureGeneration
         guard let configuration = nativeReadConfiguration(requiresOutputList: false) else {
-            pressureSnapshot = nil
+            pressureGeneration += 1
+            if pressureSnapshot != nil { pressureSnapshot = nil }
             pressureLoadState = .idle
             return
         }
+        if !force && pressureLoadState == .loaded { return }
+        pressureGeneration += 1
+        let generation = pressureGeneration
         pressureLoadState = .loading
         do {
             let client = try BridgeClient(bridgeUrl: configuration.bridgeURL)
@@ -876,7 +1043,7 @@ final class AppState: ObservableObject {
                 }
                 return
             }
-            pressureSnapshot = pressure
+            if pressureSnapshot != pressure { pressureSnapshot = pressure }
             pressureLoadState = .loaded
         } catch {
             guard isCurrentNativeRead(
@@ -889,7 +1056,7 @@ final class AppState: ObservableObject {
                 }
                 return
             }
-            pressureSnapshot = nil
+            if pressureSnapshot != nil { pressureSnapshot = nil }
             switch NativePressureReadFailure.classify(statusCode: bridgeHTTPStatus(error) ?? 0) {
             case .unsupported:
                 pressureLoadState = .unsupported
@@ -1162,32 +1329,42 @@ final class AppState: ObservableObject {
         outputProvenanceStates[outputProvenanceKey(taskID: taskID, outputID: outputID)] ?? .notRequested
     }
 
-    func loadBoardEvents() async {
+    func loadBoardEvents(force: Bool = false) async {
         if source == .demo {
-            boardEvents = DemoBoard.boardEvents
+            if boardEvents != DemoBoard.boardEvents { boardEvents = DemoBoard.boardEvents }
             notificationsNextBefore = nil
-            notificationsFeed = NativeFeedState(status: .demo, fetchedAt: nil, error: nil)
-            notifications = deriveNotifications(events: boardEvents)
+            let demoFeed = NativeFeedState(status: .demo, fetchedAt: nil, error: nil)
+            if notificationsFeed != demoFeed { notificationsFeed = demoFeed }
+            let demoNotifications = deriveNotifications(events: DemoBoard.boardEvents)
+            if notifications != demoNotifications { notifications = demoNotifications }
             initializeNotificationCursorIfNeeded()
             updateUnreadCount()
             return
         }
         guard let entry = activeEnvironment else { return }
         guard capabilities.execution.events else {
-            boardEvents = []
-            notifications = []
+            if !boardEvents.isEmpty { boardEvents = [] }
+            if !notifications.isEmpty { notifications = [] }
             notificationsNextBefore = nil
             notificationsUnreadCount = 0
-            notificationsFeed = NativeFeedState(status: .capabilityOff, fetchedAt: nil, error: nil)
+            let disabledFeed = NativeFeedState(status: .capabilityOff, fetchedAt: nil, error: nil)
+            if notificationsFeed != disabledFeed { notificationsFeed = disabledFeed }
             return
         }
         let scope = entry.id
-        let cached = store.loadCached(NativeEventsCache.self, bucket: "events", scope: scope)
-        if let cached {
-            boardEvents = cached.events
+        let feedWasLive = currentScope == scope && notificationsFeed.status == .live
+        if !force && feedWasLive { return }
+        guard !isLoadingNotifications else { return }
+        let cached = feedWasLive
+            ? nil
+            : store.loadCached(NativeEventsCache.self, bucket: "events", scope: scope)
+        if !feedWasLive, let cached {
+            if boardEvents != cached.events { boardEvents = cached.events }
             notificationsNextBefore = cached.nextBefore
-            notifications = deriveNotifications(events: cached.events)
-            notificationsFeed = NativeFeedState(status: .cached, fetchedAt: cached.fetchedAt, error: nil)
+            let cachedNotifications = deriveNotifications(events: cached.events)
+            if notifications != cachedNotifications { notifications = cachedNotifications }
+            let cachedFeed = NativeFeedState(status: .cached, fetchedAt: cached.fetchedAt, error: nil)
+            if notificationsFeed != cachedFeed { notificationsFeed = cachedFeed }
             initializeNotificationCursorIfNeeded()
             updateUnreadCount()
         }
@@ -1199,11 +1376,13 @@ final class AppState: ObservableObject {
                 token: KeychainStore.token(for: entry.id) ?? "",
                 limit: 50)
             guard currentScope == scope else { return }
-            boardEvents = page.events
-            notifications = deriveNotifications(events: page.events)
+            if boardEvents != page.events { boardEvents = page.events }
+            let fetchedNotifications = deriveNotifications(events: page.events)
+            if notifications != fetchedNotifications { notifications = fetchedNotifications }
             notificationsNextBefore = page.nextBefore
             let stamp = nowStamp()
-            notificationsFeed = NativeFeedState(status: .live, fetchedAt: stamp, error: nil)
+            let liveFeed = NativeFeedState(status: .live, fetchedAt: stamp, error: nil)
+            if notificationsFeed != liveFeed { notificationsFeed = liveFeed }
             store.saveCached(
                 NativeEventsCache(events: page.events, nextBefore: page.nextBefore, fetchedAt: stamp),
                 bucket: "events",
@@ -1212,10 +1391,11 @@ final class AppState: ObservableObject {
             updateUnreadCount()
         } catch {
             guard currentScope == scope else { return }
-            notificationsFeed = NativeFeedState(
-                status: cached == nil ? .offline : .cached,
-                fetchedAt: cached?.fetchedAt,
+            let failedFeed = NativeFeedState(
+                status: cached == nil && !feedWasLive ? .offline : .cached,
+                fetchedAt: cached?.fetchedAt ?? (feedWasLive ? notificationsFeed.fetchedAt : nil),
                 error: errorText(error))
+            if notificationsFeed != failedFeed { notificationsFeed = failedFeed }
         }
     }
 
@@ -1235,8 +1415,9 @@ final class AppState: ObservableObject {
                 limit: 50,
                 before: before)
             guard currentScope == scope else { return }
-            boardEvents.append(contentsOf: page.events)
-            notifications = deriveNotifications(events: boardEvents)
+            if !page.events.isEmpty { boardEvents.append(contentsOf: page.events) }
+            let updatedNotifications = deriveNotifications(events: boardEvents)
+            if notifications != updatedNotifications { notifications = updatedNotifications }
             notificationsNextBefore = page.nextBefore
             let stamp = nowStamp()
             notificationsFeed = NativeFeedState(status: .live, fetchedAt: stamp, error: nil)
@@ -1589,9 +1770,10 @@ final class AppState: ObservableObject {
         switch source {
         case .demo:
             stopNativeLiveUpdates()
-            requests = DemoBoard.requests
-            agents = DemoBoard.agents
-            agentsFeed = NativeFeedState(status: .demo, fetchedAt: nil, error: nil)
+            if requests != DemoBoard.requests { requests = DemoBoard.requests }
+            if agents != DemoBoard.agents { agents = DemoBoard.agents }
+            let demoAgentsFeed = NativeFeedState(status: .demo, fetchedAt: nil, error: nil)
+            if agentsFeed != demoAgentsFeed { agentsFeed = demoAgentsFeed }
             connection = .simulated
             identityState = .unverified
             bridgeIdentity = nil
@@ -1601,7 +1783,7 @@ final class AppState: ObservableObject {
         case .environment(let id):
             guard let entry = registry.entry(id: id) else {
                 stopNativeLiveUpdates()
-                requests = []
+                if !requests.isEmpty { requests = [] }
                 connection = .offline
                 statusDetail = "This environment was removed. Choose another source in Settings."
                 return
@@ -1624,7 +1806,8 @@ final class AppState: ObservableObject {
         } catch {
             connection = .offline
             statusDetail = "We couldn't prepare the bridge connection. Details: \((error as? BridgeError)?.description ?? error.localizedDescription)"
-            requests = store.loadCachedBoard(environmentId: entry.id)?.requests ?? []
+            let cachedRequests = store.loadCachedBoard(environmentId: entry.id)?.requests ?? []
+            if requests != cachedRequests { requests = cachedRequests }
             if !requests.isEmpty { connection = .cached }
             return
         }
@@ -1639,7 +1822,7 @@ final class AppState: ObservableObject {
         let token = KeychainStore.token(for: entry.id) ?? ""
         do {
             let board = try await client.fetchBoard(token: token)
-            requests = board
+            if requests != board { requests = board }
             connection = .live
             let stamp = ISO8601DateFormatter().string(from: Date())
             fetchedAt = stamp
@@ -1648,12 +1831,12 @@ final class AppState: ObservableObject {
         } catch {
             let detail = (error as? BridgeError)?.description ?? error.localizedDescription
             if let cached = store.loadCachedBoard(environmentId: entry.id) {
-                requests = cached.requests
+                if requests != cached.requests { requests = cached.requests }
                 fetchedAt = cached.fetchedAt
                 connection = .cached
                 statusDetail = "We couldn't reach the bridge. Showing the last board we saved. Details: \(detail)"
             } else {
-                requests = []
+                if !requests.isEmpty { requests = [] }
                 connection = .offline
                 statusDetail = "We couldn't reach the bridge, and no saved board is available. Details: \(detail)"
             }
@@ -1685,9 +1868,10 @@ final class AppState: ObservableObject {
         if identityState != .verified {
             clearArgonReadData()
             readVerificationReport = nil
-            boardOutputs = []
+            if !boardOutputs.isEmpty { boardOutputs = [] }
             outputsNextBefore = nil
-            outputsFeed = NativeFeedState(status: .capabilityOff, fetchedAt: nil, error: nil)
+            let disabledFeed = NativeFeedState(status: .capabilityOff, fetchedAt: nil, error: nil)
+            if outputsFeed != disabledFeed { outputsFeed = disabledFeed }
             outputContents = [:]
             outputErrors = [:]
             for requestID in Array(taskDetailStates.keys) {
@@ -1728,7 +1912,7 @@ final class AppState: ObservableObject {
         }
         if eventStreamTask != nil { return }
         if unsupportedEnvironmentIDs.contains(environmentID), !forceProbe {
-            eventStreamState = .checkingRegularly
+            setEventStreamState(.checkingRegularly)
             startFallbackRefreshes(
                 configuration: EventStreamConfiguration(
                     environmentID: environmentID,
@@ -1761,7 +1945,7 @@ final class AppState: ObservableObject {
         streamHelloReceived = false
         streamActivityReceived = false
         streamResyncRequested = false
-        eventStreamState = .reconnecting
+        setEventStreamState(.reconnecting)
         eventStreamTask = Task { [weak self] in
             guard let self else { return }
             await self.runEventStream(configuration: configuration, generation: generation)
@@ -1801,7 +1985,7 @@ final class AppState: ObservableObject {
                             clearCursor: true)
                         return
                     }
-                    eventStreamState = .reconnecting
+                    setEventStreamState(.reconnecting)
                     await waitBeforeReconnect(attempt: attempt - 1)
                     continue
                 }
@@ -1824,12 +2008,12 @@ final class AppState: ObservableObject {
                         clearCursor: true)
                     return
                 }
-                eventStreamState = .reconnecting
+                setEventStreamState(.reconnecting)
                 await waitBeforeReconnect(attempt: attempt - 1)
                 continue
             }
 
-            eventStreamState = .reconnecting
+            setEventStreamState(.reconnecting)
             quietBoardRefreshTask?.cancel()
             quietBoardRefreshTask = nil
             let result = await consumeEventStream(
@@ -1851,7 +2035,7 @@ final class AppState: ObservableObject {
                     clearCursor: false)
                 return
             case .resync:
-                eventStreamState = .reconnecting
+                setEventStreamState(.reconnecting)
                 needsSnapshot = true
             case .transient:
                 transientFailures += 1
@@ -1863,7 +2047,7 @@ final class AppState: ObservableObject {
                         clearCursor: true)
                     return
                 }
-                eventStreamState = .reconnecting
+                setEventStreamState(.reconnecting)
                 await waitBeforeReconnect(attempt: attempt - 1)
             case .closed(let successfullyStreamed):
                 if successfullyStreamed {
@@ -1871,7 +2055,7 @@ final class AppState: ObservableObject {
                     transientFailures = 0
                 }
                 attempt += 1
-                eventStreamState = .reconnecting
+                setEventStreamState(.reconnecting)
                 await waitBeforeReconnect(attempt: attempt - 1)
             }
         }
@@ -2092,12 +2276,18 @@ final class AppState: ObservableObject {
         return shouldResync
     }
 
+    func setEventStreamState(_ newState: EventStreamState) {
+        guard eventStreamState != newState else { return }
+        eventStreamState = newState
+        eventStreamStateAssignmentCount += 1
+    }
+
     private func markEventStreamLive(
         configuration: EventStreamConfiguration,
         generation: Int
     ) {
         guard isCurrentEventStream(configuration, generation: generation) else { return }
-        eventStreamState = .live
+        setEventStreamState(.live)
         startQuietBoardRefreshes(configuration: configuration, generation: generation)
     }
 
@@ -2121,8 +2311,8 @@ final class AppState: ObservableObject {
             let snapshot = try await client.fetchSpineSnapshot(token: configuration.token)
             guard isCurrentEventStream(configuration, generation: generation) else { return .transient }
             let stamp = nowStamp()
-            requests = snapshot.tasks
-            agents = snapshot.agents
+            if requests != snapshot.tasks { requests = snapshot.tasks }
+            if agents != snapshot.agents { agents = snapshot.agents }
             connection = .live
             fetchedAt = stamp
             statusDetail = "The board for \(activeEnvironmentName) is up to date."
@@ -2144,7 +2334,7 @@ final class AppState: ObservableObject {
             lastAppliedStreamSequence = snapshot.seq
             eventStreamCursors.save(cursor, environmentID: configuration.environmentID)
             if capabilities.execution.events, !isLoadingNotifications {
-                await loadBoardEvents()
+                await loadBoardEvents(force: true)
             }
             dirtyStreamSurfaces.subtract([.board, .events, .agents])
             if !dirtyStreamSurfaces.isEmpty {
@@ -2199,18 +2389,18 @@ final class AppState: ObservableObject {
             return
         }
         if surfaces.contains(.events), capabilities.execution.events, !isLoadingNotifications {
-            await loadBoardEvents()
+            await loadBoardEvents(force: true)
         }
         if surfaces.contains(.agents),
            (agentsFeed.status == .live || agentsFeed.status == .cached),
            !isLoadingAgents {
-            await loadAgents()
+            await loadAgents(force: true)
         }
         if surfaces.contains(.outputs),
            capabilities.outputs.list,
            (outputsFeed.status == .live || outputsFeed.status == .cached),
            !isLoadingOutputs {
-            await loadBoardOutputs()
+            await loadBoardOutputs(force: true)
         }
         let taskIDs = surfaces.compactMap { surface -> String? in
             if case .taskDetail(let id) = surface { return id }
@@ -2261,7 +2451,7 @@ final class AppState: ObservableObject {
             lastAppliedStreamSequence = nil
         }
         unsupportedEnvironmentIDs.insert(configuration.environmentID)
-        eventStreamState = .checkingRegularly
+        setEventStreamState(.checkingRegularly)
         quietBoardRefreshTask?.cancel()
         quietBoardRefreshTask = nil
         if !dirtyStreamSurfaces.isEmpty {
@@ -2296,7 +2486,7 @@ final class AppState: ObservableObject {
                     self.fallbackRefreshTask = nil
                     self.startEventStreamIfEligible(forceProbe: true)
                     if self.eventStreamTask != nil { return }
-                    self.eventStreamState = .checkingRegularly
+                    self.setEventStreamState(.checkingRegularly)
                     self.startFallbackRefreshes(
                         configuration: configuration,
                         generation: generation)
@@ -2318,13 +2508,13 @@ final class AppState: ObservableObject {
         await refresh(tryEventStream: false)
         guard isCurrentEventStream(configuration, generation: generation) else { return }
         if capabilities.execution.events, !isLoadingNotifications {
-            await loadBoardEvents()
+            await loadBoardEvents(force: true)
         }
         if reloadAgents, !isLoadingAgents {
-            await loadAgents()
+            await loadAgents(force: true)
         }
         if reloadOutputs, capabilities.outputs.list, !isLoadingOutputs {
-            await loadBoardOutputs()
+            await loadBoardOutputs(force: true)
         }
     }
 
@@ -2381,7 +2571,7 @@ final class AppState: ObservableObject {
         streamActivityReceived = false
         streamResyncRequested = false
         isRefetchingStreamChanges = false
-        eventStreamState = .off
+        setEventStreamState(.off)
     }
 
     private func applyResult<Value>(
