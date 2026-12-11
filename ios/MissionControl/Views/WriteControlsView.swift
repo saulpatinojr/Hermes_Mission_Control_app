@@ -171,6 +171,9 @@ struct TaskWriteFormView: View {
                 TextEditor(text: $text)
                     .frame(minHeight: 120)
                     .accessibilityLabel("Comment")
+                Text("Comments are read when work next starts on this task. They don't interrupt work already running, and we can't confirm they were acted on.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
         case .hold:
             Section("Hold reason") {

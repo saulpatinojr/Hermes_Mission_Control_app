@@ -85,6 +85,11 @@ struct LivingOfficeView: View {
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Menu {
                         Button {
+                            destination = .planSimulation
+                        } label: {
+                            Label("Try a plan", systemImage: "slider.horizontal.3")
+                        }
+                        Button {
                             destination = .roster
                         } label: {
                             Label("Agent roster", systemImage: "person.2")
@@ -166,6 +171,12 @@ struct LivingOfficeView: View {
                         .environmentObject(state)
                 case .recordedActivity:
                     RecordedActivityView()
+                        .environmentObject(state)
+                case .planSimulation:
+                    PlanSimulationView(
+                        requests: state.requests,
+                        events: eventsLoaded ? state.boardEvents : [],
+                        eventsLoaded: eventsLoaded)
                         .environmentObject(state)
                 }
             }
@@ -549,6 +560,7 @@ private enum LivingOfficeDestination: Identifiable {
     case workload(WorkloadCounter)
     case provenance(HermesOutput)
     case recordedActivity
+    case planSimulation
 
     var id: String {
         switch self {
@@ -560,6 +572,7 @@ private enum LivingOfficeDestination: Identifiable {
         case .workload(let counter): "workload:\(counter.id)"
         case .provenance(let output): "provenance:\(output.taskId):\(output.id)"
         case .recordedActivity: "recorded-activity"
+        case .planSimulation: "plan-simulation"
         }
     }
 }

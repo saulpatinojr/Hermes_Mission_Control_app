@@ -92,6 +92,7 @@ enum BridgeWriteRoute {
 enum BridgeReadRoute {
     static let agents = "/api/agents"
     static let pressure = "/api/pressure"
+    static let addons = "/api/addons"
     static let spineSnapshot = EventStreamRoute.snapshot
     static let spineStream = EventStreamRoute.stream
 
@@ -224,6 +225,17 @@ struct BridgeClient {
         return try makeReadRequest(
             baseURLString: baseURLString,
             path: BridgeReadRoute.spineEvents(after: after, limit: limit, streamID: streamID),
+            token: trimmedToken)
+    }
+
+    static func makeAddonsRequest(baseURLString: String, token: String) throws -> URLRequest {
+        let trimmedToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedToken.isEmpty else {
+            throw BridgeError.invalidRequest("A bridge token is required for add-on details.")
+        }
+        return try makeReadRequest(
+            baseURLString: baseURLString,
+            path: BridgeReadRoute.addons,
             token: trimmedToken)
     }
 
@@ -494,6 +506,22 @@ struct BridgeClient {
     func fetchPressure(token: String) async throws -> NativePressureSnapshot {
         let payload = try await fetchJSON(path: BridgeReadRoute.pressure, token: token)
         return try NativePressureSnapshot.map(payload)
+    }
+
+    func fetchAddons(token: String) async throws -> NativeAddonsSnapshot {
+        let request = try Self.makeAddonsRequest(baseURLString: baseURLString, token: token)
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw BridgeError.malformed("Bridge response was not an HTTP response.")
+        }
+        let payload: Any? = try? JSONSerialization.jsonObject(with: data)
+        guard (200..<300).contains(http.statusCode) else {
+            throw BridgeError.http(status: http.statusCode, detail: Self.errorDetail(payload))
+        }
+        guard let payload else {
+            throw BridgeError.malformed("Bridge add-on response was not valid JSON.")
+        }
+        return try NativeAddonsSnapshot.map(payload)
     }
 
     func getTaskDetail(_ taskID: String, token: String) async throws -> HermesTaskDetail? {

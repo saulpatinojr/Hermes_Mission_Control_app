@@ -36,6 +36,10 @@ final class AppState: ObservableObject {
     @Published private(set) var outputProvenanceStates: [String: OutputProvenanceLoadState] = [:]
     @Published private(set) var pressureSnapshot: NativePressureSnapshot?
     @Published private(set) var pressureLoadState: NativePressureLoadState = .idle
+    @Published private(set) var addonsSnapshot: NativeAddonsSnapshot?
+    @Published private(set) var addonsLoadState: NativeAddonsLoadState = .idle
+    @Published private(set) var addonsFetchedAt: String?
+    @Published private(set) var addonsMessage: String?
     @Published private(set) var recordedActivityWindow: RecordedActivityWindow?
     @Published private(set) var recordedActivitySupport: RecordedActivitySupport = .unchecked
     @Published private(set) var recordedActivityLoadState: RecordedActivityLoadState = .idle
@@ -65,6 +69,7 @@ final class AppState: ObservableObject {
     private var eventRefetchTask: Task<Void, Never>?
     private var eventStreamGeneration = 0
     private var pressureGeneration = 0
+    private var addonsGeneration = 0
     private var outputProvenanceGeneration = 0
     private var recordedActivityGeneration = 0
     private var outputProvenanceRequestGenerations: [String: Int] = [:]
@@ -596,6 +601,7 @@ final class AppState: ObservableObject {
         pressureGeneration += 1
         pressureSnapshot = nil
         pressureLoadState = .idle
+        clearAddons()
         outputProvenanceGeneration += 1
         outputProvenanceRequestGenerations = [:]
         outputProvenances = [:]
@@ -832,6 +838,80 @@ final class AppState: ObservableObject {
                 pressureLoadState = .failed
             }
         }
+    }
+
+    func loadAddons(forceRefresh: Bool = false) async {
+        guard addonsLoadState != .loading,
+              addonsLoadState != .unsupported else { return }
+        guard forceRefresh || addonsLoadState == .idle else { return }
+        guard source != .demo else { return }
+
+        addonsGeneration += 1
+        let generation = addonsGeneration
+        addonsSnapshot = nil
+        addonsFetchedAt = nil
+        addonsMessage = nil
+        guard let configuration = nativeReadConfiguration(requiresOutputList: false) else {
+            addonsLoadState = .unavailable
+            addonsMessage = "Installed add-ons need a live bridge, a matching identity, and read access."
+            return
+        }
+
+        addonsLoadState = .loading
+        do {
+            let client = try BridgeClient(bridgeUrl: configuration.bridgeURL)
+            let snapshot = try await client.fetchAddons(token: configuration.token)
+            try Task.checkCancellation()
+            guard isCurrentNativeRead(
+                configuration,
+                generation: generation,
+                currentGeneration: addonsGeneration,
+                requiresOutputList: false) else {
+                if generation == addonsGeneration, addonsLoadState == .loading {
+                    addonsLoadState = .idle
+                }
+                return
+            }
+            addonsSnapshot = snapshot
+            addonsFetchedAt = nowStamp()
+            addonsLoadState = .loaded
+        } catch {
+            if Task.isCancelled {
+                if generation == addonsGeneration, addonsLoadState == .loading {
+                    addonsLoadState = .idle
+                }
+                return
+            }
+            guard isCurrentNativeRead(
+                configuration,
+                generation: generation,
+                currentGeneration: addonsGeneration,
+                requiresOutputList: false) else {
+                if generation == addonsGeneration, addonsLoadState == .loading {
+                    addonsLoadState = .idle
+                }
+                return
+            }
+            switch NativeAddonsFailure.classify(statusCode: bridgeHTTPStatus(error) ?? 0) {
+            case .unsupported:
+                addonsLoadState = .unsupported
+                addonsMessage = "This bridge doesn't provide installed add-on details."
+            case .unauthorized:
+                addonsLoadState = .unauthorized
+                addonsMessage = "The bridge didn't allow add-on details."
+            case .transient:
+                addonsLoadState = .failed
+                addonsMessage = "We couldn't load installed add-on details."
+            }
+        }
+    }
+
+    private func clearAddons() {
+        addonsGeneration += 1
+        addonsSnapshot = nil
+        addonsLoadState = .idle
+        addonsFetchedAt = nil
+        addonsMessage = nil
     }
 
     func loadRecordedActivityWindow() async {

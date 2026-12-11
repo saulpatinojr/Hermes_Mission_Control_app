@@ -50,6 +50,8 @@ struct SettingsView: View {
                     }
                 }
 
+                NativeAddonsSection()
+
                 if let entry = state.activeEnvironment {
                     Section("Controls for \(entry.name)") {
                         LabeledContent("Bridge URL", value: entry.bridgeUrl)
@@ -195,6 +197,9 @@ struct SettingsView: View {
                 }
             }
             .navigationTitle("Settings")
+            .task(id: state.source) {
+                await state.loadAddons()
+            }
             .sheet(item: $editorTarget) { target in
                 switch target {
                 case .add:
