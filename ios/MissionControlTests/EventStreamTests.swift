@@ -171,7 +171,8 @@ final class EventStreamTests: XCTestCase {
     }
 
     func testSnapshotMapperUsesExistingTaskAndAgentMappers() throws {
-        let payload = try json(#"{
+        let payload = try json(#"""
+        {
           "ok":true,
           "stream_id":"0123456789abcdef",
           "seq":12,
@@ -180,7 +181,8 @@ final class EventStreamTests: XCTestCase {
           "buffer":5000,
           "board":{"tasks":[{"id":"task-1","title":"Review","status":"running","assignee":"storm","tenant":"default","created_at":"2026-01-01T00:00:00Z"}]},
           "agents":[{"profile":{"name":"storm","role":"Cloud architect"},"runs":3,"done":1,"failed":0,"last_active":1796864107}]
-        }"#)
+        }
+        """#)
         let snapshot = try BridgeClient.mapSpineSnapshotResponse(payload)
         XCTAssertEqual(snapshot.seq, 12)
         XCTAssertEqual(snapshot.tasks.first?.id, "task-1")
