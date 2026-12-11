@@ -4,6 +4,7 @@ import SwiftUI
 struct LivingOfficePulseCard: View {
     @EnvironmentObject private var state: AppState
     let pulse: LivingOfficePulse
+    let documentTitlesByOutputKey: [String: String]
     let onShowTriage: () -> Void
 
     var body: some View {
@@ -13,7 +14,7 @@ struct LivingOfficePulseCard: View {
                     .font(.title3.bold())
                 Spacer()
                 if let fetchedAt = state.fetchedAt {
-                    Text("Updated \(HumanTimeFormatter.label(fetchedAt))")
+                    Text("Checked \(HumanTimeFormatter.label(fetchedAt))")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
@@ -42,7 +43,7 @@ struct LivingOfficePulseCard: View {
                         }
                     }
                     if pulse.runningTasks.count > 3 {
-                        Text("And \(pulse.runningTasks.count - 3) more running tasks.")
+                            Text("And \(pulse.runningTasks.count - 3) more tasks are working.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -68,7 +69,7 @@ struct LivingOfficePulseCard: View {
                         }
                     }
                     if pulse.waitingTasks.count > 3 {
-                        Text("And \(pulse.waitingTasks.count - 3) more tasks need your attention.")
+                    Text("And \(pulse.waitingTasks.count - 3) more tasks need attention.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -108,10 +109,10 @@ struct LivingOfficePulseCard: View {
     private var activitySection: some View {
         if pulse.eventsLoaded {
             VStack(alignment: .leading, spacing: 5) {
-                Text("Latest loaded activity")
+                Text("Recent activity")
                     .font(.subheadline.bold())
                 if pulse.recentActivity.isEmpty {
-                    Text("No worthy updates appear in this loaded page.")
+                    Text("No updates to highlight are available.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 } else {
@@ -140,7 +141,7 @@ struct LivingOfficePulseCard: View {
             NavigationLink {
                 NotificationsView()
             } label: {
-                Label("Open Notifications to load the latest activity", systemImage: "bell")
+                Label("Open Updates to load recent activity", systemImage: "bell")
                     .font(.caption)
             }
         }
@@ -150,10 +151,10 @@ struct LivingOfficePulseCard: View {
     private var outputSection: some View {
         if pulse.outputsLoaded {
             VStack(alignment: .leading, spacing: 5) {
-                Text("Outputs from the loaded page")
+                Text("Recent documents")
                     .font(.subheadline.bold())
                 if pulse.recentOutputs.isEmpty {
-                    Text("No outputs appear in this loaded page.")
+                    Text("No documents are available.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 } else {
@@ -161,7 +162,9 @@ struct LivingOfficePulseCard: View {
                         HStack(spacing: 6) {
                             Image(systemName: "doc.text")
                                 .foregroundStyle(.secondary)
-                            Text(output.title)
+                            Text(documentTitlesByOutputKey[
+                                OutputHumanTitle.key(taskID: output.taskId, outputID: output.id)]
+                                ?? OutputHumanTitle.derive(output: output, task: nil, terms: nil))
                                 .font(.caption)
                                 .lineLimit(1)
                             Spacer(minLength: 2)
@@ -176,7 +179,7 @@ struct LivingOfficePulseCard: View {
             NavigationLink {
                 OutputsView()
             } label: {
-                Label("Open Outputs to load the latest", systemImage: "doc.text")
+                Label("Open Documents to load the latest", systemImage: "doc.text")
                     .font(.caption)
             }
         }
@@ -189,6 +192,6 @@ struct LivingOfficePulseCard: View {
         if task.status == .review {
             return "“\(task.title)” is waiting for review."
         }
-        return "“\(task.title)” is blocked."
+        return "“\(task.title)” is stuck."
     }
 }

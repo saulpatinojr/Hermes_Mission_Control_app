@@ -7,9 +7,9 @@ enum OutputConfidence: String, Equatable {
 
     var explanation: String {
         switch self {
-        case .verified: "This text is held in the bridge's records."
-        case .partial: "This is a recorded file, and it can change."
-        case .external: "The source is outside what the bridge can read."
+        case .verified: "This text is saved with the task details."
+        case .partial: "This saved file can change after it is recorded."
+        case .external: "This item is outside the files the agent connection can read."
         }
     }
 }
@@ -127,10 +127,10 @@ enum OutputPreviewAvailability: Equatable {
 
     var message: String {
         switch self {
-        case .unavailable: "Not available from the bridge."
-        case .notLoaded: "Preview not loaded yet."
-        case .missing: "The bridge says this file is gone."
-        case .partial: "Showing part of it."
+        case .unavailable: "This document isn’t available from the current connection."
+        case .notLoaded: "The preview hasn’t been loaded yet."
+        case .missing: "The latest report says this document is no longer available."
+        case .partial: "Only part of the document is available."
         case .loaded: "Preview loaded."
         }
     }
@@ -176,10 +176,10 @@ struct OutputProvenanceSummary: Equatable {
         if let task {
             badges.append("For \(task.title)")
         } else {
-            badges.append("Task isn't on the current board")
+            badges.append("This task isn’t on the current board")
         }
         if nonEmpty(output.runId) != nil {
-            badges.append("Run recorded")
+            badges.append("Work session recorded")
         }
         if HumanTimeFormatter.date(from: output.createdAt) != nil {
             let createdLabel: String = HumanTimeFormatter.label(
@@ -214,7 +214,7 @@ struct OutputProvenanceSummary: Equatable {
             unknownConfidence: provenance?.unknownConfidence.map(OutputProvenanceText.humanize),
             origin: provenance?.origin.map(OutputProvenanceText.humanize),
             lastRecordedBy: provenance?.lastRecordedBy.map {
-                "\(NativeHumanCopy.assigneeDisplayName($0)) (recorded by the bridge; not necessarily the file writer)"
+                "\(NativeHumanCopy.assigneeDisplayName($0)) (listed in the connection record; not necessarily the file’s writer)"
             },
             contributors: provenance?.contributors ?? [],
             references: provenance?.references ?? [],

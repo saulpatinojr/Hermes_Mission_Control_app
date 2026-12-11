@@ -6,7 +6,7 @@ struct NativeAddonsSection: View {
     @ViewBuilder
     var body: some View {
         if state.source != .demo {
-            Section("Add-on details") {
+            Section("Installed tools") {
                 sectionContent
             }
         }
@@ -16,14 +16,14 @@ struct NativeAddonsSection: View {
     private var sectionContent: some View {
         switch state.addonsLoadState {
         case .idle:
-            Text("Check which add-ons the bridge reports as installed.")
+            Text("Check which tools the connection reports as installed.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            Button("Check installed add-ons") {
+            Button("Check installed tools") {
                 Task { await state.loadAddons() }
             }
         case .loading:
-            ProgressView("Checking installed add-ons…")
+            ProgressView("Checking installed tools…")
         case .loaded:
             loadedContent
         case .unavailable, .failed:
@@ -36,11 +36,11 @@ struct NativeAddonsSection: View {
                 Task { await state.loadAddons(forceRefresh: true) }
             }
         case .unsupported:
-            Text(state.addonsMessage ?? "Installed add-on details aren't available.")
+            Text(state.addonsMessage ?? "Installed tool details aren’t available.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         case .unauthorized:
-            Text(state.addonsMessage ?? "The bridge didn't allow add-on details.")
+            Text(state.addonsMessage ?? "The connection didn’t allow these details.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             Button("Try again") {
@@ -53,11 +53,11 @@ struct NativeAddonsSection: View {
     private var loadedContent: some View {
         if let snapshot = state.addonsSnapshot {
             if snapshot.sourceIsUnknown {
-                Text("The bridge couldn't verify its installed add-on list.")
+                Text("The connection couldn’t confirm which tools are installed.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 if let count = snapshot.unverifiedPresentCount {
-                    Text("Unverified items present: \(count)")
+                    Text("Other items seen but not verified: \(count)")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -66,17 +66,17 @@ struct NativeAddonsSection: View {
                     addonRow(addon)
                 }
                 if snapshot.officialInstalledAddons.isEmpty {
-                    Text("No official installed add-ons were reported.")
+                    Text("No official tools were reported as installed.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
                 if let count = snapshot.unverifiedPresentCount {
-                    Text("Unverified items present: \(count)")
+                    Text("Other items seen but not verified: \(count)")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
                 if !snapshot.officialInstalledAddons.isEmpty {
-                    Text("The bridge reports these are installed. It doesn't say whether they're turned on.")
+                    Text("The connection reports these tools are installed. It doesn’t tell us whether they’re turned on.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -86,11 +86,11 @@ struct NativeAddonsSection: View {
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
-            Button("Refresh installed add-ons") {
+            Button("Refresh installed tools") {
                 Task { await state.loadAddons(forceRefresh: true) }
             }
         } else {
-            Text("Installed add-on details aren't available.")
+            Text("Installed tool details aren’t available.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }

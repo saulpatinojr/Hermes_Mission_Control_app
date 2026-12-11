@@ -13,13 +13,13 @@ enum NativeWriteAction: CaseIterable {
 
     var label: String {
         switch self {
-        case .create: return "New Request"
-        case .comment: return "Comment"
-        case .hold: return "Hold"
-        case .approveAndResume: return "Approve & resume"
-        case .reassign: return "Reassign"
-        case .withdraw: return "Withdraw"
-        case .stop: return "Stop"
+        case .create: return "Create task"
+        case .comment: return "Add note"
+        case .hold: return "Mark stuck"
+        case .approveAndResume: return "Approve and continue"
+        case .reassign: return "Change assignee"
+        case .withdraw: return "Put away"
+        case .stop: return "Stop work"
         }
     }
 }

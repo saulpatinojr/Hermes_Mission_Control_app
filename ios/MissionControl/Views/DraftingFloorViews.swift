@@ -33,9 +33,9 @@ struct DraftingFloorTriageSheet: View {
                 }
                 if items.isEmpty {
                     ContentUnavailableView(
-                        "Nothing is waiting on you",
+                        "Nothing needs your attention",
                         systemImage: "checkmark.circle",
-                        description: Text("There's nothing in the information loaded so far that needs your attention."))
+                        description: Text("There’s nothing in the information loaded so far that needs your attention."))
                 } else {
                     ForEach(items) { item in
                         Section(item.kind.label) {
@@ -50,7 +50,7 @@ struct DraftingFloorTriageSheet: View {
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 }
-                                Text(item.reason ?? "No reason recorded in what we've loaded.")
+                                Text(item.reason ?? "No explanation was included in the information we have.")
                                     .font(.callout)
                                 DraftingFloorTriageActions(item: item)
                                     .environmentObject(state)
@@ -171,14 +171,14 @@ struct DraftingFloorInTraySheet: View {
                     } label: {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(task.title)
-                            Text("\(task.status.label) · Created \(HumanTimeFormatter.label(task.createdAt))")
+                        Text("\(task.status.label) · Added \(HumanTimeFormatter.label(task.createdAt))")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
                     }
                 }
             }
-            .navigationTitle("In-tray")
+            .navigationTitle("Work without an agent")
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
@@ -208,7 +208,7 @@ struct DraftingFloorFocusCard: View {
                 if links.isLoaded {
                     if links.parents.isEmpty && links.children.isEmpty {
                         linkedTask(task, label: "This task")
-                        Text("No linked tasks were reported in this detail.")
+                        Text("No related tasks were included in the task details.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     } else {
@@ -223,13 +223,13 @@ struct DraftingFloorFocusCard: View {
                         }
                     }
                 } else {
-                    Text("Links appear after you open this task.")
+                    Text("Related tasks appear after the task details load.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         linkedTask(task, label: "Open this task")
                 }
             } else {
-                Text("This profile has no current task to link.")
+                Text("This agent has no current task to connect.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

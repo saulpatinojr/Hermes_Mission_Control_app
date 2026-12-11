@@ -20,16 +20,16 @@ struct RootView: View {
     private var compactShell: some View {
         TabView(selection: $selectedDestination) {
             rootSurface(.board)
-                .tabItem { Label("Board", systemImage: RootDestination.board.symbol) }
+                .tabItem { Label("Work board", systemImage: RootDestination.board.symbol) }
                 .tag(Optional(RootDestination.board))
             rootSurface(.office)
                 .tabItem { Label("Office", systemImage: RootDestination.office.symbol) }
                 .tag(Optional(RootDestination.office))
             rootSurface(.outputs)
-                .tabItem { Label("Outputs", systemImage: RootDestination.outputs.symbol) }
+                .tabItem { Label("Documents", systemImage: RootDestination.outputs.symbol) }
                 .tag(Optional(RootDestination.outputs))
             rootSurface(.notifications)
-                .tabItem { Label("Notifications", systemImage: RootDestination.notifications.symbol) }
+                .tabItem { Label("Updates", systemImage: RootDestination.notifications.symbol) }
                 .badge(state.notificationsUnreadCount)
                 .tag(Optional(RootDestination.notifications))
             rootSurface(.settings)
@@ -89,7 +89,7 @@ struct RootStatusHeader: View {
                         Text(state.activeEnvironmentName)
                             .font(.headline)
                         Spacer()
-                        Text(state.identityState == .mismatch ? "IDENTITY MISMATCH" : status.badgeTitle)
+                        Text(state.identityState == .mismatch ? "CONNECTION MISMATCH" : status.badgeTitle)
                             .font(.caption.bold())
                             .padding(.horizontal, 8)
                             .padding(.vertical, 3)
@@ -162,10 +162,10 @@ private enum RootDestination: String, CaseIterable, Identifiable, Hashable {
 
     var title: String {
         switch self {
-        case .board: "Board"
+        case .board: "Work board"
         case .office: "Office"
-        case .outputs: "Outputs"
-        case .notifications: "Notifications"
+        case .outputs: "Documents"
+        case .notifications: "Updates"
         case .settings: "Settings"
         }
     }

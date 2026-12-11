@@ -30,6 +30,13 @@ struct NativeOfficeScreenModel: Equatable {
     var eventsLoaded: Bool
     var outputsLoaded: Bool
     var isDemo: Bool
+    var documentTitlesByOutputKey: [String: String]
+
+    func documentTitle(for output: HermesOutput) -> String {
+        documentTitlesByOutputKey[
+            OutputHumanTitle.key(taskID: output.taskId, outputID: output.id)]
+            ?? OutputHumanTitle.derive(output: output, task: nil, terms: nil)
+    }
 
     func occupant(id: String?) -> LivingOfficeOccupant? {
         guard let id else { return nil }
@@ -44,11 +51,23 @@ struct NativeOfficeScreenModel: Equatable {
         eventsLoaded: Bool,
         outputsLoaded: Bool,
         outputsAllowed: Bool,
-        isDemo: Bool
+        isDemo: Bool,
+        outputTextSummaries: [String: OutputPlainTerms] = [:]
     ) -> NativeOfficeScreenModel {
         let requestIndex = roster.requestIndex
         let loadedEvents = eventsLoaded ? events : []
         let loadedOutputs = outputsLoaded ? outputs : []
+        let requestsByID = Dictionary(
+            requests.map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first })
+        var documentTitlesByOutputKey: [String: String] = [:]
+        for output in loadedOutputs {
+            let key = OutputHumanTitle.key(taskID: output.taskId, outputID: output.id)
+            documentTitlesByOutputKey[key] = OutputHumanTitle.derive(
+                output: output,
+                task: requestsByID[output.taskId],
+                terms: outputTextSummaries[key])
+        }
         let attention = NativeInsights.needsAttention(
             requests: requests,
             events: loadedEvents)
@@ -95,7 +114,8 @@ struct NativeOfficeScreenModel: Equatable {
                 eventsLoaded: eventsLoaded),
             eventsLoaded: eventsLoaded,
             outputsLoaded: outputsLoaded,
-            isDemo: isDemo)
+            isDemo: isDemo,
+            documentTitlesByOutputKey: documentTitlesByOutputKey)
     }
 }
 

@@ -21,21 +21,21 @@ enum NativeWriteFormKind: Equatable {
 
     var confirmationTitle: String {
         switch self {
-        case .newRequest: return "Create this request"
-        case .comment: return "Add this comment"
-        case .hold: return "Hold this task"
-        case .approveAndResume: return "Approve and resume this task"
-        case .reassign: return "Reassign this task"
+        case .newRequest: return "Create this task"
+        case .comment: return "Add this note"
+        case .hold: return "Mark this task stuck"
+        case .approveAndResume: return "Approve and continue this task"
+        case .reassign: return "Change this task’s assignee"
         }
     }
 
     var confirmationButtonTitle: String {
         switch self {
-        case .newRequest: return "Create Request"
-        case .comment: return "Add Comment"
-        case .hold: return "Hold"
-        case .approveAndResume: return "Approve & resume"
-        case .reassign: return "Reassign"
+        case .newRequest: return "Create task"
+        case .comment: return "Add note"
+        case .hold: return "Mark stuck"
+        case .approveAndResume: return "Approve and continue"
+        case .reassign: return "Change assignee"
         }
     }
 
@@ -73,7 +73,7 @@ struct TaskWriteFormView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Target environment") {
+                Section("Connection") {
                     Text(form.environmentName)
                 }
 
@@ -81,7 +81,7 @@ struct TaskWriteFormView: View {
 
                 if form.kind == .newRequest && hasAttemptedSubmission {
                     Section {
-                        Text("Retry reuses the same idempotency key and request values.")
+                        Text("If you try again, the same task details are used.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -96,17 +96,19 @@ struct TaskWriteFormView: View {
                 }
 
                 if let writeError = state.writeError {
-                    Section("Action didn't go through") {
-                        Text("We couldn't complete that action: \(writeError)")
-                            .foregroundStyle(.red)
-                            .textSelection(.enabled)
+                    Section("Action didn’t go through") {
+                        NativeErrorDisclosure(
+                            summary: "Couldn't complete this action.",
+                            details: writeError)
                     }
                 }
 
                 if let writeNotice = state.writeNotice {
-                    Section("Bridge response") {
-                        Text(writeNotice)
-                            .foregroundStyle(.green)
+                    Section("Result") {
+                        NativeErrorDisclosure(
+                            summary: "The connection replied.",
+                            details: writeNotice,
+                            isError: false)
                     }
                 }
 
@@ -154,45 +156,45 @@ struct TaskWriteFormView: View {
     private var inputFields: some View {
         switch form.kind {
         case .newRequest:
-            Section("Request") {
+            Section("New task") {
                 TextField("Title", text: $requestTitle)
                     .disabled(hasAttemptedSubmission)
                 TextField("Assignee", text: $assignee)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .disabled(hasAttemptedSubmission)
-                TextField("Tenant (optional)", text: $tenant)
+                TextField("Workspace (optional)", text: $tenant)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .disabled(hasAttemptedSubmission)
             }
         case .comment:
-            Section("Comment") {
+            Section("Note") {
                 TextEditor(text: $text)
                     .frame(minHeight: 120)
                     .accessibilityLabel("Comment")
-                Text("Comments are read when work next starts on this task. They don't interrupt work already running, and we can't confirm they were acted on.")
+                Text("Agents read notes when work next starts on this task. A note won’t interrupt work already underway, and we can’t tell whether it was followed.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
         case .hold:
-            Section("Hold reason") {
+            Section("Why mark it stuck?") {
                 TextEditor(text: $text)
                     .frame(minHeight: 100)
-                    .accessibilityLabel("Hold reason")
+                    .accessibilityLabel("Why mark it stuck?")
             }
         case .approveAndResume:
-            Section("Review comment") {
+            Section("Review note") {
                 TextEditor(text: $text)
                     .frame(minHeight: 120)
-                    .accessibilityLabel("Approval comment")
+                    .accessibilityLabel("Review note")
                 Text("The comment is recorded before the task is resumed.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
         case .reassign:
-            Section("New assignee") {
-                TextField("Assignee", text: $assignee)
+            Section("New agent") {
+                TextField("Agent", text: $assignee)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
             }
@@ -243,8 +245,8 @@ enum NativeTaskConfirmationAction {
 
     var label: String {
         switch self {
-        case .withdraw: return "Withdraw"
-        case .stop: return "Stop"
+        case .withdraw: return "Put away"
+        case .stop: return "Stop work"
         }
     }
 
@@ -257,8 +259,8 @@ enum NativeTaskConfirmationAction {
 
     func prompt(taskTitle: String, environmentName: String) -> String {
         switch self {
-        case .withdraw: return "Withdraw “\(taskTitle)” on \(environmentName)?"
-        case .stop: return "Stop “\(taskTitle)” on \(environmentName)?"
+        case .withdraw: return "Put “\(taskTitle)” away on \(environmentName)?"
+        case .stop: return "Stop work on “\(taskTitle)” for \(environmentName)?"
         }
     }
 }
@@ -303,57 +305,66 @@ struct RequestDetailView: View {
     var body: some View {
         List {
             if let task {
-                Section("Request") {
+                Section("Task") {
                     FeedStatusView(feed: detailState?.detailFeed ?? NativeFeedState(status: .offline, fetchedAt: nil, error: nil))
-                    LabeledContent("Status", value: task.status.label)
-                    LabeledContent("Assignee", value: NativeHumanCopy.assigneeDisplayName(task.assignee))
+                    LabeledContent("Progress", value: task.status.label)
+                    LabeledContent("Agent", value: NativeHumanCopy.assigneeDisplayName(task.assignee))
                     if task.tenant != "default" {
-                        LabeledContent("Tenant", value: task.tenant)
-                    }
-                    if !task.createdAt.isEmpty {
-                        LabeledContent("Created", value: task.createdAt)
-                    }
-                    if !task.body.isEmpty {
-                        Text(task.body)
-                            .textSelection(.enabled)
+                        LabeledContent("Workspace", value: task.tenant)
                     }
                     if let error = detailState?.detailFeed.error {
-                        Text("We couldn't load this request: \(error)")
-                            .font(.caption)
-                            .foregroundStyle(.red)
+                        NativeErrorDisclosure(
+                            summary: "Couldn't load the task details.",
+                            details: error)
                     }
                     if let detail = detailState?.detail {
-                        ForEach(detail.taskFields) { field in
-                            LabeledContent(field.label, value: field.value)
-                        }
-                        if let result = detail.result {
-                            LabeledContent("Result", value: result)
-                        }
-                        if let failure = detail.failureInfo {
-                            LabeledContent("Failure", value: failure)
-                                .foregroundStyle(.red)
-                        }
-                        if let reason = detail.blockReason {
-                            LabeledContent("Block reason", value: reason)
-                        }
-                        if !detail.parents.isEmpty {
-                            VStack(alignment: .leading, spacing: 5) {
-                                Text("Parent tasks")
-                                    .font(.caption.bold())
-                                ForEach(detail.parents, id: \.self) { relatedID in
-                                    relatedTaskLink(relatedID)
+                        DisclosureGroup("Details") {
+                            if !task.createdAt.isEmpty {
+                                LabeledContent("Added", value: HumanTimeFormatter.label(task.createdAt))
+                            }
+                            ForEach(detail.taskFields) { field in
+                                LabeledContent(field.label, value: field.value)
+                            }
+                            if let result = detail.result {
+                                LabeledContent("Result", value: result)
+                            }
+                            if let failure = detail.failureInfo {
+                                LabeledContent("What went wrong", value: failure)
+                                    .foregroundStyle(.red)
+                            }
+                            if let reason = detail.blockReason {
+                                LabeledContent("Why it’s stuck", value: reason)
+                            }
+                            if !detail.parents.isEmpty {
+                                VStack(alignment: .leading, spacing: 5) {
+                                    Text("Parent tasks")
+                                        .font(.caption.bold())
+                                    ForEach(detail.parents, id: \.self) { relatedID in
+                                        relatedTaskLink(relatedID)
+                                    }
+                                }
+                            }
+                            if !detail.children.isEmpty {
+                                VStack(alignment: .leading, spacing: 5) {
+                                    Text("Child tasks")
+                                        .font(.caption.bold())
+                                    ForEach(detail.children, id: \.self) { relatedID in
+                                        relatedTaskLink(relatedID)
+                                    }
                                 }
                             }
                         }
-                        if !detail.children.isEmpty {
-                            VStack(alignment: .leading, spacing: 5) {
-                                Text("Child tasks")
-                                    .font(.caption.bold())
-                                ForEach(detail.children, id: \.self) { relatedID in
-                                    relatedTaskLink(relatedID)
-                                }
-                            }
-                        }
+                    }
+                }
+                if detailState?.detail == nil, !task.createdAt.isEmpty {
+                    Section("Details") {
+                        LabeledContent("Added", value: HumanTimeFormatter.label(task.createdAt))
+                    }
+                }
+                if !task.body.isEmpty {
+                    Section("Task instructions") {
+                        Text(task.body)
+                            .textSelection(.enabled)
                     }
                 }
 
@@ -371,9 +382,9 @@ struct RequestDetailView: View {
                 if state.source == .demo || state.capabilities.execution.events {
                     eventsSection
                 } else {
-                    Section("Event timeline") {
+                    Section("Activity") {
                         FeedStatusView(feed: detailState?.eventsFeed ?? NativeFeedState(status: .capabilityOff, fetchedAt: nil, error: nil))
-                        Text("Recent activity isn't turned on for this environment.")
+                        Text("Recent activity isn’t available for this connection.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -382,9 +393,9 @@ struct RequestDetailView: View {
                 if state.source == .demo || state.capabilities.outputs.list {
                     outputsSection
                 } else {
-                    Section("Outputs") {
+                    Section("Documents") {
                         FeedStatusView(feed: detailState?.outputsFeed ?? NativeFeedState(status: .capabilityOff, fetchedAt: nil, error: nil))
-                        Text("The output list isn't turned on for this environment.")
+                        Text("The document list isn’t available for this connection.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -392,20 +403,21 @@ struct RequestDetailView: View {
 
                 actionsSection(task: task)
             } else {
-                Section("Request") {
+                Section("Task") {
                     if detailState?.isLoading ?? true {
-                        ProgressView("Loading request…")
+                        ProgressView("Loading task…")
                     } else {
                         FeedStatusView(feed: detailState?.detailFeed ?? NativeFeedState(status: .offline, fetchedAt: nil, error: nil))
                         if let error = detailState?.detailFeed.error {
-                            Text("We couldn't load this request: \(error)")
-                                .foregroundStyle(Color.red)
+                            NativeErrorDisclosure(
+                                summary: "Couldn't load the task details.",
+                                details: error)
                         } else {
-                            Text("We couldn't find this request.")
+                            Text("Couldn't find this task.")
                                 .foregroundStyle(Color.secondary)
                         }
                         if let initialRequest {
-                            Text("Cached board title: \(initialRequest.title)")
+                            Text("Last saved title: \(initialRequest.title)")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -414,22 +426,19 @@ struct RequestDetailView: View {
             }
 
             if let writeError = state.writeError {
-                Section("Action didn't go through") {
-                    Text("We couldn't complete that action: \(writeError)")
-                        .font(.callout)
-                        .foregroundStyle(.red)
-                        .textSelection(.enabled)
+                    Section("Action didn’t go through") {
+                        NativeErrorDisclosure(
+                            summary: "Couldn't complete this action.",
+                            details: writeError)
                 }
             }
             if let writeNotice = state.writeNotice {
-                Section("Result from the bridge") {
+                Section("Result") {
                     Text(writeNotice)
-                        .font(.callout)
-                        .foregroundStyle(.green)
                 }
             }
         }
-        .navigationTitle(task?.title ?? "Request")
+        .navigationTitle(task?.title ?? "Task")
         .navigationBarTitleDisplayMode(.inline)
         .task {
             await state.loadTaskDetail(requestID: requestID, initialRequest: initialRequest)
@@ -469,20 +478,20 @@ struct RequestDetailView: View {
             Button("Close", role: .cancel) { pendingConfirmation = nil }
         } message: {
             if let pendingConfirmation {
-                Text("This action will be sent to \(pendingConfirmation.environmentName).")
+                Text("This will change the work board for \(pendingConfirmation.environmentName).")
             }
         }
     }
 
     @ViewBuilder
     private var runsSection: some View {
-        Section("Runs") {
+        Section("Work sessions") {
             FeedStatusView(feed: detailState?.runsFeed ?? NativeFeedState(status: .offline, fetchedAt: nil, error: nil))
             if let error = detailState?.runsFeed.error {
-                Text("We couldn't load runs: \(error)").font(.caption).foregroundStyle(.red)
+                NativeErrorDisclosure(summary: "Couldn't load work sessions.", details: error)
             }
             if detailState?.runs.isEmpty ?? true {
-                Text(detailState?.isLoading == true ? "Loading runs…" : "No runs yet.")
+                Text(detailState?.isLoading == true ? "Loading work sessions…" : "No work sessions yet.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -492,7 +501,7 @@ struct RequestDetailView: View {
                         Text(run.status.label)
                             .font(.caption.bold())
                         Spacer()
-                        Text(run.startedAt)
+                        Text(HumanTimeFormatter.label(run.startedAt))
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                     }
@@ -503,7 +512,7 @@ struct RequestDetailView: View {
                         Text(summary).font(.caption)
                     }
                     if let error = run.error {
-                        Text("Run details: \(error)").font(.caption).foregroundStyle(.red)
+                        NativeErrorDisclosure(summary: "More information about this session.", details: error)
                     }
                 }
             }
@@ -512,13 +521,13 @@ struct RequestDetailView: View {
 
     @ViewBuilder
     private var commentsSection: some View {
-        Section("Comments") {
+        Section("Notes") {
             FeedStatusView(feed: detailState?.commentsFeed ?? NativeFeedState(status: .offline, fetchedAt: nil, error: nil))
             if let error = detailState?.commentsFeed.error {
-                Text("We couldn't load comments: \(error)").font(.caption).foregroundStyle(.red)
+                NativeErrorDisclosure(summary: "Couldn't load notes.", details: error)
             }
             if detailState?.comments.isEmpty ?? true {
-                Text(detailState?.isLoading == true ? "Loading comments…" : "No comments yet.")
+                Text(detailState?.isLoading == true ? "Loading notes…" : "No notes yet.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -527,7 +536,7 @@ struct RequestDetailView: View {
                     HStack {
                         Text(comment.author).font(.caption.bold())
                         Spacer()
-                        Text(comment.createdAt).font(.caption2).foregroundStyle(.secondary)
+                        Text(HumanTimeFormatter.label(comment.createdAt)).font(.caption2).foregroundStyle(.secondary)
                     }
                     Text(comment.body)
                         .font(.callout)
@@ -539,23 +548,23 @@ struct RequestDetailView: View {
 
     @ViewBuilder
     private var eventsSection: some View {
-        Section("Event timeline") {
+        Section("Recent activity") {
             FeedStatusView(feed: detailState?.eventsFeed ?? NativeFeedState(status: .offline, fetchedAt: nil, error: nil))
             if let error = detailState?.eventsFeed.error {
-                Text("We couldn't load task activity: \(error)").font(.caption).foregroundStyle(.red)
+                NativeErrorDisclosure(summary: "Couldn't load recent activity.", details: error)
             }
             if detailState?.events.isEmpty ?? true {
-                Text(detailState?.isLoading == true ? "Loading activity…" : "No task activity has been recorded.")
+                    Text(detailState?.isLoading == true ? "Loading activity…" : "No activity has been recorded for this task.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
             ForEach(detailState?.events ?? []) { event in
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
-                        Text(event.type.replacingOccurrences(of: "_", with: " ").capitalized)
+                        Text(NativeHumanCopy.eventLabel(event.type))
                             .font(.caption.bold())
                         Spacer()
-                        Text(event.createdAt).font(.caption2).foregroundStyle(.secondary)
+                        Text(HumanTimeFormatter.label(event.createdAt)).font(.caption2).foregroundStyle(.secondary)
                     }
                     Text("\(event.actor) · \(event.message)")
                         .font(.caption)
@@ -573,7 +582,7 @@ struct RequestDetailView: View {
                     if isLoadingOlderEvents {
                         ProgressView().frame(maxWidth: .infinity)
                     } else {
-                        Text("Load older events").frame(maxWidth: .infinity)
+                        Text("Show older activity").frame(maxWidth: .infinity)
                     }
                 }
                 .disabled(isLoadingOlderEvents)
@@ -583,13 +592,13 @@ struct RequestDetailView: View {
 
     @ViewBuilder
     private var outputsSection: some View {
-        Section("Outputs") {
+        Section("Documents") {
             FeedStatusView(feed: detailState?.outputsFeed ?? NativeFeedState(status: .offline, fetchedAt: nil, error: nil))
             if let error = detailState?.outputsFeed.error {
-                Text("We couldn't load outputs: \(error)").font(.caption).foregroundStyle(.red)
+                NativeErrorDisclosure(summary: "Couldn't load documents.", details: error)
             }
             if detailState?.outputs.isEmpty ?? true {
-                Text(detailState?.isLoading == true ? "Loading outputs…" : "No outputs have been saved for this task.")
+                Text(detailState?.isLoading == true ? "Loading documents…" : "No documents have been saved for this task.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -689,12 +698,12 @@ struct RequestDetailView: View {
 private extension HermesRunStatus {
     var label: String {
         switch self {
-        case .queued: "Queued"
-        case .running: "Running"
-        case .succeeded: "Succeeded"
+        case .queued: "Waiting"
+        case .running: "Working"
+        case .succeeded: "Finished"
         case .failed: "Failed"
-        case .cancelled: "Cancelled"
-        case .unknown: "Unknown"
+        case .cancelled: "Ended"
+        case .unknown: "Not reported"
         }
     }
 }

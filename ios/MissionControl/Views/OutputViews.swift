@@ -9,25 +9,23 @@ struct OutputsView: View {
                 Section {
                     FeedStatusView(feed: state.outputsFeed)
                     if let error = state.outputsFeed.error {
-                        Text("We couldn't load outputs: \(error)")
-                            .font(.caption)
-                            .foregroundStyle(.red)
+                        NativeErrorDisclosure(summary: "Couldn't load documents.", details: error)
                     }
                 }
 
                 if state.outputsFeed.status == .capabilityOff {
                     Section {
-                        Text("Turn on controls to see outputs for this environment.")
+                        Text("Turn on controls to see documents for this connection.")
                             .foregroundStyle(.secondary)
                     }
                 } else if state.boardOutputs.isEmpty {
                     Section {
                         if state.isLoadingOutputs {
-                            ProgressView("Loading outputs…")
+                            ProgressView("Loading documents…")
                         } else {
                             Text(state.outputsFeed.status == .offline
-                                 ? "We couldn't reach the bridge to load outputs."
-                                 : "No outputs have been saved for these tasks.")
+                                 ? "Couldn't reach your agents to load documents."
+                                 : "No documents have been saved for these tasks.")
                                 .foregroundStyle(.secondary)
                         }
                     }
@@ -48,7 +46,7 @@ struct OutputsView: View {
                                 ProgressView()
                                     .frame(maxWidth: .infinity)
                             } else {
-                                Text("Load more outputs")
+                                Text("Load more documents")
                                     .frame(maxWidth: .infinity)
                             }
                         }
@@ -56,7 +54,7 @@ struct OutputsView: View {
                     }
                 }
             }
-            .navigationTitle("Outputs")
+            .navigationTitle("Documents")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
@@ -102,26 +100,22 @@ struct OutputCard: View {
     }
 
     var body: some View {
+        let documentTitle = OutputHumanTitle.derive(
+            output: output,
+            task: parentRequest,
+            terms: state.outputTextSummary(taskID: output.taskId, outputID: output.id))
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
-                Text(output.title)
+                Text(documentTitle)
                     .font(.headline)
                 Spacer()
-                Text(output.available ? output.status.label : "Missing")
+                Text(output.available ? output.status.label : "Not available")
                     .font(.caption.bold())
                     .foregroundStyle(output.available ? Color.secondary : Color.red)
             }
-            Text("\(output.kind.label) · \(output.contentType)")
-                .font(.caption)
-                .foregroundStyle(.secondary)
             Text("From \(NativeHumanCopy.assigneeDisplayName(output.producingAgent)) · \(HumanTimeFormatter.label(output.createdAt))")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            if let size = output.size {
-                Text(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file))
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-            }
             if let parentRequest {
                 NavigationLink {
                     RequestDetailView(task: parentRequest)
@@ -138,6 +132,16 @@ struct OutputCard: View {
                 }
             }
 
+            DisclosureGroup("Details") {
+                LabeledContent("Document type", value: output.kind.label)
+                LabeledContent("Format", value: output.contentType)
+                if let size = output.size {
+                    LabeledContent(
+                        "Recorded size",
+                        value: ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file))
+                }
+            }
+
             if state.source != .demo && state.capabilities.outputs.list {
                 Button {
                     isShowingProvenance = true
@@ -148,25 +152,25 @@ struct OutputCard: View {
             }
 
             if !output.available {
-                Text("This output is listed, but its file is no longer on the bridge.")
+                Text("This document is listed, but its contents are no longer available.")
                     .font(.caption)
                     .foregroundStyle(.red)
             } else if let content {
-                OutputContentView(content: content)
+                DisclosureGroup("Full document") {
+                    OutputContentView(content: content)
+                }
             } else if let error {
-                Text("We couldn't load this preview: \(error)")
-                    .font(.caption)
-                    .foregroundStyle(.red)
+                NativeErrorDisclosure(summary: "Couldn't load the preview.", details: error)
             } else if canRequestPreview {
                 Button {
                     Task { await state.loadOutputContent(taskID: output.taskId, outputID: output.id) }
                 } label: {
-                    Label("Preview", systemImage: "eye")
+                    Label("Show preview", systemImage: "eye")
                         .font(.subheadline)
                 }
                 .disabled(state.connection != .live && state.source != .demo)
             } else if state.source != .demo {
-                Text("Previews aren't available for this environment right now.")
+                Text("Previews aren't available for this connection right now.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -179,37 +183,68 @@ struct OutputCard: View {
     }
 }
 
+struct OutputPlainSummaryCard: View {
+    let summary: OutputDocumentSummary
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Quick summary")
+                .font(.subheadline.bold())
+            summaryRow("What this is", summary.whatThisIs)
+            summaryRow("What the agent did", summary.whatAgentDid)
+            summaryRow("What it means", summary.whatItMeans)
+            summaryRow("Needs you?", summary.needsYou)
+            if let note = summary.documentNeedsYouNote {
+                summaryRow("The document says", note)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(10)
+        .background(Color.secondary.opacity(0.07), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func summaryRow(_ title: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(.caption.bold())
+            Text(value)
+                .font(.caption)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
 private struct OutputContentView: View {
     let content: HermesOutputContent
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if content.missing {
-                Label("This output is no longer available on the bridge.", systemImage: "exclamationmark.triangle")
+                Label("This document is no longer available.", systemImage: "exclamationmark.triangle")
                     .font(.caption)
                     .foregroundStyle(.red)
             } else if content.metadataOnly {
-                Text("The bridge returned metadata only; no preview content is available.")
+                Text("Only document details are available; there’s no preview text.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else if let text = content.preview ?? content.content {
-                Text(text.isEmpty ? "The output is empty." : text)
+                Text(text.isEmpty ? "The document is empty." : text)
                     .font(.system(.caption, design: .monospaced))
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(8)
                     .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
             } else {
-                Text("The bridge returned no preview text.")
+                Text("The connection returned no preview text.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
             if content.previewTruncated {
-                Text("Preview is truncated.")
+                Text("Showing part of the preview.")
                     .font(.caption2)
                     .foregroundStyle(.orange)
             } else if content.truncated {
-                Text("The full output is truncated.")
+                Text("Showing part of the document.")
                     .font(.caption2)
                     .foregroundStyle(.orange)
             }
@@ -261,8 +296,8 @@ private extension HermesOutputKind {
 private extension HermesOutputStatus {
     var label: String {
         switch self {
-        case .draft: "DRAFT"
-        case .ready: "READY"
+        case .draft: "Draft"
+        case .ready: "Ready"
         }
     }
 }

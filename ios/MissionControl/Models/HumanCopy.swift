@@ -4,20 +4,20 @@ enum NativeHumanCopy {
     static func eventStreamTitle(_ state: EventStreamState) -> String? {
         switch state {
         case .off: return nil
-        case .live: return "Live updates on"
+        case .live: return "Live updates connected"
         case .reconnecting: return "Reconnecting…"
-        case .checkingRegularly: return "Checking regularly"
+        case .checkingRegularly: return "Checking for changes"
         }
     }
 
     static func eventStreamDetail(_ state: EventStreamState) -> String? {
         switch state {
         case .off: return nil
-        case .live: return "Changes will appear here as they happen."
+        case .live: return "New changes will appear as they arrive."
         case .reconnecting:
-            return "Live updates paused. We're reconnecting — showing the latest we have."
+            return "Live updates are paused. Reconnecting; showing the latest we have."
         case .checkingRegularly:
-            return "Live updates aren't available, so we'll check for changes regularly."
+            return "Live updates aren't available. We'll check for changes regularly."
         }
     }
 
@@ -30,16 +30,16 @@ enum NativeHumanCopy {
         case .live:
             switch eventStreamState {
             case .live:
-                return "You're viewing \(environmentName). Everything's up to date."
+                return "You're viewing \(environmentName). Live updates are connected."
             case .reconnecting:
-                return "You're viewing \(environmentName). Live updates are paused while we reconnect; showing the latest we have."
+                return "You're viewing \(environmentName). Live updates are paused. Reconnecting; showing the latest we have."
             case .checkingRegularly:
-                return "You're viewing \(environmentName). Live updates aren't available, so we'll check for changes regularly."
+                return "You're viewing \(environmentName). Live updates aren't available. We'll check for changes regularly."
             case .off:
                 return "You're viewing \(environmentName). The latest board check succeeded."
             }
-        case .cached: return "We couldn't reach the bridge. Showing the last board we saved."
-        case .offline: return "We couldn't reach the bridge. There's no saved board to show yet."
+        case .cached: return "Couldn't reach your agents. Showing the latest saved copy."
+        case .offline: return "Couldn't reach your agents. No saved copy is available yet."
         case .simulated: return "Demo data — not your real board."
         }
     }
@@ -48,19 +48,19 @@ enum NativeHumanCopy {
         switch status {
         case .live: "This section is up to date."
         case .cached: "We couldn't load the latest copy. Showing what was saved."
-        case .offline: "We couldn't reach the bridge, and nothing has been saved here yet."
+        case .offline: "Couldn't reach your agents. Nothing has been saved here yet."
         case .demo: "Demo data — not your real board."
-        case .capabilityOff: "This part isn't turned on for this environment."
+        case .capabilityOff: "This part isn't available for this connection."
         }
     }
 
     static func feedStatusLabel(_ status: NativeFeedStatus) -> String {
         switch status {
         case .live: "UP TO DATE"
-        case .cached: "CACHED"
-        case .offline: "OFFLINE"
+        case .cached: "SAVED COPY"
+        case .offline: "UNAVAILABLE"
         case .demo: "DEMO"
-        case .capabilityOff: "OFF"
+        case .capabilityOff: "NOT TURNED ON"
         }
     }
 
@@ -68,11 +68,20 @@ enum NativeHumanCopy {
         guard let type, !type.isEmpty else { return "Update" }
         switch type {
         case "completed": return "Finished"
-        case "blocked": return "Blocked"
-        case "gave_up": return "Gave up"
+        case "blocked": return "Stuck"
+        case "gave_up": return "Work stopped"
         case "worker_lost": return "Work stopped unexpectedly"
-        case "protocol_violation": return "Unexpected bridge response"
-        default: return type.replacingOccurrences(of: "_", with: " ").capitalized
+        case "protocol_violation": return "Unexpected response"
+        case "heartbeat": return "Agent checked in"
+        case "claimed": return "Work started"
+        case "spawned": return "Agent started"
+        case "reclaimed": return "Work started again"
+        case "created": return "Task created"
+        case "commented": return "Note added"
+        case "rate_limited": return "Work delayed"
+        case "unblocked": return "No longer stuck"
+        case "crashed": return "Work stopped unexpectedly"
+        default: return "Other update"
         }
     }
 
@@ -83,8 +92,8 @@ enum NativeHumanCopy {
         switch notificationClass {
         case .completed: "Finished"
         case .failed: eventLabel(eventType)
-        case .blocked: "Blocked"
-        case .approvalRequired: "Needs your approval"
+        case .blocked: "Task is stuck"
+        case .approvalRequired: "Needs your review"
         }
     }
 
@@ -92,17 +101,17 @@ enum NativeHumanCopy {
         let detail = notification.message.trimmingCharacters(in: .whitespacesAndNewlines)
         switch notification.notificationClass {
         case .completed:
-            return detail.isEmpty ? "This task was marked finished." : detail
+            return detail.isEmpty ? "The board marks this task as finished." : detail
         case .blocked:
-            return detail.isEmpty ? "This task is blocked." : detail
+            return detail.isEmpty ? "The board marks this task as stuck." : detail
         case .approvalRequired:
             let readableDetail = detail.replacingOccurrences(
                 of: #"^\s*review-required:\s*"#,
                 with: "",
                 options: [.regularExpression, .caseInsensitive])
             return readableDetail.isEmpty
-                ? "This task is waiting for your approval."
-                : "This task needs your approval: \(readableDetail)"
+                ? "This task is waiting for your review."
+                : "This task needs your review: \(readableDetail)"
         case .failed:
             return detail.isEmpty
                 ? "\(eventLabel(notification.eventType)) on this task."
@@ -121,7 +130,7 @@ enum NativeHumanCopy {
     }
 
     static func taskAttentionCopy(_ count: Int) -> String {
-        count == 1 ? "1 task needs you." : "\(count) tasks need you."
+        count == 1 ? "1 task needs your attention." : "\(count) tasks need your attention."
     }
 }
 
@@ -146,15 +155,15 @@ struct NativeStatusPresentation: Equatable {
         switch connection {
         case .live:
             switch eventStream {
-            case .live: badge = ("LIVE", .live)
+            case .live: badge = ("CONNECTED", .live)
             case .reconnecting: badge = ("RECONNECTING", .cached)
-            case .checkingRegularly: badge = ("CHECKING REGULARLY", .neutral)
+            case .checkingRegularly: badge = ("CHECKING FOR CHANGES", .neutral)
             case .off: badge = ("CHECKED", .neutral)
             }
         case .cached:
-            badge = ("CACHED", .cached)
+            badge = ("SAVED COPY", .cached)
         case .offline:
-            badge = ("OFFLINE", .offline)
+            badge = ("UNAVAILABLE", .offline)
         case .simulated:
             badge = ("DEMO", .neutral)
         }

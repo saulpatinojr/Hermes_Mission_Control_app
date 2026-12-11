@@ -46,7 +46,7 @@ final class AppState: ObservableObject {
     }
     @Published private(set) var bridgeIdentity: BridgeIdentity?
     @Published private(set) var fetchedAt: String?
-    @Published private(set) var statusDetail: String = "No board data has been loaded."
+    @Published private(set) var statusDetail: String = "No tasks have loaded yet."
     @Published private(set) var isRefreshing = false
     @Published private(set) var isWriting = false
     @Published private(set) var writeNotice: String?
@@ -67,6 +67,7 @@ final class AppState: ObservableObject {
     }
     @Published private(set) var isLoadingOutputs = false
     @Published private(set) var outputContents: [String: HermesOutputContent] = [:]
+    private(set) var outputTextSummaries: [String: OutputPlainTerms] = [:]
     @Published private(set) var outputErrors: [String: String] = [:]
     @Published private(set) var outputProvenances: [String: HermesOutputProvenance] = [:]
     @Published private(set) var outputProvenanceStates: [String: OutputProvenanceLoadState] = [:]
@@ -225,16 +226,16 @@ final class AppState: ObservableObject {
     }
 
     var verificationBlocker: String? {
-        guard let entry = activeEnvironment else { return "Choose a bridge environment first." }
-        if connection != .live { return "Connect to the bridge first. It is currently \(connection.label)." }
-        if identityState == .mismatch { return "The bridge reports a different identity than the one saved here." }
-        if identityState != .verified { return "The bridge hasn't shared an identity we can check." }
+        guard let entry = activeEnvironment else { return "Choose an agent connection first." }
+        if connection != .live { return "Connect to your agents first. Current status: \(connection.label)." }
+        if identityState == .mismatch { return "The connection reports a different identity from the one saved here." }
+        if identityState != .verified { return "The connection hasn’t confirmed an identity." }
         guard let identity = entry.identity,
               bridgeIdentity?.id == identity.id else {
-            return "This device hasn't saved the matching bridge identity yet. Check the connection first."
+            return "This device hasn’t saved the matching connection identity yet. Check the connection first."
         }
         guard hasToken(for: entry.id) else {
-            return "Save this environment's bridge token in Settings."
+            return "Save this connection’s access token in Settings."
         }
         return nil
     }
@@ -304,27 +305,27 @@ final class AppState: ObservableObject {
 
     var writeReadinessMessage: String {
         if source == .demo {
-            return "Demo data is view-only. No changes go to a bridge."
+            return "Demo data is read-only. No changes go to your agents."
         }
         if identityState == .mismatch {
-            return "The bridge reports a different identity than the one saved here. Controls are off."
+            return "The connection reports a different identity from the one saved here. Changes aren’t allowed."
         }
         if identityState != .verified {
-            return "The bridge identity hasn't been confirmed, so controls are off."
+            return "The connection identity hasn’t been confirmed, so changes aren’t allowed."
         }
         if connection != .live {
-            return "Changes need a LIVE connection. The bridge is currently \(connection.label)."
+            return "Changes need a connected agent. Current status: \(connection.label)."
         }
         if isWriting {
-            return "A write is in progress."
+            return "A change is being sent."
         }
         if isRefreshing {
-            return "Writes are paused while the board refreshes."
+            return "Changes are paused while the work board refreshes."
         }
         if activeEnvironment?.verifiedCapabilities == nil {
-            return "This board is view-only until you turn on controls."
+            return "You can view this work board, but not change it until you allow changes."
         }
-        return "This action isn't available for this environment."
+        return "This action isn’t available for this connection."
     }
 
     func clearWriteFeedback() {
@@ -520,7 +521,7 @@ final class AppState: ObservableObject {
             client = try BridgeClient(bridgeUrl: bridgeUrl)
         } catch {
             let skipped = NativeProbeOutcome.skipped(
-                "No read request was sent because the bridge URL could not be used: \(errorText(error))")
+                "Couldn’t check the connection address, so no request was sent: \(errorText(error))")
             readVerificationReport = NativeReadVerificationReport(
                 environmentID: scope,
                 results: NativeReadProbe.allCases.map { NativeReadProbeResult(probe: $0, outcome: skipped) })
@@ -536,13 +537,13 @@ final class AppState: ObservableObject {
             if health.ok && health.identity?.id == expectedIdentityID && identityState == .verified {
                 probeResults.append(.init(
                     probe: .identity,
-                    outcome: .passed("Health identity matches the identity recorded for this environment.")))
+                    outcome: .passed("The connection identity matches the one saved here.")))
             } else {
                 let detail = identityState == .mismatch
-                    ? "The bridge reports a different identity."
+                    ? "The connection reports a different identity."
                     : (health.identity == nil
-                       ? "Health did not include an environment identity."
-                       : "Health did not verify against the recorded identity.")
+                       ? "The connection did not report an identity."
+                       : "The connection identity did not match the one saved here.")
                 probeResults.append(.init(probe: .identity, outcome: .failed(detail)))
             }
         } catch {
@@ -563,7 +564,7 @@ final class AppState: ObservableObject {
             fetchedAt = stamp
             store.saveCachedBoard(environmentId: scope, requests: fetched, fetchedAt: stamp)
             statusDetail = "The board for \(entry.name) is up to date."
-            probeResults.append(.init(probe: .board, outcome: .passed("The board route returned a valid response.")))
+            probeResults.append(.init(probe: .board, outcome: .passed("The work board loaded.")))
         } catch {
             guard capabilityVerificationConfigurationIsCurrent(
                 environmentID: scope, bridgeUrl: bridgeUrl, token: token, identityID: expectedIdentityID) else { return }
@@ -576,7 +577,7 @@ final class AppState: ObservableObject {
                 environmentID: scope, bridgeUrl: bridgeUrl, token: token, identityID: expectedIdentityID) else { return }
             if agents != fetched { agents = fetched }
             agentsFeed = NativeFeedState(status: .live, fetchedAt: nowStamp(), error: nil)
-            probeResults.append(.init(probe: .agents, outcome: .passed("The agents route returned a valid response.")))
+            probeResults.append(.init(probe: .agents, outcome: .passed("The agent list loaded.")))
         } catch {
             guard capabilityVerificationConfigurationIsCurrent(
                 environmentID: scope, bridgeUrl: bridgeUrl, token: token, identityID: expectedIdentityID) else { return }
@@ -587,7 +588,7 @@ final class AppState: ObservableObject {
             _ = try await client.listBoardEvents(token: token, limit: 1)
             guard capabilityVerificationConfigurationIsCurrent(
                 environmentID: scope, bridgeUrl: bridgeUrl, token: token, identityID: expectedIdentityID) else { return }
-            probeResults.append(.init(probe: .events, outcome: .passed("One board-events page loaded.")))
+            probeResults.append(.init(probe: .events, outcome: .passed("Recent activity loaded.")))
         } catch {
             guard capabilityVerificationConfigurationIsCurrent(
                 environmentID: scope, bridgeUrl: bridgeUrl, token: token, identityID: expectedIdentityID) else { return }
@@ -602,7 +603,7 @@ final class AppState: ObservableObject {
                 limit: 1)
             guard capabilityVerificationConfigurationIsCurrent(
                 environmentID: scope, bridgeUrl: bridgeUrl, token: token, identityID: expectedIdentityID) else { return }
-            probeResults.append(.init(probe: .outputs, outcome: .passed("One output-list page loaded.")))
+            probeResults.append(.init(probe: .outputs, outcome: .passed("The document list loaded.")))
         } catch {
             guard capabilityVerificationConfigurationIsCurrent(
                 environmentID: scope, bridgeUrl: bridgeUrl, token: token, identityID: expectedIdentityID) else { return }
@@ -633,6 +634,7 @@ final class AppState: ObservableObject {
             outputsNextBefore = nil
             let disabledFeed = NativeFeedState(status: .capabilityOff, fetchedAt: nil, error: nil)
             if outputsFeed != disabledFeed { outputsFeed = disabledFeed }
+            outputTextSummaries = [:]
             outputContents = [:]
             outputErrors = [:]
         }
@@ -707,6 +709,7 @@ final class AppState: ObservableObject {
         let currentRequests = requests
         let currentEvents = boardEvents
         let currentOutputs = boardOutputs
+        let currentOutputTextSummaries = outputTextSummaries
         let currentSourceIsDemo = source == .demo
         let eventsLoaded = !currentSourceIsDemo && hasLoaded(notificationsFeed.status)
         let outputsLoaded = !currentSourceIsDemo && hasLoaded(outputsFeed.status)
@@ -720,7 +723,8 @@ final class AppState: ObservableObject {
                 eventsLoaded: eventsLoaded,
                 outputsLoaded: outputsLoaded,
                 outputsAllowed: outputsAllowed,
-                isDemo: currentSourceIsDemo)
+                isDemo: currentSourceIsDemo,
+                outputTextSummaries: currentOutputTextSummaries)
         }
     }
 
@@ -808,6 +812,7 @@ final class AppState: ObservableObject {
         outputsNextBefore = nil
         let offlineOutputs = NativeFeedState(status: .offline, fetchedAt: nil, error: nil)
         if outputsFeed != offlineOutputs { outputsFeed = offlineOutputs }
+        outputTextSummaries = [:]
         outputContents = [:]
         outputErrors = [:]
         if !boardEvents.isEmpty { boardEvents = [] }
@@ -982,16 +987,17 @@ final class AppState: ObservableObject {
         guard let output, output.available else { return }
         if source == .demo {
             let content = DemoBoard.outputContent(taskID: taskID, outputID: outputID)
+            cacheOutputTextSummary(content, key: key)
             outputContents[key] = content
             if content.missing { markOutputMissing(taskID: taskID, outputID: outputID) }
             return
         }
         guard capabilities.outputs.preview else {
-            outputErrors[key] = "Output previews are not enabled for this environment."
+            outputErrors[key] = "Document previews aren’t turned on for this connection."
             return
         }
         guard connection == .live, let entry = activeEnvironment else {
-            outputErrors[key] = "The bridge is not LIVE. Refresh the connection before loading this preview."
+            outputErrors[key] = "Connect to your agents before loading this preview."
             return
         }
         do {
@@ -1001,6 +1007,7 @@ final class AppState: ObservableObject {
                 outputID: outputID,
                 token: KeychainStore.token(for: entry.id) ?? "")
             guard currentScope == entry.id, capabilities.outputs.preview else { return }
+            cacheOutputTextSummary(content, key: key)
             outputContents[key] = content
             outputErrors[key] = nil
             if content.missing { markOutputMissing(taskID: taskID, outputID: outputID) }
@@ -1012,6 +1019,10 @@ final class AppState: ObservableObject {
 
     func outputContent(taskID: String, outputID: String) -> HermesOutputContent? {
         outputContents[outputContentKey(taskID: taskID, outputID: outputID)]
+    }
+
+    func outputTextSummary(taskID: String, outputID: String) -> OutputPlainTerms? {
+        outputTextSummaries[outputContentKey(taskID: taskID, outputID: outputID)]
     }
 
     func outputContentError(taskID: String, outputID: String) -> String? {
@@ -1081,7 +1092,7 @@ final class AppState: ObservableObject {
         addonsMessage = nil
         guard let configuration = nativeReadConfiguration(requiresOutputList: false) else {
             addonsLoadState = .unavailable
-            addonsMessage = "Installed add-ons need a live bridge, a matching identity, and read access."
+            addonsMessage = "Checking installed tools needs a connected agent, a matching identity, and permission to read."
             return
         }
 
@@ -1123,13 +1134,13 @@ final class AppState: ObservableObject {
             switch NativeAddonsFailure.classify(statusCode: bridgeHTTPStatus(error) ?? 0) {
             case .unsupported:
                 addonsLoadState = .unsupported
-                addonsMessage = "This bridge doesn't provide installed add-on details."
+                addonsMessage = "This connection doesn’t provide installed tool details."
             case .unauthorized:
                 addonsLoadState = .unauthorized
-                addonsMessage = "The bridge didn't allow add-on details."
+                addonsMessage = "This connection didn’t allow installed tool details."
             case .transient:
                 addonsLoadState = .failed
-                addonsMessage = "We couldn't load installed add-on details."
+                addonsMessage = "Couldn't load installed tool details."
             }
         }
     }
@@ -1150,7 +1161,7 @@ final class AppState: ObservableObject {
         }
         guard source != .demo, capabilities.execution.events else {
             recordedActivityLoadState = .unavailable
-            recordedActivityMessage = "Recorded activity isn't available for this source."
+            recordedActivityMessage = "Recent activity isn’t available for this connection."
             return
         }
         recordedActivityGeneration += 1
@@ -1159,7 +1170,7 @@ final class AppState: ObservableObject {
         recordedActivityMessage = nil
         guard let configuration = nativeReadConfiguration(requiresOutputList: false) else {
             recordedActivityLoadState = .unavailable
-            recordedActivityMessage = "Connect to the bridge to see recorded activity."
+            recordedActivityMessage = "Connect to your agents to see recent activity."
             return
         }
 
@@ -1196,7 +1207,7 @@ final class AppState: ObservableObject {
                 } catch {
                     guard isCurrentRecordedActivityRead(configuration, generation: generation) else { return }
                     if bridgeHTTPStatus(error) == 409, !didResync {
-                        recordedActivityMessage = "That history is no longer in the bridge's recent window."
+                        recordedActivityMessage = "That activity is no longer in the recent history available from this connection."
                         didResync = true
                         continue
                     }
@@ -1209,17 +1220,17 @@ final class AppState: ObservableObject {
             switch RecordedActivityFailure.classify(statusCode: bridgeHTTPStatus(error) ?? 0) {
             case .historyExpired:
                 recordedActivityLoadState = .failed
-                recordedActivityMessage = "That history is no longer in the bridge's recent window."
+                recordedActivityMessage = "That activity is no longer in the recent history available from this connection."
             case .unsupported:
                 recordedActivitySupport = .unsupported
                 recordedActivityLoadState = .unsupported
-                recordedActivityMessage = "Recorded activity isn't available from this bridge."
+                recordedActivityMessage = "Recent activity isn’t available from this connection."
             case .unauthorized:
                 recordedActivityLoadState = .unauthorized
-                recordedActivityMessage = "The bridge didn't allow recorded activity."
+                recordedActivityMessage = "This connection didn’t allow access to recent activity."
             case .transient:
                 recordedActivityLoadState = .failed
-                recordedActivityMessage = "We couldn't load recorded activity."
+                recordedActivityMessage = "Couldn't load recent activity."
             }
         }
     }
@@ -1663,48 +1674,48 @@ final class AppState: ObservableObject {
         environmentID: String
     ) async {
         await performWrite(.create, environmentID: environmentID) { client, token, environmentName in
-            let taskID = try await client.createTask(
+            _ = try await client.createTask(
                 title: title,
                 assignee: assignee,
                 tenant: tenant,
                 idempotencyKey: idempotencyKey,
                 token: token)
-            return "Request \(taskID) created on \(environmentName)."
+            return "Task created for \(environmentName)."
         }
     }
 
     func addComment(taskID: String, text: String, environmentID: String) async {
         await performWrite(.comment, environmentID: environmentID) { client, token, environmentName in
             try await client.addComment(taskID: taskID, text: text, token: token)
-            return "Comment added on \(environmentName)."
+            return "Note added for \(environmentName)."
         }
     }
 
     func holdTask(taskID: String, reason: String, environmentID: String) async {
         await performWrite(.hold, environmentID: environmentID) { client, token, environmentName in
             try await client.holdTask(taskID: taskID, reason: reason, token: token)
-            return "Task held on \(environmentName)."
+            return "Task marked stuck for \(environmentName)."
         }
     }
 
     func approveAndResume(taskID: String, comment: String, environmentID: String) async {
         await performWrite(.approveAndResume, environmentID: environmentID) { client, token, environmentName in
             try await client.approveAndResume(taskID: taskID, comment: comment, token: token)
-            return "Task approved and resumed on \(environmentName)."
+            return "Task approved and continued for \(environmentName)."
         }
     }
 
     func reassignTask(taskID: String, assignee: String, environmentID: String) async {
         await performWrite(.reassign, environmentID: environmentID) { client, token, environmentName in
             try await client.reassignTask(taskID: taskID, assignee: assignee, token: token)
-            return "Task reassigned on \(environmentName)."
+            return "Task assigned to a different agent for \(environmentName)."
         }
     }
 
     func withdrawTask(taskID: String, environmentID: String) async {
         await performWrite(.withdraw, environmentID: environmentID) { client, token, environmentName in
             try await client.withdrawTask(taskID: taskID, token: token)
-            return "Task withdrawn on \(environmentName)."
+            return "Task put away for \(environmentName)."
         }
     }
 
@@ -1722,7 +1733,7 @@ final class AppState: ObservableObject {
     ) async {
         clearWriteFeedback()
         guard activeEnvironment?.id == environmentID else {
-            writeError = "The selected environment changed. Reopen this action before confirming it."
+            writeError = "The selected connection changed. Reopen this action before confirming it."
             return
         }
         guard canWrite(action), let entry = activeEnvironment else {
@@ -1731,7 +1742,7 @@ final class AppState: ObservableObject {
         }
         let token = KeychainStore.token(for: entry.id) ?? ""
         guard !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            writeError = "No bridge token is saved for \(entry.name). Add its token in Settings before writing."
+            writeError = "No access token is saved for \(entry.name). Add one in Settings before making changes."
             return
         }
 
@@ -1746,7 +1757,7 @@ final class AppState: ObservableObject {
             if connection == .live {
                 writeNotice = successMessage
             } else {
-                writeError = "The bridge accepted the write, but the updated board could not be confirmed: \(statusDetail)"
+                writeError = "The connection accepted the change, but the work board update could not be confirmed: \(statusDetail)"
             }
         } catch {
             guard source == .environment(id: entry.id) else { return }
@@ -1778,14 +1789,14 @@ final class AppState: ObservableObject {
             identityState = .unverified
             bridgeIdentity = nil
             fetchedAt = nil
-            statusDetail = "Demo data — not your real board. No bridge is contacted."
+            statusDetail = "Demo data — not your real board. No agent connection is contacted."
             return
         case .environment(let id):
             guard let entry = registry.entry(id: id) else {
                 stopNativeLiveUpdates()
                 if !requests.isEmpty { requests = [] }
                 connection = .offline
-                statusDetail = "This environment was removed. Choose another source in Settings."
+                statusDetail = "This connection was removed. Choose Demo or another connection in Settings."
                 return
             }
             await refreshEnvironment(entry)
@@ -1805,7 +1816,7 @@ final class AppState: ObservableObject {
             client = try BridgeClient(bridgeUrl: entry.bridgeUrl)
         } catch {
             connection = .offline
-            statusDetail = "We couldn't prepare the bridge connection. Details: \((error as? BridgeError)?.description ?? error.localizedDescription)"
+            statusDetail = "We couldn’t prepare the agent connection. Details: \((error as? BridgeError)?.description ?? error.localizedDescription)"
             let cachedRequests = store.loadCachedBoard(environmentId: entry.id)?.requests ?? []
             if requests != cachedRequests { requests = cachedRequests }
             if !requests.isEmpty { connection = .cached }
@@ -1834,11 +1845,11 @@ final class AppState: ObservableObject {
                 if requests != cached.requests { requests = cached.requests }
                 fetchedAt = cached.fetchedAt
                 connection = .cached
-                statusDetail = "We couldn't reach the bridge. Showing the last board we saved. Details: \(detail)"
+                statusDetail = "Couldn't reach your agents. Showing the last saved work board. Details: \(detail)"
             } else {
                 if !requests.isEmpty { requests = [] }
                 connection = .offline
-                statusDetail = "We couldn't reach the bridge, and no saved board is available. Details: \(detail)"
+                statusDetail = "Couldn't reach your agents, and no saved work board is available. Details: \(detail)"
             }
         }
     }
@@ -1872,6 +1883,7 @@ final class AppState: ObservableObject {
             outputsNextBefore = nil
             let disabledFeed = NativeFeedState(status: .capabilityOff, fetchedAt: nil, error: nil)
             if outputsFeed != disabledFeed { outputsFeed = disabledFeed }
+            outputTextSummaries = [:]
             outputContents = [:]
             outputErrors = [:]
             for requestID in Array(taskDetailStates.keys) {
@@ -2628,7 +2640,19 @@ final class AppState: ObservableObject {
     }
 
     private func outputContentKey(taskID: String, outputID: String) -> String {
-        "\(taskID):\(outputID)"
+        OutputHumanTitle.key(taskID: taskID, outputID: outputID)
+    }
+
+    private func cacheOutputTextSummary(_ content: HermesOutputContent, key: String) {
+        let text = content.preview ?? content.content
+        let summary = OutputPlainTerms.parse(text)
+        guard outputTextSummaries[key] != summary else { return }
+        if let summary {
+            outputTextSummaries[key] = summary
+        } else {
+            outputTextSummaries.removeValue(forKey: key)
+        }
+        invalidateOfficeScreenModel()
     }
 
     private func outputProvenanceKey(taskID: String, outputID: String) -> String {

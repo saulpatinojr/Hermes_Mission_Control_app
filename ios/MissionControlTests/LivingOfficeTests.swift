@@ -145,8 +145,8 @@ final class LivingOfficeTests: XCTestCase {
             state: .running,
             reduceMotion: false,
             isDemo: true))
-        XCTAssertEqual(LivingOfficeCopy.roleLabel("azure-cloud-architect"), "Azure cloud architect")
-        XCTAssertEqual(LivingOfficeCopy.roleLabel("aws-cloud-architect"), "AWS cloud architect")
+        XCTAssertEqual(LivingOfficeCopy.roleLabel("azure-cloud-architect"), "Architect")
+        XCTAssertEqual(LivingOfficeCopy.roleLabel("aws-cloud-architect"), "Architect")
         XCTAssertEqual(LivingOfficeCopy.roleLabel(""), "Role not reported")
     }
 

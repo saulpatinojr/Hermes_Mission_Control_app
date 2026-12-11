@@ -19,7 +19,7 @@ struct PlanSimulationView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                Text("Simulation - nothing on the real board has changed.")
+                Text("What-if only — nothing on the real board has changed.")
                     .font(.caption.bold())
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 9)
@@ -31,16 +31,16 @@ struct PlanSimulationView: View {
                     countsSection
                     hypotheticalChangesSection
                     Section {
-                        Text("These counts use the Office's board rules and describe only the task and activity copy loaded when you opened this simulation.")
+                        Text("These counts use the same board rules as the Office. They include only the tasks and activity loaded when you opened this what-if.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                 }
             }
-            .navigationTitle("Try a plan")
+            .navigationTitle("Try a what-if")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Discard", role: .destructive) {
+                    Button("Discard what-if", role: .destructive) {
                         simulation.discard()
                         dismiss()
                     }
@@ -54,14 +54,14 @@ struct PlanSimulationView: View {
     }
 
     private var levelSection: some View {
-        Section("Workload level") {
+        Section("How busy things are") {
             Text(workload.level.label)
                 .font(.headline)
         }
     }
 
     private var countsSection: some View {
-        Section("Board counts in this simulation") {
+        Section("Counts using this what-if") {
             ForEach(workload.counters) { counter in
                 if let count = counter.count {
                     HStack {
@@ -78,9 +78,9 @@ struct PlanSimulationView: View {
 
     @ViewBuilder
     private var hypotheticalChangesSection: some View {
-        Section("Hypothetical changes") {
+        Section("What you can try") {
             if simulation.requests.isEmpty {
-                Text("There are no loaded tasks to change in this simulation.")
+                Text("There are no loaded tasks to change here.")
                     .foregroundStyle(.secondary)
             } else {
                 ForEach(simulation.requests) { request in
@@ -93,7 +93,7 @@ struct PlanSimulationView: View {
     private func taskEditor(_ request: HermesRequest) -> some View {
         DisclosureGroup(request.title) {
             Picker(
-                "Status in this simulation",
+                "Task status in this what-if",
                 selection: statusBinding(for: request.id)
             ) {
                 ForEach(HermesRequestStatus.allCases, id: \.self) { status in
@@ -103,7 +103,7 @@ struct PlanSimulationView: View {
             .pickerStyle(.menu)
 
             TextField(
-                "Assignee in this simulation",
+                "Assigned to in this what-if",
                 text: assigneeBinding(for: request.id))
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()

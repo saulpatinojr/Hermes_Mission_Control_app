@@ -57,7 +57,7 @@ struct RecordedActivityMoment: Equatable, Identifiable {
     }
 
     var taskTitle: String {
-        record.task?.title ?? "Task details weren't included."
+        record.task?.title ?? "The task name wasn’t included."
     }
 
     var timeLabel: String {
@@ -109,7 +109,7 @@ struct RecordedTaskObservation: Equatable, Identifiable {
         if let knownStatus = HermesRequestStatus(rawValue: status) {
             return knownStatus.label
         }
-        return status.replacingOccurrences(of: "_", with: " ").capitalized
+            return "Other status"
     }
 
     var assigneeLabel: String? {

@@ -46,10 +46,10 @@ struct LivingOfficeTaskCounts: Equatable {
 
     var nonzeroSummary: String {
         var parts: [String] = []
-        if running > 0 { parts.append("\(running) running") }
+        if running > 0 { parts.append("\(running) working") }
         if blocked > 0 { parts.append("\(blocked) stuck") }
-        if review > 0 { parts.append("\(review) in review") }
-        if queued > 0 { parts.append("\(queued) queued") }
+        if review > 0 { parts.append("\(review) waiting for review") }
+        if queued > 0 { parts.append("\(queued) ready or waiting") }
         if done > 0 { parts.append("\(done) done") }
         return parts.joined(separator: " · ")
     }
@@ -91,8 +91,8 @@ struct LivingOfficeTeamSummary: Equatable, Identifiable {
     var id: String { team }
 
     var statusSummary: String {
-        "People: \(runningCount) working, \(blockedCount) stuck, \(reviewCount) in review, "
-            + "\(queuedCount) with work lined up, \(doneForNowCount) done for now, "
+        "Agents: \(runningCount) working, \(blockedCount) stuck, \(reviewCount) waiting for review, "
+            + "\(queuedCount) ready or waiting, \(doneForNowCount) done for now, "
             + "\(idleCount) with nothing assigned"
     }
 }
@@ -312,6 +312,12 @@ enum LivingOfficeCopy {
             .split(whereSeparator: { $0.isWhitespace })
             .map { String($0).lowercased() }
         guard !words.isEmpty else { return "Role not reported" }
+        if words.contains("orchestrator") { return "Coordinator" }
+        if words.contains("architect") { return "Architect" }
+        if words.contains("designer") { return "Designer" }
+        if words.contains("reviewer") { return "Reviewer" }
+        if words.contains("engineer") { return "Engineer" }
+        if words.contains("practitioner") { return "Specialist" }
 
         let acronyms = [
             "aws": "AWS",

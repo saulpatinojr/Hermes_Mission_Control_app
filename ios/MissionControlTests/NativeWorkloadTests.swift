@@ -146,7 +146,7 @@ final class NativeWorkloadTests: XCTestCase {
             provenance: nil,
             content: nil)
         XCTAssertTrue(missing.badges.contains("Task isn't on the current board"))
-        XCTAssertFalse(missing.badges.contains("Run recorded"))
+        XCTAssertFalse(missing.badges.contains("Work session recorded"))
         XCTAssertNil(missing.sizeLabel)
         XCTAssertEqual(missing.availability, .unavailable)
 
@@ -155,7 +155,7 @@ final class NativeWorkloadTests: XCTestCase {
             task: task("task", assignee: "storm", status: .done),
             provenance: nil,
             content: nil)
-        XCTAssertTrue(withRun.badges.contains("Run recorded"))
+        XCTAssertTrue(withRun.badges.contains("Work session recorded"))
         XCTAssertTrue(withRun.badges.contains("For task"))
     }
 
@@ -169,7 +169,7 @@ final class NativeWorkloadTests: XCTestCase {
                 content: nil, preview: nil, truncated: false, previewTruncated: false,
                 metadataOnly: false, missing: true))
         XCTAssertEqual(missing.availability, .missing)
-        XCTAssertEqual(missing.availability.message, "The bridge says this file is gone.")
+        XCTAssertEqual(missing.availability.message, "The latest report says this document is no longer available.")
 
         let unavailableProvenance = try HermesOutputProvenance.map(json(#"{"ok":true,"available":false}"#))
         let unavailable = OutputProvenanceSummary.derive(
@@ -187,7 +187,7 @@ final class NativeWorkloadTests: XCTestCase {
                 content: "part", preview: "part", truncated: false, previewTruncated: true,
                 metadataOnly: false, missing: false))
         XCTAssertEqual(partial.availability, .partial)
-        XCTAssertEqual(partial.availability.message, "Showing part of it.")
+        XCTAssertEqual(partial.availability.message, "Only part of the document is available.")
     }
 
     func testPressureDecoderPreservesUnknownAndMismatchWithoutInventingZeros() throws {

@@ -116,6 +116,14 @@ from the loaded output feed; detailed provenance is checked when opened, and
 previews remain an explicit, capability-gated action. Files can change without
 the board knowing, so the client shows only what the bridge last reported.
 
+## Plain-language document summaries
+
+Documents may start with an **In plain terms** section containing **What this
+is**, **What I did**, **What it means**, and **Needs you?**. The app shows these
+notes when they are present. Otherwise, it uses only the available task,
+agent, and document text, and says when a summary cannot be supported. The
+original document stays unchanged below the summary.
+
 ## Native live updates
 
 While the app is open, a supported bridge can notify the native app that

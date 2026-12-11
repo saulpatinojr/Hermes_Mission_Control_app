@@ -47,10 +47,24 @@ struct BoardView: View {
                             Text(state.identityState.label)
                                 .font(.caption)
                                 .foregroundStyle(state.identityState == .mismatch ? Color.red : Color.secondary)
-                            if let identity = state.bridgeIdentity {
-                                Text("Bridge: \(identity.name)\(identity.role.map { " (\($0))" } ?? "")")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                            DisclosureGroup("Details") {
+                                if let identity = state.bridgeIdentity {
+                                    Text("Agent connection: \(identity.name)")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                    if let role = identity.role {
+                                        Text("Role: \(role)")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                if state.connection == .cached || state.connection == .offline,
+                                   !state.statusDetail.isEmpty {
+                                    Text(state.statusDetail)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .textSelection(.enabled)
+                                }
                             }
                         }
                         Text(NativeHumanCopy.connectionSummary(
@@ -59,15 +73,6 @@ struct BoardView: View {
                             eventStreamState: state.eventStreamState))
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                        if state.connection == .cached || state.connection == .offline,
-                           !state.statusDetail.isEmpty {
-                            DisclosureGroup("Connection details") {
-                                Text(state.statusDetail)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .textSelection(.enabled)
-                            }
-                        }
                         if state.source == .demo || !state.canWrite(.create) {
                             Text(state.writeReadinessMessage)
                                 .font(.caption)
@@ -76,29 +81,29 @@ struct BoardView: View {
                         NavigationLink {
                             InsightsView()
                         } label: {
-                            Label("Insights", systemImage: "chart.bar")
+                            Label("Overview", systemImage: "chart.bar")
                         }
                     }
                 }
 
                 if state.connection == .live || state.connection == .cached || state.source == .demo {
-                    Section("What needs you · What changed") {
+                    Section("Needs your attention · Recent activity") {
                         BoardBriefView(brief: model.brief)
                     }
                 }
 
-                Section("Find tasks") {
+                Section("Find work") {
                     HStack(spacing: 10) {
                         filterMenu(title: filters.team.label, systemImage: "person.2") {
-                            Button("All teams") { filters.team = .all }
+                            Button("All groups") { filters.team = .all }
                             Button("X-Men") { filters.team = .xMen }
                             Button("Avengers") { filters.team = .avengers }
                             Button("Other") { filters.team = .other }
                         }
                         filterMenu(
-                            title: filters.status?.label ?? "All statuses",
+                            title: filters.status?.label ?? "Any status",
                             systemImage: "line.3.horizontal.decrease") {
-                                Button("All statuses") { filters.status = nil }
+                                Button("Any status") { filters.status = nil }
                                 ForEach(HermesRequestStatus.columnOrder, id: \.self) { status in
                                     Button(status.label) { filters.status = status }
                                 }
@@ -125,8 +130,8 @@ struct BoardView: View {
                         Text(filters.hasFilters
                              ? "Nothing matches that yet."
                              : (state.connection == .offline
-                                ? "We couldn't reach the bridge, and there isn't a saved board to show."
-                                : "This board is empty."))
+                                 ? "Couldn't reach your agents. No saved work board is available."
+                                 : "This work board is empty."))
                             .font(.callout)
                             .foregroundStyle(.secondary)
                     }
@@ -142,9 +147,9 @@ struct BoardView: View {
                                     HStack(spacing: 8) {
                                         Text(NativeHumanCopy.assigneeDisplayName(task.assignee))
                                         if task.tenant != "default" {
-                                            Text(task.tenant)
+                                            Text("Workspace: \(task.tenant)")
                                         }
-                                        Text("Created \(HumanTimeFormatter.label(task.createdAt))")
+                                        Text("Added \(HumanTimeFormatter.label(task.createdAt))")
                                     }
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
@@ -160,8 +165,8 @@ struct BoardView: View {
                     }
                 }
             }
-            .navigationTitle("Mission Control")
-            .searchable(text: $filters.query, prompt: "Search tasks, people or agent packs")
+            .navigationTitle("Work board")
+            .searchable(text: $filters.query, prompt: "Search tasks, people, or agents")
             .refreshable {
                 await state.refresh()
             }
@@ -181,7 +186,7 @@ struct BoardView: View {
                             environmentID: environment.id,
                             environmentName: environment.name)
                     } label: {
-                        Label("New Request", systemImage: "plus")
+                        Label("Create task", systemImage: "plus")
                             .labelStyle(.iconOnly)
                     }
                     .disabled(!state.canWrite(.create))
@@ -236,7 +241,7 @@ private struct BoardBriefView: View {
                         .font(.subheadline)
                 }
                 if !brief.eventsAvailable && brief.needsAttentionCount == 0 && brief.runningTasks.isEmpty {
-                    Text("No blocked, review, or running tasks are on this board. Recent changes aren't available.")
+                    Text("No tasks are stuck, waiting for review, or working right now. Recent activity isn’t available.")
                         .font(.subheadline)
                 }
             }
@@ -244,12 +249,12 @@ private struct BoardBriefView: View {
             if brief.eventsAvailable {
                 if brief.recentActivity.isEmpty {
                     if !brief.isAllQuiet {
-                        Text("No noteworthy changes appear in the loaded activity.")
+                        Text("No recent changes are available.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                 } else {
-                    Text("What changed · latest \(brief.loadedEventCount) events loaded")
+                    Text("Recent activity · \(brief.loadedEventCount) updates available")
                         .font(.caption.bold())
                         .foregroundStyle(.secondary)
                     ForEach(brief.recentActivity) { item in

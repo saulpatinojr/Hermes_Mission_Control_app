@@ -28,17 +28,17 @@ struct LivingOfficeView: View {
                         Button {
                             destination = .planSimulation
                         } label: {
-                            Label("Try a plan", systemImage: "slider.horizontal.3")
+                            Label("Try a what-if", systemImage: "slider.horizontal.3")
                         }
                         Button {
                             destination = .roster
                         } label: {
-                            Label("Agent roster", systemImage: "person.2")
+                            Label("Agents", systemImage: "person.2")
                         }
                         Button {
                             destination = .insights
                         } label: {
-                            Label("Insights", systemImage: "chart.bar")
+                            Label("Overview", systemImage: "chart.bar")
                         }
                         if state.frequentlyOpenedEnabled || state.soundsEnabled {
                             Divider()
@@ -51,7 +51,7 @@ struct LivingOfficeView: View {
                     } label: {
                         Image(systemName: "ellipsis.circle")
                     }
-                    .accessibilityLabel("More views")
+                    .accessibilityLabel("More office options")
 
                     Button {
                         isListMode.toggle()
@@ -66,7 +66,7 @@ struct LivingOfficeView: View {
                         } label: {
                             Image(systemName: "clock.arrow.circlepath")
                         }
-                        .accessibilityLabel("Recorded activity")
+                        .accessibilityLabel("Look back at recent activity")
                     }
 
                     Button {
@@ -154,7 +154,9 @@ struct LivingOfficeView: View {
                     demoNotice
                 }
                 if hasBoardSnapshot {
-                    LivingOfficePulseCard(pulse: model.pulse) {
+                    LivingOfficePulseCard(
+                        pulse: model.pulse,
+                        documentTitlesByOutputKey: model.documentTitlesByOutputKey) {
                         destination = .triage
                     }
                     if let sentence = model.exception.sentence {
@@ -185,7 +187,7 @@ struct LivingOfficeView: View {
                         onSelectCounter: { destination = .workload($0) })
                         .environmentObject(state)
                     if let untouchedLongest = model.untouchedLongest {
-                        Text("Untouched longest among tasks with loaded event times: “\(untouchedLongest.request.title)” · last event \(HumanTimeFormatter.label(untouchedLongest.lastEventAt))")
+                        Text("Oldest task update we can see (only tasks with recent activity): “\(untouchedLongest.request.title)” · last update \(HumanTimeFormatter.label(untouchedLongest.lastEventAt))")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -199,7 +201,7 @@ struct LivingOfficeView: View {
                         .frame(maxWidth: .infinity, minHeight: 180)
                 } else {
                     ContentUnavailableView {
-                        Label("No board loaded yet", systemImage: "wifi.slash")
+                        Label("No work board loaded yet", systemImage: "wifi.slash")
                     } description: {
                         Text(NativeHumanCopy.connectionSummary(
                             state.connection,
@@ -249,7 +251,7 @@ struct LivingOfficeView: View {
         LivingOfficeFloorViewport(viewportState: floorViewportState) {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
-                    Text("The office floor")
+                    Text("Office view")
                         .font(.title3.bold())
                     Spacer()
                     Button("Reset view") { floorViewportState.reset() }
@@ -277,9 +279,9 @@ struct LivingOfficeView: View {
 
             if let orchestrator = floor.orchestrator {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("Orchestrator room")
+                    Text("Coordination desk")
                         .font(.headline)
-                    Text("A separate room for the orchestrator.")
+                    Text("A separate desk for the coordinating agent.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     deskCollection([orchestrator], model: model, focusedOccupant: focusedOccupant)
@@ -299,7 +301,7 @@ struct LivingOfficeView: View {
             }
 
             if !floor.activeTeams.isEmpty || !floor.alsoHereActive.isEmpty {
-                Text("Active Floor")
+                Text("Agents at work")
                     .font(.title3.bold())
                 if !floor.activeTeams.isEmpty {
                     LazyVGrid(columns: teamAreaColumns, alignment: .leading, spacing: 14) {
@@ -312,6 +314,7 @@ struct LivingOfficeView: View {
                                 isListMode: isListMode,
                                 focusedOccupantID: focusedOccupant?.id,
                                 documentStacks: model.documentPlacement.byOccupantID,
+                                documentTitlesByOutputKey: model.documentTitlesByOutputKey,
                                 focusRecordForDesk: { state.focusRecord(for: .desk($0.id)) },
                                 onSelect: selectAgent,
                                 onNeedsAttention: { destination = .triage },
@@ -321,11 +324,11 @@ struct LivingOfficeView: View {
                 }
                 if !floor.alsoHereActive.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text(state.source == .demo ? "Demo agents" : "Also here")
+                        Text(state.source == .demo ? "Demo agents" : "Other agents")
                             .font(.headline)
                         Text(state.source == .demo
-                             ? "These sample characters come from Demo data, not the live roster."
-                             : "These active profiles have no roster team recorded.")
+                     ? "These sample agents come from Demo data, not your agent connection."
+                             : "These active agents don’t have a group listed.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         deskCollection(
@@ -340,14 +343,14 @@ struct LivingOfficeView: View {
 
             if !floor.unassignedTasks.isEmpty || !model.documentPlacement.inTray.isEmpty {
                 VStack(alignment: .leading, spacing: 9) {
-                    Text("In-tray")
+                    Text("Work without an agent")
                         .font(.headline)
                     if !floor.unassignedTasks.isEmpty {
                         Button {
                             destination = .inTray
                         } label: {
                             Label(
-                                "\(floor.unassignedTasks.count) unassigned \(floor.unassignedTasks.count == 1 ? "task" : "tasks")",
+                                 "\(floor.unassignedTasks.count) \(floor.unassignedTasks.count == 1 ? "task" : "tasks") without an agent",
                                 systemImage: "tray")
                                 .font(.subheadline.bold())
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -355,10 +358,11 @@ struct LivingOfficeView: View {
                         .buttonStyle(.plain)
                     }
                     OfficeDocumentMarkerList(
-                        title: "Documents without a matching profile",
+                        title: "Documents with no listed agent",
                         outputs: model.documentPlacement.inTray,
                         remainingCount: 0,
-                        onSelect: { destination = .provenance($0) })
+                        onSelect: { destination = .provenance($0) },
+                        documentTitlesByOutputKey: model.documentTitlesByOutputKey)
                 }
                 .padding(14)
                 .background(Color.accentColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 14))
@@ -377,7 +381,7 @@ struct LivingOfficeView: View {
         if !allStandby.isEmpty {
             if horizontalSizeClass == .compact {
                 DisclosureGroup(
-                    "\(allStandby.count) in standby",
+                    "\(allStandby.count) waiting or done",
                     isExpanded: $standbyExpanded) {
                         standbyContents(model: model, focusedOccupant: focusedOccupant)
                     }
@@ -385,7 +389,7 @@ struct LivingOfficeView: View {
                     .background(areaBackground, in: RoundedRectangle(cornerRadius: 16))
             } else {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("Standby")
+                Text("Waiting or done for now")
                         .font(.title3.bold())
                     standbyContents(model: model, focusedOccupant: focusedOccupant)
                 }
@@ -403,7 +407,7 @@ struct LivingOfficeView: View {
             ForEach(model.floor.teamSummaries.filter {
                 $0.runningCount + $0.blockedCount + $0.reviewCount + $0.queuedCount == 0
             }) { summary in
-                Text("\(summary.team) · \(summary.doneForNowCount) done for now · \(summary.idleCount) with nothing assigned")
+                Text("\(summary.team) · \(summary.doneForNowCount) done for now · \(summary.idleCount) with no task assigned")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -414,7 +418,7 @@ struct LivingOfficeView: View {
                     focusedOccupant: focusedOccupant)
             }
             if !model.floor.alsoHereStandby.isEmpty {
-                Text(state.source == .demo ? "Demo agents" : "Also here")
+                Text(state.source == .demo ? "Demo agents" : "Other agents")
                     .font(.headline)
                 deskCollection(
                     model.floor.alsoHereStandby,
@@ -471,6 +475,7 @@ struct LivingOfficeView: View {
             isDemo: model.isDemo,
             isDimmed: focusedOccupant?.id != nil && focusedOccupant?.id != occupant.id,
             documentStack: model.documentPlacement.byOccupantID[occupant.id],
+            documentTitlesByOutputKey: model.documentTitlesByOutputKey,
             frequentlyOpenedRecord: state.focusRecord(for: .desk(occupant.id)),
             action: { selectAgent(occupant) },
             onNeedsAttention: { destination = .triage },

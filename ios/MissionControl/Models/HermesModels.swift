@@ -13,14 +13,14 @@ enum HermesRequestStatus: String, Codable, CaseIterable {
 
     var label: String {
         switch self {
-        case .triage: return "Triage"
-        case .todo: return "To Do"
-        case .ready: return "Ready"
-        case .running: return "Running"
-        case .blocked: return "Blocked"
-        case .review: return "Review"
+        case .triage: return "Needs sorting"
+        case .todo: return "Not started"
+        case .ready: return "Ready to start"
+        case .running: return "Working"
+        case .blocked: return "Stuck"
+        case .review: return "Waiting for review"
         case .done: return "Done"
-        case .archived: return "Archived"
+        case .archived: return "Put away"
         }
     }
 
@@ -303,9 +303,9 @@ enum IdentityState: String, Codable {
 
     var label: String {
         switch self {
-        case .verified: return "Bridge identity matches this environment"
-        case .mismatch: return "Bridge identity differs; controls are off"
-        case .unverified: return "Bridge identity not reported; configured on this device"
+        case .verified: return "The agent connection matches the one saved here"
+        case .mismatch: return "The agent connection doesn’t match; controls are off"
+        case .unverified: return "The connection hasn’t confirmed its identity"
         }
     }
 }
@@ -329,9 +329,9 @@ enum ConnectionState: String {
 
     var label: String {
         switch self {
-        case .live: return "LIVE"
-        case .cached: return "CACHED"
-        case .offline: return "OFFLINE"
+        case .live: return "Connected"
+        case .cached: return "Saved copy"
+        case .offline: return "Unavailable"
         case .simulated: return "DEMO"
         }
     }

@@ -17,14 +17,6 @@ struct OutputProvenanceInspector: View {
         state.outputContent(taskID: output.taskId, outputID: output.id)
     }
 
-    private var summary: OutputProvenanceSummary {
-        OutputProvenanceSummary.derive(
-            output: output,
-            task: task,
-            provenance: provenance,
-            content: content)
-    }
-
     private var loadState: OutputProvenanceLoadState {
         state.outputProvenanceState(taskID: output.taskId, outputID: output.id)
     }
@@ -38,6 +30,30 @@ struct OutputProvenanceInspector: View {
     }
 
     var body: some View {
+        let currentTask = task
+        let currentProvenance = provenance
+        let currentContent = content
+        let documentTextState: OutputDocumentTextState
+        if let currentContent {
+            let hasText = currentContent.preview != nil || currentContent.content != nil
+            if currentContent.missing || currentContent.metadataOnly || !hasText {
+                documentTextState = .unavailable
+            } else {
+                documentTextState = .available
+            }
+        } else {
+            documentTextState = .notLoaded
+        }
+        let provenanceSummary = OutputProvenanceSummary.derive(
+            output: output,
+            task: currentTask,
+            provenance: currentProvenance,
+            content: currentContent)
+        let documentSummary = OutputDocumentSummary.derive(
+            output: output,
+            task: currentTask,
+            terms: state.outputTextSummary(taskID: output.taskId, outputID: output.id),
+            textState: documentTextState)
         NavigationStack {
             List {
                 if state.source == .demo {
@@ -46,37 +62,41 @@ struct OutputProvenanceInspector: View {
                     }
                 }
 
-                Section("What the board last reported") {
-                    ForEach(Array(summary.badges.enumerated()), id: \.offset) { entry in
+                Section {
+                    OutputPlainSummaryCard(summary: documentSummary)
+                }
+
+                Section("Where this came from") {
+                    ForEach(Array(provenanceSummary.badges.enumerated()), id: \.offset) { entry in
                         Label(entry.element, systemImage: "checkmark.circle")
                             .font(.subheadline)
                     }
                     if let fetchedAt = state.outputsFeed.fetchedAt,
                        HumanTimeFormatter.date(from: fetchedAt) != nil {
                         LabeledContent(
-                            "Output list checked",
+                            "Documents last checked",
                             value: HumanTimeFormatter.label(fetchedAt))
                     }
-                    if let task {
+                    if let currentTask {
                         NavigationLink {
-                            RequestDetailView(task: task)
+                            RequestDetailView(task: currentTask)
                         } label: {
-                            Label("Open \(task.title)", systemImage: "arrow.turn.down.right")
+                            Label("Open \(currentTask.title)", systemImage: "arrow.turn.down.right")
                         }
                     }
                 }
 
                 if state.source != .demo {
-                    provenanceSection
+                    provenanceSection(summary: provenanceSummary, provenance: currentProvenance)
                 } else {
-                    Section("Detailed origin") {
-                        Text("Detailed origin isn't available for Demo data.")
+                    Section("Details") {
+                        Text("These details aren’t available in Demo.")
                             .foregroundStyle(.secondary)
                     }
                 }
 
-                Section("Preview") {
-                    Text(summary.availability.message)
+                Section("Full document") {
+                    Text(provenanceSummary.availability.message)
                         .font(.subheadline)
                     if canLoadPreview {
                         Button {
@@ -87,24 +107,24 @@ struct OutputProvenanceInspector: View {
                             Label("Load preview", systemImage: "eye")
                         }
                     }
-                    if let content {
-                        previewContent(content)
+                    if let currentContent {
+                        previewContent(currentContent)
                     }
                     if state.outputContentError(taskID: output.taskId, outputID: output.id) != nil {
-                        Text("We couldn't load the preview.")
+                        Text("Couldn't load the preview.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                 }
 
                 Section {
-                    Text("Files can change on the machine without the board knowing — this is what the bridge last reported.")
+                    Text("Documents can change after they are saved. This shows the latest details the agent connection reported.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .navigationTitle("Where this came from")
+            .navigationTitle(documentSummary.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -119,33 +139,38 @@ struct OutputProvenanceInspector: View {
     }
 
     @ViewBuilder
-    private var provenanceSection: some View {
-        Section("Detailed origin") {
-            switch loadState {
-            case .notRequested, .loading:
-                if loadState == .loading {
-                    ProgressView("Checking the bridge's record…")
-                } else {
-                    Text("Detailed origin hasn't been loaded.")
+    private func provenanceSection(
+        summary: OutputProvenanceSummary,
+        provenance: HermesOutputProvenance?
+    ) -> some View {
+        Section {
+            DisclosureGroup("Details") {
+                switch loadState {
+                case .notRequested, .loading:
+                    if loadState == .loading {
+                        ProgressView("Checking saved details…")
+                    } else {
+                        Text("Saved details haven’t been loaded.")
+                            .foregroundStyle(.secondary)
+                    }
+                case .loaded:
+                    if let provenance {
+                        provenanceDetails(provenance, summary: summary)
+                    }
+                case .notAvailable:
+                    Text("Extra details aren’t available. This is what the board last reported.")
                         .foregroundStyle(.secondary)
-                }
-            case .loaded:
-                if let provenance {
-                    provenanceDetails(provenance)
-                }
-            case .notAvailable:
-                Text("Detailed origin isn't available from the bridge. These are the output details the board last reported.")
-                    .foregroundStyle(.secondary)
-            case .unauthorized:
-                Text("The bridge didn't allow detailed origin for this output.")
-                    .foregroundStyle(.secondary)
-            case .failed:
-                VStack(alignment: .leading, spacing: 7) {
-                    Text("We couldn't load detailed origin.")
+                case .unauthorized:
+                    Text("The connection didn’t allow extra details for this document.")
                         .foregroundStyle(.secondary)
-                    Button("Try again") {
-                        Task {
-                            await state.loadOutputProvenance(taskID: output.taskId, outputID: output.id)
+                case .failed:
+                    VStack(alignment: .leading, spacing: 7) {
+                        Text("Couldn't load the extra details.")
+                            .foregroundStyle(.secondary)
+                        Button("Try again") {
+                            Task {
+                                await state.loadOutputProvenance(taskID: output.taskId, outputID: output.id)
+                            }
                         }
                     }
                 }
@@ -154,37 +179,40 @@ struct OutputProvenanceInspector: View {
     }
 
     @ViewBuilder
-    private func provenanceDetails(_ provenance: HermesOutputProvenance) -> some View {
+    private func provenanceDetails(
+        _ provenance: HermesOutputProvenance,
+        summary: OutputProvenanceSummary
+    ) -> some View {
         if let explanation = summary.confidenceExplanation {
             Label(explanation, systemImage: "info.circle")
                 .font(.subheadline)
                 .fixedSize(horizontal: false, vertical: true)
         } else if summary.unknownConfidence != nil {
-            Text("The bridge returned a confidence detail we don't recognize.")
+            Text("The connection returned a detail we don’t recognize.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
         if let origin = summary.origin {
-            LabeledContent("Reported origin", value: origin)
+            LabeledContent("Where it came from", value: origin)
         }
         if let lastRecordedBy = summary.lastRecordedBy {
-            Text("Last recorded by \(lastRecordedBy)")
+            Text("Last reported by \(lastRecordedBy)")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
         if let size = summary.sizeLabel {
-            LabeledContent("Recorded size", value: size)
+            LabeledContent("Reported size", value: size)
         }
         if let fileMtime = summary.fileMtimeLabel {
-            LabeledContent("File time reported", value: fileMtime)
+            LabeledContent("File time", value: fileMtime)
         }
         if let checksum = summary.checksumPrefix {
-            LabeledContent("Recorded fingerprint", value: checksum)
+            LabeledContent("Short file fingerprint", value: checksum)
                 .font(.system(.caption, design: .monospaced))
         }
         if let basis = summary.basis {
-            Text("Basis: \(basis)")
+            Text("How this was checked: \(basis)")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -195,8 +223,8 @@ struct OutputProvenanceInspector: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        personSection("Listed contributors", people: provenance.contributors)
-        personSection("Recorded references", people: provenance.references)
+        personSection("People listed", people: provenance.contributors)
+        personSection("Related records", people: provenance.references)
     }
 
     @ViewBuilder
@@ -227,37 +255,37 @@ struct OutputProvenanceInspector: View {
                 parts.append("Task isn't on the current board")
             }
         }
-        if person.runID != nil { parts.append("run recorded") }
+        if person.runID != nil { parts.append("work session recorded") }
         if let recordedAt = person.recordedAt,
            HumanTimeFormatter.date(from: recordedAt) != nil {
             parts.append("recorded \(HumanTimeFormatter.label(recordedAt))")
         }
         if let outcome = person.outcome {
-            parts.append("outcome: \(OutputProvenanceText.humanize(outcome))")
+            parts.append("result: \(OutputProvenanceText.humanize(outcome))")
         }
-        return parts.isEmpty ? "Additional bridge reference." : parts.joined(separator: " · ")
+        return parts.isEmpty ? "Additional connection record." : parts.joined(separator: " · ")
     }
 
     @ViewBuilder
     private func previewContent(_ content: HermesOutputContent) -> some View {
         if content.missing {
-            Text("The bridge says this file is gone.")
+            Text("The latest report says this document is no longer available.")
                 .foregroundStyle(.secondary)
         } else if content.metadataOnly {
-            Text("The bridge returned metadata only; it did not include preview text.")
+            Text("Only document details are available; there’s no preview text.")
                 .foregroundStyle(.secondary)
         } else if let text = content.preview ?? content.content {
-            Text(text.isEmpty ? "The preview is empty." : text)
+            Text(text.isEmpty ? "The document is empty." : text)
                 .font(.system(.caption, design: .monospaced))
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
             if content.previewTruncated || content.truncated {
-                Text("Showing part of it.")
+                Text("Showing part of the document.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
         } else {
-            Text("The bridge didn't return preview text.")
+            Text("No preview text was included.")
                 .foregroundStyle(.secondary)
         }
     }

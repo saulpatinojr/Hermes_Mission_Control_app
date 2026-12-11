@@ -39,9 +39,9 @@ struct InsightsView: View {
 
     var body: some View {
         List {
-            Section("Board snapshot") {
+            Section("Current board") {
                 HStack {
-                    Text("Board")
+                    Text("Work board")
                     Spacer()
                     FeedStatusView(feed: boardFeed)
                 }
@@ -51,16 +51,16 @@ struct InsightsView: View {
                     FeedStatusView(feed: state.agentsFeed)
                 }
                 HStack {
-                    Text("Events")
+                    Text("Recent activity")
                     Spacer()
                     FeedStatusView(feed: state.notificationsFeed)
                 }
-                Text("This view summarizes only the records loaded from the selected source.")
+                Text("This includes only information currently loaded from the selected connection.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
 
-            Section("Tasks by status") {
+            Section("Tasks by progress") {
                 let maximum = max(1, NativeInsights.activeStatuses.map { statusCounts[$0, default: 0] }.max() ?? 0)
                 ForEach(NativeInsights.activeStatuses, id: \.self) { status in
                     HStack(spacing: 10) {
@@ -79,44 +79,44 @@ struct InsightsView: View {
                     Text("\(statusCounts[.done, default: 0])")
                 }
                 HStack {
-                    Label("Archived", systemImage: "archivebox")
+                    Label("Put away", systemImage: "archivebox")
                     Spacer()
                     Text("\(statusCounts[.archived, default: 0])")
                 }
-                Text("Done and archived are separate from the open work above.")
+                Text("Done and put-away tasks are separate from unfinished work above.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
 
-            Section("What needs you") {
-                Text("Latest \(attention.loadedEventCount) activity events loaded for this view.")
+            Section("Needs your attention") {
+                Text("\(attention.loadedEventCount) recent activity items loaded for this view.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 if attention.blocked.isEmpty && attention.review.isEmpty && attention.terminalFailures.isEmpty {
                     Text(state.notificationsFeed.status == .capabilityOff
-                         ? "No blocked or review tasks are on this board. Recent activity isn't turned on, so unexpected failures weren't checked."
-                         : "No current blocked or review tasks, or recent unexpected failures, were found in the loaded data.")
+                         ? "No tasks are stuck or waiting for review. Recent activity isn’t available, so unexpected failures weren’t checked."
+                         : "No tasks are stuck, waiting for review, or have recent unexpected failures in the loaded information.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }
                 if !attention.blocked.isEmpty {
-                    Text("Blocked")
+                    Text("Stuck")
                         .font(.subheadline.bold())
                     ForEach(attention.blocked) { taskLink($0) }
                 }
                 if !attention.review.isEmpty {
-                    Text("Review")
+                    Text("Waiting for review")
                         .font(.subheadline.bold())
                     ForEach(attention.review) { taskLink($0) }
                 }
                 if !attention.approvalRequired.isEmpty {
-                    Text("Approval requests · a review note on a task that's currently blocked")
+                    Text("Approval requests · notes on tasks currently marked stuck")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     ForEach(attention.approvalRequired) { taskLink($0) }
                 }
                 if !attention.terminalFailures.isEmpty {
-                        Text("Recent unexpected failures · current tasks only")
+                        Text("Recent work failures · current tasks only")
                         .font(.subheadline.bold())
                     ForEach(attention.terminalFailures) { event in
                         activityLink(event: event, label: NativeHumanCopy.eventLabel(event.type))
@@ -124,9 +124,9 @@ struct InsightsView: View {
                 }
             }
 
-            Section("Who is working on what") {
+            Section("Agents and their work") {
                 if workload.isEmpty {
-                    Text("No open tasks were loaded.")
+                    Text("No unfinished tasks are loaded.")
                         .foregroundStyle(.secondary)
                 } else {
                     ForEach(workload) { row in
@@ -139,11 +139,11 @@ struct InsightsView: View {
                                 Text(AgentRoster.profile(callsign: row.assignee)?.callsign.capitalized ?? row.assignee.capitalized)
                                     .font(.subheadline.bold())
                                 if let profile = AgentRoster.profile(callsign: row.assignee) {
-                                    Text("\(profile.team) · \(profile.source)")
+                                    Text("\(profile.team) · \(LivingOfficeCopy.roleLabel(profile.source))")
                                         .font(.caption2)
                                         .foregroundStyle(.secondary)
                                 } else {
-                                    Text("Source not mapped")
+                                        Text("Agent details not available")
                                         .font(.caption2)
                                         .foregroundStyle(.secondary)
                                 }
@@ -159,9 +159,9 @@ struct InsightsView: View {
                 }
             }
 
-            Section("Tenant (as recorded)") {
+            Section("Workspaces") {
                 if tenants.isEmpty {
-                    Text("No tenant values were loaded.")
+                    Text("No workspace names were loaded.")
                         .foregroundStyle(.secondary)
                 } else {
                     ForEach(tenants) { item in
@@ -171,14 +171,14 @@ struct InsightsView: View {
             }
 
             Section("Recent activity") {
-                Text("Showing the latest \(state.boardEvents.count) activity events loaded, not the full history.")
+                Text("Showing the latest \(state.boardEvents.count) activity items available, not the full history.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 if state.notificationsFeed.status == .capabilityOff {
-                    Text("Recent activity isn't turned on for this environment.")
+                    Text("Recent activity isn’t available for this connection.")
                         .foregroundStyle(.secondary)
                 } else if activity.isEmpty {
-                    Text("No finished, blocked, approval, or unexpected-failure activity appears in these loaded events.")
+                    Text("No finished work, tasks marked stuck or awaiting review, or unexpected failures appear in these activity records.")
                         .foregroundStyle(.secondary)
                 } else {
                     ForEach(activity) { item in
@@ -208,7 +208,7 @@ struct InsightsView: View {
                 }
             }
         }
-        .navigationTitle("Insights")
+        .navigationTitle("Overview")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button {

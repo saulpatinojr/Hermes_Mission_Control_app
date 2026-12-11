@@ -19,19 +19,17 @@ struct AgentsView: View {
                 Section {
                     FeedStatusView(feed: state.agentsFeed)
                     if let error = state.agentsFeed.error {
-                        Text("We couldn't load agent activity: \(error)")
-                            .font(.caption)
-                            .foregroundStyle(.red)
+                        NativeErrorDisclosure(summary: "Couldn't load the agent list.", details: error)
                     }
                 }
                 if state.source == .demo {
                     Section("Demo agent examples") {
-                        Text("These sample profiles are separate from the live agent roster.")
+                        Text("These examples are separate from the agents on your connection.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                 }
-                Section(state.source == .demo ? "Sample profiles" : "Agent roster") {
+                Section(state.source == .demo ? "Sample agents" : "Agent list") {
                     LazyVGrid(columns: rosterGridColumns, alignment: .leading, spacing: 10) {
                         ForEach(roster.cards) { card in
                             rosterCardLink(card)
@@ -40,15 +38,15 @@ struct AgentsView: View {
                     .padding(.vertical, 4)
                 }
                 if state.source != .demo {
-                    Section("Detailed bridge records") {
+                    Section("Details") {
                         if state.agents.isEmpty {
                             Text(state.isLoadingAgents
-                                 ? "Loading bridge agent profiles…"
-                                 : "No bridge agent profiles with reported runs were returned. The roster above remains visible.")
+                                 ? "Loading agent details…"
+                                 : "No additional agent details are available. The agent list above remains visible.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         } else {
-                            DisclosureGroup("Show \(state.agents.count) bridge profile record\(state.agents.count == 1 ? "" : "s")") {
+                            DisclosureGroup("Show details for \(state.agents.count) agent\(state.agents.count == 1 ? "" : "s")") {
                                 ForEach(state.agents) { agent in
                                     VStack(alignment: .leading, spacing: 4) {
                                         Text(agent.name).font(.headline)
@@ -57,7 +55,7 @@ struct AgentsView: View {
                                             .font(.caption)
                                             .foregroundStyle(.secondary)
                                         HStack {
-                                            if let runs = agent.runCount { Text("Runs \(runs)") }
+                                            if let runs = agent.runCount { Text("Work sessions \(runs)") }
                                             if let done = agent.doneCount { Text("Done \(done)") }
                                             if let failed = agent.failedCount { Text("Failed \(failed)") }
                                         }
@@ -69,7 +67,7 @@ struct AgentsView: View {
                                                     requestID: requestID,
                                                     initialRequest: state.requests.first { $0.id == requestID })
                                             } label: {
-                                                Label("Open current task", systemImage: "arrow.turn.down.right")
+                                                Label("Open current work", systemImage: "arrow.turn.down.right")
                                                     .font(.caption)
                                             }
                                         }
@@ -143,7 +141,7 @@ struct AgentsView: View {
                     .hidden()
                     .accessibilityHidden(true)
             }
-            Text(card.sourceOrRole)
+            Text(LivingOfficeCopy.roleLabel(card.sourceOrRole))
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .nativeReservedLineLimit(2, dynamicTypeSize: dynamicTypeSize)
@@ -176,11 +174,11 @@ struct AgentsView: View {
                     .accessibilityHidden(true)
             }
             HStack(spacing: 6) {
-                if let runs = card.runCount { Text("Runs \(runs)") }
+                if let runs = card.runCount { Text("\(runs) sessions") }
                 if let done = card.doneCount { Text("Done \(done)") }
                 if let failed = card.failedCount { Text("Failed \(failed)") }
                 if card.runCount == nil && card.doneCount == nil && card.failedCount == nil {
-                    Text("Runs 0")
+                    Text("0 sessions")
                         .hidden()
                         .accessibilityHidden(true)
                 }
@@ -220,20 +218,23 @@ private struct AgentRosterDetailSheet: View {
                             Text(card.callsign.map(NativeHumanCopy.agentDisplayName) ?? card.displayName)
                                 .font(.title3.bold())
                             if let team = card.team { Text(team).font(.subheadline) }
-                            Text(card.sourceOrRole)
+                            Text(LivingOfficeCopy.roleLabel(card.sourceOrRole))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
                     }
+                    DisclosureGroup("Details") {
+                        LabeledContent("Role as provided", value: card.sourceOrRole)
+                    }
                 }
-                Section("Reported activity") {
+                Section("Activity reported") {
                     Label(card.workState.label, systemImage: card.workState == .working ? "circle.fill" : "circle")
                     if let note = card.activityNote { Text(note) }
-                    if let runs = card.runCount { LabeledContent("Runs", value: "\(runs)") }
+                    if let runs = card.runCount { LabeledContent("Work sessions", value: "\(runs)") }
                     if let done = card.doneCount { LabeledContent("Done", value: "\(done)") }
                     if let failed = card.failedCount { LabeledContent("Failed", value: "\(failed)") }
                     if card.runCount == nil && card.doneCount == nil && card.failedCount == nil {
-                        Text("No run totals have been reported.")
+                        Text("No work totals have been reported.")
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -245,13 +246,13 @@ private struct AgentRosterDetailSheet: View {
                             Label(task.title, systemImage: "arrow.turn.down.right")
                         }
                     } else {
-                        Text("No running task is on the board for this profile.")
+                        Text("No task is listed as currently being worked on for this agent.")
                             .foregroundStyle(.secondary)
                     }
                 }
-                Section("Open tasks") {
+                Section("Unfinished tasks") {
                     if recentWork.openTasks.isEmpty {
-                        Text("No open tasks are assigned to this profile.")
+                        Text("No unfinished tasks are assigned to this agent.")
                             .foregroundStyle(.secondary)
                     } else {
                         ForEach(recentWork.openTasks) { task in
@@ -263,12 +264,12 @@ private struct AgentRosterDetailSheet: View {
                         }
                     }
                 }
-                Section("Recently finished · board snapshot") {
-                    Text("These done tasks are in the current board snapshot; the dates below are creation dates, not finish times.")
+                Section("Done tasks") {
+                    Text("These tasks are marked done on the current board. The dates show when they were added, not when they finished.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     if recentWork.recentlyDone.isEmpty {
-                        Text("No done tasks for this profile are in the board snapshot.")
+                        Text("No tasks are marked done for this agent.")
                             .foregroundStyle(.secondary)
                     } else {
                         ForEach(recentWork.recentlyDone) { task in
@@ -282,7 +283,7 @@ private struct AgentRosterDetailSheet: View {
                 }
                 if card.isDemo {
                     Section {
-                        Text("Demo sample profile; this is not a live agent roster entry.")
+                        Text("Demo agent — sample data, not connected.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -306,7 +307,7 @@ private struct AgentRosterDetailSheet: View {
         VStack(alignment: .leading, spacing: 3) {
             Text(task.title)
                 .foregroundStyle(.primary)
-            Text("Created \(HumanTimeFormatter.label(task.createdAt))")
+            Text("Added \(HumanTimeFormatter.label(task.createdAt))")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -329,9 +330,7 @@ struct NotificationsView: View {
                             .foregroundStyle(state.notificationsUnreadCount > 0 ? Color.accentColor : Color.secondary)
                     }
                     if let error = state.notificationsFeed.error {
-                        Text("We couldn't load activity: \(error)")
-                            .font(.caption)
-                            .foregroundStyle(.red)
+                        NativeErrorDisclosure(summary: "Couldn't load recent activity.", details: error)
                     }
                 }
                 if state.notifications.isEmpty {
@@ -339,8 +338,8 @@ struct NotificationsView: View {
                         Text(state.isLoadingNotifications
                              ? "Loading activity…"
                              : (state.notificationsFeed.status == .capabilityOff
-                                ? "Recent activity isn't turned on for this environment."
-                                : "No updates that need a notification are available."))
+                                 ? "Recent activity isn't available for this connection."
+                                 : "No recent updates need your attention."))
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -387,7 +386,7 @@ struct NotificationsView: View {
                     }
                 }
             }
-            .navigationTitle("Notifications")
+            .navigationTitle("Updates")
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     if state.canOpenRecordedActivity {
@@ -396,7 +395,7 @@ struct NotificationsView: View {
                         } label: {
                             Image(systemName: "clock.arrow.circlepath")
                         }
-                        .accessibilityLabel("Recorded activity")
+                                        .accessibilityLabel("Look back at recent activity")
                     }
                     Button {
                         Task { await state.loadBoardEvents(force: true) }

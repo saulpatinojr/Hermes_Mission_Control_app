@@ -134,7 +134,7 @@ struct DraftingFloorException: Equatable {
             return DraftingFloorException(
                 level: .trouble,
                 itemCount: troubleCount,
-                sentence: "\(troubleCount) \(troubleCount == 1 ? "thing needs" : "things need") a closer look.")
+                 sentence: "\(troubleCount) \(troubleCount == 1 ? "task needs" : "tasks need") your attention.")
         }
         let attentionIDs = Set(sharedAttention.blocked.map(\.id) + sharedAttention.review.map(\.id))
         let attentionCount = attentionIDs.count
@@ -142,7 +142,7 @@ struct DraftingFloorException: Equatable {
             return DraftingFloorException(
                 level: .attention,
                 itemCount: attentionCount,
-                sentence: "\(attentionCount) \(attentionCount == 1 ? "thing is" : "things are") waiting on you.")
+                sentence: "\(attentionCount) \(attentionCount == 1 ? "task is" : "tasks are") waiting on you.")
         }
         return DraftingFloorException(level: .calm, itemCount: 0, sentence: nil)
     }
@@ -157,7 +157,7 @@ enum DraftingFloorTriageKind: String, Equatable {
     var label: String {
         switch self {
         case .approvalRequired: "Needs your approval"
-        case .blocked: "Blocked"
+        case .blocked: "Stuck"
         case .stoppedUnexpectedly: "Work stopped unexpectedly"
         case .review: "Waiting for review"
         }
@@ -181,9 +181,9 @@ enum DraftingFloorTriageAction: String, CaseIterable, Hashable {
 
     var label: String {
         switch self {
-        case .approveAndResume: "Approve & resume"
-        case .comment: "Comment"
-        case .reassign: "Reassign"
+        case .approveAndResume: "Approve and continue"
+        case .comment: "Add note"
+        case .reassign: "Change assignee"
         case .open: "Open"
         }
     }
@@ -244,9 +244,9 @@ struct DraftingFloorTriage: Equatable {
                 let eventLabel: String
                 switch kind {
                 case .approvalRequired: eventLabel = "Approval requested"
-                case .blocked: eventLabel = "Blocked"
+                 case .blocked: eventLabel = "Marked stuck"
                 case .stoppedUnexpectedly: eventLabel = "Stopped"
-                case .review: eventLabel = "Review recorded"
+                 case .review: eventLabel = "Review requested"
                 }
                 timestamp = "\(eventLabel) \(HumanTimeFormatter.label(event.createdAt))"
             } else if createdTime != nil {

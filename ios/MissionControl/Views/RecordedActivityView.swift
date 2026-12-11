@@ -9,7 +9,7 @@ struct RecordedActivityView: View {
         NavigationStack {
             List {
                 Section {
-                    Text("This is what was recorded, in order. Task details shown are as the bridge last saw them, not as they were at that moment.")
+                    Text("This is what was recorded, in order. Task details are as the agent connection last saw them, not necessarily as they were at that moment.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -39,12 +39,12 @@ struct RecordedActivityView: View {
                     activitySections(window)
                 } else if state.source != .demo, state.recordedActivityLoadState == .unsupported {
                     Section {
-                        Text("This bridge doesn't provide recorded activity.")
+                        Text("This connection doesn’t provide recent activity.")
                             .foregroundStyle(.secondary)
                     }
                 } else if state.source != .demo, state.recordedActivityLoadState == .unauthorized {
                     Section {
-                        Text("Check this environment's bridge connection before trying again.")
+                        Text("Check this agent connection before trying again.")
                             .foregroundStyle(.secondary)
                     }
                 } else if state.source != .demo
@@ -57,7 +57,7 @@ struct RecordedActivityView: View {
                     }
                 }
             }
-            .navigationTitle("Recorded activity")
+            .navigationTitle("Look back at activity")
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Done") { dismiss() }
@@ -75,7 +75,7 @@ struct RecordedActivityView: View {
                         state.recordedActivityLoadState == .loading
                             || state.recordedActivitySupport == .unsupported
                             || state.source == .demo)
-                    .accessibilityLabel("Refresh recorded activity")
+                    .accessibilityLabel("Refresh recent activity")
                 }
             }
             .task {
@@ -93,13 +93,13 @@ struct RecordedActivityView: View {
     private func activitySections(_ window: RecordedActivityWindow) -> some View {
         if window.records.isEmpty {
             Section {
-                Text("No recorded activity is available in this recent window.")
+                Text("No recent activity is available to look back on.")
                     .foregroundStyle(.secondary)
             }
         } else {
-            Section("Move through the recent window") {
+            Section("Look back at available activity") {
                 Slider(value: $sliderPosition, in: 0...1)
-                    .accessibilityLabel("Recorded activity position")
+                    .accessibilityLabel("Activity position")
                     .accessibilityValue(accessibilityValue(for: window))
                 GeometryReader { geometry in
                     ZStack(alignment: .leading) {
@@ -134,7 +134,7 @@ struct RecordedActivityView: View {
                 }
             }
 
-            Section("Task details last recorded by this point") {
+            Section("Task details last seen by this point") {
                 let tasks = window.lastRecordedTasks(at: sliderPosition)
                 if tasks.isEmpty {
                     Text("No task details were included by this point.")
@@ -160,7 +160,7 @@ struct RecordedActivityView: View {
             }
 
             if !window.moments.isEmpty {
-                Section("Recorded moments") {
+                Section("Notable updates") {
                     ForEach(window.moments) { moment in
                         VStack(alignment: .leading, spacing: 3) {
                             HStack {

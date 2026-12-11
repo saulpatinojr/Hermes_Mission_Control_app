@@ -28,11 +28,14 @@ struct LivingOfficeAgentDetailSheet: View {
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             } else if state.source != .demo {
-                                Text("No roster team is recorded.")
+                                Text("No team is listed.")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
                         }
+                    }
+                    DisclosureGroup("Details") {
+                        LabeledContent("Role as provided", value: occupant.card.sourceOrRole)
                     }
                 }
 
@@ -51,16 +54,16 @@ struct LivingOfficeAgentDetailSheet: View {
                 }
 
                 Section("Task counts") {
-                    LabeledContent("Running", value: "\(occupant.counts.running)")
-                    LabeledContent("Blocked", value: "\(occupant.counts.blocked)")
-                    LabeledContent("Review", value: "\(occupant.counts.review)")
-                    LabeledContent("Queued", value: "\(occupant.counts.queued)")
-                    LabeledContent("Done in board", value: "\(occupant.counts.done)")
+                    LabeledContent("Working", value: "\(occupant.counts.running)")
+                    LabeledContent("Stuck", value: "\(occupant.counts.blocked)")
+                    LabeledContent("Waiting for review", value: "\(occupant.counts.review)")
+                    LabeledContent("Ready or waiting", value: "\(occupant.counts.queued)")
+                    LabeledContent("Done", value: "\(occupant.counts.done)")
                 }
 
-                Section("Open tasks") {
+                Section("Unfinished tasks") {
                     if recentWork.openTasks.isEmpty {
-                        Text("No open tasks are assigned to this profile.")
+                        Text("No unfinished tasks are assigned to this agent.")
                             .foregroundStyle(.secondary)
                     } else {
                         ForEach(recentWork.openTasks) { task in
@@ -73,12 +76,12 @@ struct LivingOfficeAgentDetailSheet: View {
                     }
                 }
 
-                Section("Done tasks · board snapshot") {
-                    Text("These tasks are marked done in the loaded board. The times shown are when they were created.")
+                Section("Done tasks on this board") {
+                    Text("These tasks are marked done on the current board. The times shown are when they were added, not when they were finished.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     if recentWork.recentlyDone.isEmpty {
-                        Text("No done tasks are in this board snapshot.")
+                        Text("No done tasks are listed on this board.")
                             .foregroundStyle(.secondary)
                     } else {
                         ForEach(recentWork.recentlyDone) { task in
@@ -94,9 +97,9 @@ struct LivingOfficeAgentDetailSheet: View {
                 if occupant.card.runCount != nil
                     || occupant.card.doneCount != nil
                     || occupant.card.failedCount != nil {
-                    Section("Reported run totals") {
+                    Section("Reported work totals") {
                         if let count = occupant.card.runCount {
-                            LabeledContent("Runs", value: "\(count)")
+                            LabeledContent("Work sessions", value: "\(count)")
                         }
                         if let count = occupant.card.doneCount {
                             LabeledContent("Done", value: "\(count)")
@@ -126,7 +129,7 @@ struct LivingOfficeAgentDetailSheet: View {
     private func taskRow(_ task: HermesRequest) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(task.title)
-            Text("Created \(HumanTimeFormatter.label(task.createdAt))")
+            Text("Added \(HumanTimeFormatter.label(task.createdAt))")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }

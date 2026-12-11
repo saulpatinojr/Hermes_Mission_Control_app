@@ -10,7 +10,7 @@ struct NativeWorkloadCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 11) {
             HStack {
-                Text("Workload")
+                Text("How busy things are")
                     .font(.title3.bold())
                 Spacer()
                 Text(workload.level.label)
@@ -45,7 +45,7 @@ struct NativeWorkloadCard: View {
                 pressureSection
             }
 
-            Text("Worked out from the board counts above — not a measurement of the machines.")
+            Text("Based on board counts only. This does not measure computer activity.")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -65,23 +65,23 @@ struct NativeWorkloadCard: View {
         case .idle, .unsupported:
             EmptyView()
         case .loading:
-            ProgressView("Loading recorded activity…")
+            ProgressView("Loading recent activity…")
                 .font(.caption)
         case .unauthorized:
-            Text("The bridge didn't allow these activity details. Check this environment's connection.")
+            Text("This connection didn’t allow these activity details. Check its settings.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         case .failed:
-            Text("We couldn't load the extra activity details.")
+            Text("Couldn't load the extra activity details.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         case .loaded:
             if let pressure {
-                DisclosureGroup("More from recorded activity") {
+                DisclosureGroup("More activity details") {
                     VStack(alignment: .leading, spacing: 9) {
                         if let asOf = pressure.asOf,
                            HumanTimeFormatter.date(from: asOf) != nil {
-                            Text("Activity recorded \(HumanTimeFormatter.label(asOf))")
+                            Text("Activity last reported \(HumanTimeFormatter.label(asOf))")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                         }
@@ -92,7 +92,7 @@ struct NativeWorkloadCard: View {
                         }
                         pressureTaskDetails(pressure)
                         pressureAgentDetails(pressure)
-                        Text("Worked out from recorded board activity — not a measurement of the machines.")
+                        Text("Based on recorded board activity only. This does not measure computer activity.")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                     }
@@ -125,7 +125,7 @@ struct NativeWorkloadCard: View {
                 if !lines.isEmpty {
                     VStack(alignment: .leading, spacing: 3) {
                         if let profile = agent.profile {
-                            Text("Recorded profile · \(NativeHumanCopy.assigneeDisplayName(profile))")
+                            Text("Agent · \(NativeHumanCopy.assigneeDisplayName(profile))")
                                 .font(.caption.bold())
                         }
                         ForEach(Array(lines.enumerated()), id: \.offset) { entry in
@@ -149,7 +149,7 @@ struct NativeWorkloadCard: View {
         return VStack(alignment: .leading, spacing: 3) {
             Text(request.title)
                 .font(.caption.bold())
-            Text("Board status: \(request.status.label)")
+            Text("Current board status: \(request.status.label)")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             if item.reconstructionMatches == false {
@@ -169,52 +169,53 @@ struct NativeWorkloadCard: View {
 
     private func pressureTaskLines(_ item: NativePressureTask) -> [String] {
         var lines: [String] = []
-        if let value = item.respawns { lines.append("Respawns: \(value)") }
-        if let value = item.consecutiveFailures { lines.append("Consecutive failures: \(value)") }
-        if let value = item.blockRecurrences { lines.append("Block recurrences: \(value)") }
-        if let value = item.runs { lines.append("Recorded runs: \(value)") }
+        if let value = item.respawns { lines.append("Additional work starts: \(value)") }
+        if let value = item.consecutiveFailures { lines.append("Failures in a row: \(value)") }
+        if let value = item.blockRecurrences { lines.append("Times marked stuck again: \(value)") }
+        if let value = item.runs { lines.append("Work sessions recorded: \(value)") }
         if let value = item.currentStateSeconds {
             lines.append("In the current state for \(NativeDurationFormatter.label(value))")
         } else if let date = item.currentStateSince,
                   HumanTimeFormatter.date(from: date) != nil {
-            lines.append("Current state since \(HumanTimeFormatter.label(date))")
+            lines.append("Marked this way since \(HumanTimeFormatter.label(date))")
         }
         if let intervals = item.timeInStateSeconds {
             for key in intervals.keys.sorted() {
                 guard let value = intervals[key] else { continue }
                 let stateName = key == "unknown"
-                    ? "an unknown state"
-                    : OutputProvenanceText.humanize(key).lowercased()
+                    ? "an unreported status"
+                    : (HermesRequestStatus(rawValue: key)?.label.lowercased()
+                       ?? OutputProvenanceText.humanize(key).lowercased())
                 switch value {
                 case .seconds(let seconds):
-                    lines.append("Time in \(stateName): \(NativeDurationFormatter.label(seconds))")
+                    lines.append("Time marked \(stateName): \(NativeDurationFormatter.label(seconds))")
                 case .unknown:
-                    lines.append("Time in \(stateName): unknown")
+                    lines.append("Time marked \(stateName): not reported")
                 }
             }
         }
         if let activeRun = item.activeRun {
             if let age = activeRun.heartbeatAgeSeconds {
-                lines.append("Last heartbeat \(NativeDurationFormatter.label(age)) ago")
+                lines.append("Last agent check-in \(NativeDurationFormatter.label(age)) ago")
             } else if let timestamp = activeRun.lastHeartbeatAt,
                       HumanTimeFormatter.date(from: timestamp) != nil {
-                lines.append("Last heartbeat \(HumanTimeFormatter.label(timestamp))")
+                lines.append("Last agent check-in \(HumanTimeFormatter.label(timestamp))")
             } else {
-                lines.append("Heartbeat age: unknown")
+                lines.append("Time since agent check-in: not reported")
             }
         }
-        lines.append(contentsOf: labeledCounts(item.eventCounts, title: "Recorded events"))
-        lines.append(contentsOf: labeledCounts(item.runOutcomes, title: "Run outcomes"))
+        lines.append(contentsOf: labeledCounts(item.eventCounts, title: "Activity records"))
+        lines.append(contentsOf: labeledCounts(item.runOutcomes, title: "Work results"))
         return lines
     }
 
     private func pressureAgentLines(_ agent: NativePressureAgent) -> [String] {
         var lines: [String] = []
-        if let value = agent.runs { lines.append("Runs: \(value)") }
-        if let value = agent.activeRuns { lines.append("Active runs: \(value)") }
-        if let value = agent.assignedOpenTasks { lines.append("Assigned open tasks: \(value)") }
-        lines.append(contentsOf: labeledCounts(agent.eventCounts, title: "Recorded events"))
-        lines.append(contentsOf: labeledCounts(agent.runOutcomes, title: "Run outcomes"))
+        if let value = agent.runs { lines.append("Work sessions: \(value)") }
+        if let value = agent.activeRuns { lines.append("Work sessions underway: \(value)") }
+        if let value = agent.assignedOpenTasks { lines.append("Assigned tasks not done: \(value)") }
+        lines.append(contentsOf: labeledCounts(agent.eventCounts, title: "Activity records"))
+        lines.append(contentsOf: labeledCounts(agent.runOutcomes, title: "Work results"))
         return lines
     }
 
@@ -292,6 +293,7 @@ struct OfficeDocumentMarkerList: View {
     let outputs: [HermesOutput]
     let remainingCount: Int
     let onSelect: (HermesOutput) -> Void
+    var documentTitlesByOutputKey: [String: String] = [:]
     var reserveDeskSlots = false
 
     @ViewBuilder
@@ -364,7 +366,7 @@ struct OfficeDocumentMarkerList: View {
             HStack(spacing: 5) {
                 Image(systemName: "doc.text")
                     .accessibilityHidden(true)
-                Text(output.title)
+                Text(documentTitle(output))
                     .nativeReservedLineLimit(1, dynamicTypeSize: dynamicTypeSize)
                     .truncationMode(.tail)
                 Spacer(minLength: 0)
@@ -373,6 +375,12 @@ struct OfficeDocumentMarkerList: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Where this came from: \(output.title)")
+        .accessibilityLabel("Document: \(documentTitle(output))")
+    }
+
+    private func documentTitle(_ output: HermesOutput) -> String {
+        documentTitlesByOutputKey[
+            OutputHumanTitle.key(taskID: output.taskId, outputID: output.id)]
+            ?? OutputHumanTitle.derive(output: output, task: nil, terms: nil)
     }
 }

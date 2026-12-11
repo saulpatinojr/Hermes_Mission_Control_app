@@ -10,7 +10,7 @@ enum BoardTeamFilter: String, CaseIterable, Identifiable {
 
     var label: String {
         switch self {
-        case .all: "All teams"
+        case .all: "All groups"
         case .xMen: "X-Men"
         case .avengers: "Avengers"
         case .other: "Other"
@@ -275,32 +275,32 @@ enum NativeBoardShareSummary {
             connection: connection,
             eventStream: eventStreamState).badgeTitle
         var lines = [
-            "Mission Control status",
+            "Work board summary",
             "\(environmentName) · \(statusLabel)",
             needsLine(boardBrief.needsAttentionCount),
             doneLine(doneCount),
         ]
 
         if boardBrief.runningTasks.isEmpty {
-            lines.append("Running now: no running tasks.")
+            lines.append("Work happening now: no tasks.")
         } else {
-            lines.append("Running now:")
+            lines.append("Work happening now:")
             lines.append(contentsOf: boardBrief.runningTasks.map { task in
                 "\(NativeHumanCopy.assigneeDisplayName(task.assignee)) is working on “\(task.title)”."
             })
         }
 
         if eventsAvailable {
-            lines.append("Recent finishes from the latest \(boardBrief.loadedEventCount) events loaded:")
+            lines.append("Recent finished work from \(boardBrief.loadedEventCount) activity updates available:")
             if boardBrief.recentlyFinished.isEmpty {
-                lines.append("No finished tasks appear in those loaded events.")
+                lines.append("No finished tasks appear in the available activity.")
             } else {
                 lines.append(contentsOf: boardBrief.recentlyFinished.map {
                     "Finished “\($0.taskTitle)” \(HumanTimeFormatter.label($0.createdAt, relativeTo: now, timeZone: timeZone))."
                 })
             }
         } else {
-            lines.append("Recent changes aren't available in this view.")
+            lines.append("Recent activity isn't available in this view.")
         }
         return lines.joined(separator: "\n")
     }
@@ -310,7 +310,7 @@ enum NativeBoardShareSummary {
     }
 
     private static func doneLine(_ count: Int) -> String {
-        "Done on this board snapshot: \(count)."
+        "Finished tasks on this board: \(count)."
     }
 
 }

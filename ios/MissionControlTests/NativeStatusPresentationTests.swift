@@ -12,7 +12,7 @@ final class NativeStatusPresentationTests: XCTestCase {
                     connection: connection,
                     eventStream: stream)
 
-                if presentation.badgeTitle == "LIVE" {
+                if presentation.badgeTitle == "CONNECTED" {
                     XCTAssertEqual(connection, .live)
                     XCTAssertEqual(stream, .live)
                     XCTAssertEqual(presentation.badgeTone, .live)
@@ -29,10 +29,10 @@ final class NativeStatusPresentationTests: XCTestCase {
                     case .live:
                         XCTAssertTrue(presentation.bannerMessage?.contains("Live updates") == true)
                     case .reconnecting:
-                        XCTAssertNotEqual(presentation.badgeTitle, "LIVE")
+                        XCTAssertNotEqual(presentation.badgeTitle, "CONNECTED")
                         XCTAssertTrue(presentation.bannerMessage?.contains("reconnecting") == true)
                     case .checkingRegularly:
-                        XCTAssertNotEqual(presentation.badgeTitle, "LIVE")
+                        XCTAssertNotEqual(presentation.badgeTitle, "CONNECTED")
                         XCTAssertTrue(presentation.bannerMessage?.contains("check for changes regularly") == true)
                     }
                 }
@@ -41,12 +41,12 @@ final class NativeStatusPresentationTests: XCTestCase {
                     XCTAssertEqual(presentation.badgeTitle, "RECONNECTING")
                     XCTAssertEqual(presentation.badgeTone, .cached)
                     XCTAssertEqual(presentation.bannerTone, .cached)
-                    XCTAssertTrue(presentation.bannerMessage?.contains("Reconnecting… Live updates paused") == true)
+                    XCTAssertTrue(presentation.bannerMessage?.contains("Reconnecting… Live updates are paused") == true)
                     XCTAssertFalse(presentation.bannerMessage?.contains("Reconnecting….") == true)
                 }
 
                 if connection == .live && stream == .checkingRegularly {
-                    XCTAssertEqual(presentation.badgeTitle, "CHECKING REGULARLY")
+                    XCTAssertEqual(presentation.badgeTitle, "CHECKING FOR CHANGES")
                     XCTAssertTrue(presentation.bannerMessage?.contains("check for changes regularly") == true)
                 }
 
@@ -56,11 +56,11 @@ final class NativeStatusPresentationTests: XCTestCase {
                 }
 
                 if connection == .cached {
-                    XCTAssertEqual(presentation.badgeTitle, "CACHED")
+                    XCTAssertEqual(presentation.badgeTitle, "SAVED COPY")
                     XCTAssertEqual(presentation.badgeTone, .cached)
                 }
                 if connection == .offline {
-                    XCTAssertEqual(presentation.badgeTitle, "OFFLINE")
+                    XCTAssertEqual(presentation.badgeTitle, "UNAVAILABLE")
                     XCTAssertEqual(presentation.badgeTone, .offline)
                 }
                 if connection == .simulated {
@@ -79,9 +79,9 @@ final class NativeStatusPresentationTests: XCTestCase {
             connection: .offline,
             eventStream: .live)
 
-        XCTAssertEqual(cached.badgeTitle, "CACHED")
+        XCTAssertEqual(cached.badgeTitle, "SAVED COPY")
         XCTAssertTrue(cached.bannerMessage?.contains("some board details may still be out of date") == true)
-        XCTAssertEqual(offline.badgeTitle, "OFFLINE")
+        XCTAssertEqual(offline.badgeTitle, "UNAVAILABLE")
         XCTAssertTrue(offline.bannerMessage?.contains("no saved board is available yet") == true)
     }
 
@@ -110,9 +110,9 @@ final class NativeStatusPresentationTests: XCTestCase {
 
     func testFeedFreshnessDoesNotUseTheStreamLiveBadge() {
         XCTAssertEqual(NativeHumanCopy.feedStatusLabel(.live), "UP TO DATE")
-        XCTAssertEqual(NativeHumanCopy.feedStatusLabel(.cached), "CACHED")
-        XCTAssertEqual(NativeHumanCopy.feedStatusLabel(.offline), "OFFLINE")
+        XCTAssertEqual(NativeHumanCopy.feedStatusLabel(.cached), "SAVED COPY")
+        XCTAssertEqual(NativeHumanCopy.feedStatusLabel(.offline), "UNAVAILABLE")
         XCTAssertEqual(NativeHumanCopy.feedStatusLabel(.demo), "DEMO")
-        XCTAssertEqual(NativeHumanCopy.feedStatusLabel(.capabilityOff), "OFF")
+        XCTAssertEqual(NativeHumanCopy.feedStatusLabel(.capabilityOff), "NOT TURNED ON")
     }
 }

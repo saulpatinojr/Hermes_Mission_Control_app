@@ -375,16 +375,16 @@ final class EventStreamTests: XCTestCase {
         XCTAssertFalse(EventStreamSupervisor.isCurrentGeneration(4, current: 5))
         XCTAssertNil(NativeHumanCopy.eventStreamTitle(.off))
         XCTAssertNil(NativeHumanCopy.eventStreamDetail(.off))
-        XCTAssertEqual(NativeHumanCopy.eventStreamTitle(.live), "Live updates on")
-        XCTAssertEqual(NativeHumanCopy.eventStreamDetail(.live), "Changes will appear here as they happen.")
+        XCTAssertEqual(NativeHumanCopy.eventStreamTitle(.live), "Live updates connected")
+        XCTAssertEqual(NativeHumanCopy.eventStreamDetail(.live), "New changes will appear as they arrive.")
         XCTAssertEqual(NativeHumanCopy.eventStreamTitle(.reconnecting), "Reconnecting…")
         XCTAssertEqual(
             NativeHumanCopy.eventStreamDetail(.reconnecting),
-            "Live updates paused. We're reconnecting — showing the latest we have.")
-        XCTAssertEqual(NativeHumanCopy.eventStreamTitle(.checkingRegularly), "Checking regularly")
+            "Live updates are paused. Reconnecting; showing the latest we have.")
+        XCTAssertEqual(NativeHumanCopy.eventStreamTitle(.checkingRegularly), "Checking for changes")
         XCTAssertEqual(
             NativeHumanCopy.eventStreamDetail(.checkingRegularly),
-            "Live updates aren't available, so we'll check for changes regularly.")
+            "Live updates aren't available. We'll check for changes regularly.")
     }
 
     func testScriptedTransportSeamReturnsStatusAndChunks() async throws {

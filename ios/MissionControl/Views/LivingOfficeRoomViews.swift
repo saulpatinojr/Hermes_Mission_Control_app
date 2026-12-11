@@ -9,6 +9,7 @@ struct LivingOfficeTeamArea: View {
     let isListMode: Bool
     let focusedOccupantID: String?
     let documentStacks: [String: OfficeDocumentStack]
+    let documentTitlesByOutputKey: [String: String]
     let focusRecordForDesk: (LivingOfficeOccupant) -> NativeFocusRecord?
     let onSelect: (LivingOfficeOccupant) -> Void
     let onNeedsAttention: () -> Void
@@ -26,7 +27,7 @@ struct LivingOfficeTeamArea: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(summary.team)
                     .font(.title3.bold())
-                Text("\(summary.memberCount) roster members")
+                Text("\(summary.memberCount) agents")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Text(summary.statusSummary)
@@ -72,6 +73,7 @@ struct LivingOfficeTeamArea: View {
             isDemo: isDemo,
             isDimmed: focusedOccupantID != nil && focusedOccupantID != occupant.id,
             documentStack: documentStacks[occupant.id],
+            documentTitlesByOutputKey: documentTitlesByOutputKey,
             frequentlyOpenedRecord: focusRecordForDesk(occupant),
             action: { onSelect(occupant) },
             onNeedsAttention: onNeedsAttention,
@@ -86,6 +88,7 @@ struct LivingOfficeDesk: View {
     let isDemo: Bool
     let isDimmed: Bool
     let documentStack: OfficeDocumentStack?
+    let documentTitlesByOutputKey: [String: String]
     let frequentlyOpenedRecord: NativeFocusRecord?
     let action: () -> Void
     let onNeedsAttention: () -> Void
@@ -123,7 +126,7 @@ struct LivingOfficeDesk: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(accessibleDescription)
-            .accessibilityAction(named: Text("Show tasks waiting on you")) {
+            .accessibilityAction(named: Text("Show tasks that need attention")) {
                 onNeedsAttention()
             }
 
@@ -156,6 +159,7 @@ struct LivingOfficeDesk: View {
                 outputs: documentStack?.outputs ?? [],
                 remainingCount: documentStack?.remainingCount ?? 0,
                 onSelect: onSelectDocument,
+                documentTitlesByOutputKey: documentTitlesByOutputKey,
                 reserveDeskSlots: true)
                 .padding(.horizontal, 10)
                 .padding(.bottom, 10)

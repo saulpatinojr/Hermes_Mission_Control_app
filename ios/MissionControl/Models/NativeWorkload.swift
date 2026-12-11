@@ -13,11 +13,11 @@ enum WorkloadCounter: String, CaseIterable, Equatable, Identifiable {
     var label: String {
         switch self {
         case .workingNow: "Working now"
-        case .linedUp: "Lined up"
+        case .linedUp: "Ready or waiting"
         case .stuck: "Stuck"
         case .waitingForReview: "Waiting for review"
-        case .unassigned: "Nobody assigned yet"
-        case .stoppedUnexpectedly: "Stopped unexpectedly (in the activity we've loaded)"
+        case .unassigned: "No one is assigned"
+        case .stoppedUnexpectedly: "Work stopped unexpectedly (in the activity we’ve loaded)"
         }
     }
 }
@@ -30,10 +30,10 @@ enum WorkloadLevel: String, Equatable {
 
     var label: String {
         switch self {
-        case .quiet: "Quiet"
-        case .steady: "Steady"
-        case .pilingUp: "Piling up"
-        case .needsYou: "Needs you"
+        case .quiet: "Not much active work"
+        case .steady: "Work is moving"
+        case .pilingUp: "More work is waiting"
+        case .needsYou: "Needs your attention"
         }
     }
 }

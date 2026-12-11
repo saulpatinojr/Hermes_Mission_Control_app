@@ -10,10 +10,10 @@ enum InsightWorkGroup: String, CaseIterable, Identifiable {
 
     var label: String {
         switch self {
-        case .running: "Running"
-        case .blocked: "Blocked"
-        case .queued: "Queued"
-        case .review: "Review"
+        case .running: "Working"
+        case .blocked: "Stuck"
+        case .queued: "Ready or waiting"
+        case .review: "Waiting for review"
         }
     }
 
@@ -36,8 +36,8 @@ enum InsightActivityKind: String, Equatable {
     var label: String {
         switch self {
         case .completed: "Finished"
-        case .blocked: "Blocked"
-        case .approvalRequired: "Needs your approval"
+        case .blocked: "Stuck"
+        case .approvalRequired: "Needs your review"
         case .failed: "Work stopped unexpectedly"
         }
     }
