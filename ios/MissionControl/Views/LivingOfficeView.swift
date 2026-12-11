@@ -258,7 +258,7 @@ struct LivingOfficeView: View {
     private func officeSections(model: NativeOfficeScreenModel) -> some View {
         let floor = model.floor
         let focusedOccupant = model.occupant(id: focusedOccupantID)
-        VStack(alignment: .leading, spacing: 14) {
+        return VStack(alignment: .leading, spacing: 14) {
             if let focusedOccupant {
                 DraftingFloorFocusCard(
                     task: focusedOccupant.representativeTask,
