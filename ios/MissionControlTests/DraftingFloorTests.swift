@@ -33,7 +33,7 @@ final class DraftingFloorTests: XCTestCase {
             task("archived-only", assignee: "storm", status: .archived),
         ]
         let cards = AgentRoster.makeCards(
-            agents: [agent("outside-agent", role: "agentic-orchestrator")],
+            agents: [agent("outside-agent", role: "Outside profile")],
             requests: requests,
             isDemo: false)
         let office = LivingOfficeSnapshot.derive(cards: cards, requests: requests)
