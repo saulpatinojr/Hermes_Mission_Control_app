@@ -210,3 +210,20 @@ ordered SSE with heartbeats and the stream cap, disconnect/reconnect
 resume with no loss or duplicates, a bridge restart mid-stream, snapshot
 + events reconstructing `GET /api/board` exactly, and explicit
 `snapshot_required` at every dishonest cursor.
+
+## Derived pressure, provenance, add-ons (Argon Phase 1/2 data)
+
+Header-only auth, like the spine. Read-only; existing routes unchanged.
+
+| Method | Path | Behavior |
+|---|---|---|
+| GET | `/api/pressure` | Derived counters per task and agent profile from one read transaction over tasks/runs/events: time-in-state, event counts, runs/outcomes, re-spawns, failure/block counters, active-run heartbeat age — with an explicit `basis`. **No scalar score** and no tool-error/turn/token/thermal telemetry: the kanban store has no such fields, and the bridge does not read the agent's undocumented session store. Intervals the event log cannot name accumulate under `unknown`; each task reports whether the reconstructed status still matches its row. |
+| GET | `/api/task/:id/outputs/:output_id/provenance` | Record-level provenance: every run that recorded the same path (across tasks), origin, last recorder (not proven writer), contributors, and SHA-256 of the bytes as they are now when the file is inside the allowed roots and under the hash cap. Confidence is `verified` only for text held in the store, `partial` for mutable files, `external` outside the roots (not read). No filesystem path and no span-level provenance — no such record exists. |
+| GET | `/api/addons` | Plugins the installer's own metadata marks official-tier and that are present on disk, with manifest name/kind/version. `enabled`/`configured` are `null`: the only source is the agent config, which also holds secrets and which the bridge does not parse. No installer metadata means an honest empty `unknown`, never a hardcoded catalogue. `BRIDGE_PLUGINS_ROOT` overrides the plugins directory for fixtures. |
+
+Queued directives and a plan-only fork are deliberately **not** endpoints:
+no verified mechanism binds or verifies a running worker's compliance (a
+kanban comment is read by a re-spawned worker, which is delivery at the
+next spawn at best, not an active or violated constraint), and none
+hard-blocks a local worker's write tools. A stub that looked like either
+would be a fake control. Acceptance: `python3 argon12_probe.py`.

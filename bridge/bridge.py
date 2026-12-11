@@ -1060,6 +1060,420 @@ class EventSpine:
 
 SPINE = EventSpine()
 
+# ---------------------------------------------------------------- Argon 1/2
+# Derived pressure, output provenance, and the official add-on manifest.
+# Read-only throughout, and deliberately narrow:
+#
+# * Pressure is counters, not a score. Every number is a count or a
+#   duration over rows the kanban store actually recorded (tasks, runs,
+#   events), returned with its basis so a client can label it derived.
+#   There is no thermal/token/tool-error/turn telemetry here: the kanban
+#   store has no such fields, and the bridge does not couple itself to
+#   the agent's undocumented session store to go looking for them.
+# * Time-in-state is reconstructed only from events whose resulting
+#   status the store states or the documented lifecycle fixes. Intervals
+#   the log cannot name (a creation event with no status, before the
+#   first naming event) accumulate under "unknown", never a guess, and
+#   each task reports whether the reconstruction still matches its row.
+# * Provenance is record-level, never span-level: which runs recorded a
+#   path, and the bytes as they are now. A file on disk can change with
+#   no store record, so file provenance is "partial" at best; only text
+#   held in the store itself is "verified". No filesystem path is served.
+# * The add-on manifest lists only plugins the installer's own metadata
+#   marks official-tier and that are still present on disk. Enabled /
+#   configured state is not exposed by any source the bridge may read
+#   (it does not parse the agent's config, which also holds secrets),
+#   so it is reported as null, not assumed.
+#
+# Queued directives and a plan-only fork are NOT implemented here: no
+# verified mechanism can bind or verify a running worker's compliance,
+# and no verified mechanism hard-blocks a local worker's write tools.
+# A stub that looked like either would be a fake control.
+
+def _event_status(kind, payload):
+    """(is_transition, status_or_None) for one event. Only kinds whose
+    resulting status is stated in the payload or fixed by the documented
+    lifecycle are transitions; a creation without a status is a
+    transition to unknown (None), and everything else is not one."""
+    p = payload if isinstance(payload, dict) else {}
+    if kind == "created":
+        s = p.get("status")
+        return True, s if s in STATUS_ORDER else None
+    if kind == "status":
+        s = p.get("status")
+        return True, s if s in STATUS_ORDER else None
+    if kind in ("crashed", "rate_limited", "protocol_violation",
+                "reclaimed"):
+        s = p.get("retry_status")
+        return True, s if s in STATUS_ORDER else None
+    fixed = {"promoted": "ready", "dependency_wait": "todo",
+             "claimed": "running", "blocked": "blocked",
+             # The dispatcher auto-blocks after the failure limit
+             # (documented); gave_up's retry_status names where an
+             # unblock would send it, not where it sits.
+             "gave_up": "blocked", "unblocked": "ready",
+             "completed": "done", "archived": "archived"}
+    if kind in fixed:
+        return True, fixed[kind]
+    return False, None
+
+_PRESSURE_KINDS = ("claimed", "spawned", "crashed", "rate_limited",
+                   "protocol_violation", "gave_up", "blocked",
+                   "unblocked", "reclaimed", "worker_lost", "heartbeat",
+                   "commented", "respawn_guarded")
+
+def pressure(now=None):
+    """Derived pressure counters per task and per agent profile, from
+    one read transaction. No scalar score: weighting counters into
+    "pressure" is a presentation choice, and baking one in here would
+    present an opinion as telemetry."""
+    now = int(time.time()) if now is None else int(now)
+    con = _con()
+    con.execute("BEGIN")
+    tasks = [dict(r) for r in con.execute(
+        "SELECT * FROM tasks ORDER BY created_at")]
+    runs = [dict(r) for r in con.execute(
+        "SELECT * FROM task_runs ORDER BY id")]
+    events = [dict(r) for r in con.execute(
+        "SELECT id, task_id, run_id, kind, payload, created_at"
+        " FROM task_events ORDER BY id")]
+    con.close()
+    runs_by_task, run_by_id = {}, {}
+    for r in runs:
+        runs_by_task.setdefault(r["task_id"], []).append(r)
+        run_by_id[r["id"]] = r
+    events_by_task = {}
+    for e in events:
+        events_by_task.setdefault(e["task_id"], []).append(e)
+    out_tasks = []
+    for t in tasks:
+        evs = events_by_task.get(t["id"], [])
+        counts = {k: 0 for k in _PRESSURE_KINDS}
+        durations, state, since = {}, None, None
+        for e in evs:
+            if e["kind"] in counts:
+                counts[e["kind"]] += 1
+            try:
+                payload = json.loads(e["payload"]) if e.get("payload") else None
+            except (ValueError, TypeError):
+                payload = None
+            is_transition, nxt = _event_status(e["kind"], payload)
+            if not is_transition:
+                continue
+            at = int(_ts(e.get("created_at")))
+            if since is not None and at > since:
+                key = state or "unknown"
+                durations[key] = durations.get(key, 0) + (at - since)
+            if since is None or at >= since:
+                state, since = nxt, at
+        if since is not None and now > since:
+            key = state or "unknown"
+            durations[key] = durations.get(key, 0) + (now - since)
+        truns = runs_by_task.get(t["id"], [])
+        outcomes = {}
+        for r in truns:
+            o = r.get("outcome") or r.get("status") or "unknown"
+            outcomes[o] = outcomes.get(o, 0) + 1
+        active = next((r for r in reversed(truns)
+                       if not _run_closed(r)), None)
+        out_tasks.append({
+            "task_id": t["id"], "status": t.get("status"),
+            "assignee": t.get("assignee"), "tenant": t.get("tenant"),
+            "created_at": t.get("created_at"),
+            "time_in_state_seconds": durations,
+            "current_state_since": since,
+            "current_state_seconds": (max(0, now - since)
+                                      if since is not None else None),
+            "reconstructed_status": state,
+            "reconstruction_matches": state == t.get("status"),
+            "event_counts": counts,
+            "runs": len(truns), "run_outcomes": outcomes,
+            # Claims past the first are re-spawns the log recorded;
+            # a blocked-absorption run row is not a retry.
+            "respawns": max(0, counts["claimed"] - 1),
+            "consecutive_failures": t.get("consecutive_failures"),
+            "block_recurrences": t.get("block_recurrences"),
+            "last_heartbeat_at": t.get("last_heartbeat_at"),
+            "active_run": ({"run_id": active["id"],
+                            "profile": active.get("profile"),
+                            "started_at": active.get("started_at"),
+                            "last_heartbeat_at":
+                                active.get("last_heartbeat_at"),
+                            "heartbeat_age_seconds": (
+                                max(0, now - int(_ts(
+                                    active.get("last_heartbeat_at"))))
+                                if active.get("last_heartbeat_at")
+                                else None)}
+                           if active else None),
+        })
+    agents_map = {}
+    for r in runs:
+        a = agents_map.setdefault(r.get("profile"), {
+            "profile": r.get("profile"), "runs": 0, "run_outcomes": {},
+            "event_counts": {k: 0 for k in _PRESSURE_KINDS},
+            "active_runs": 0, "assigned_open_tasks": 0})
+        a["runs"] += 1
+        o = r.get("outcome") or r.get("status") or "unknown"
+        a["run_outcomes"][o] = a["run_outcomes"].get(o, 0) + 1
+        if not _run_closed(r):
+            a["active_runs"] += 1
+    for e in events:
+        r = run_by_id.get(e.get("run_id"))
+        if r is not None and e["kind"] in _PRESSURE_KINDS:
+            agents_map[r.get("profile")]["event_counts"][e["kind"]] += 1
+    for t in tasks:
+        if t.get("status") not in ("done", "archived") \
+                and t.get("assignee") in agents_map:
+            agents_map[t["assignee"]]["assigned_open_tasks"] += 1
+    return {
+        "derived": True, "as_of": now,
+        "basis": {
+            "source": "kanban store tasks/task_runs/task_events,"
+                      " one read transaction",
+            "time_in_state": "intervals between events whose resulting"
+                             " status the payload states or the documented"
+                             " lifecycle fixes; unnamed intervals are"
+                             " 'unknown'; the open interval runs to as_of,"
+                             " terminal states included",
+            "respawns": "claimed events past the first",
+            "absent": ["tool_errors", "turns", "tokens", "thermal"],
+            "absent_reason": "no such fields in the kanban store; the"
+                             " bridge does not read the agent's"
+                             " undocumented session store",
+            "score": None,
+        },
+        "tasks": out_tasks,
+        "agents": sorted(agents_map.values(),
+                         key=lambda a: a["profile"] or ""),
+    }
+
+HASH_CAP = 16 * 1024 * 1024
+
+def _file_facts(path, roots):
+    """(confidence, facts) for a recorded file, in the content route's
+    check order. Outside the roots is 'external' and is not opened;
+    the never-served set is not opened either. The hash names the bytes
+    as they are now -- it cannot prove who wrote them."""
+    if not path or not os.path.isfile(path):
+        return "partial", {"available": False, "sha256": None}
+    if not _confined(path, roots):
+        return "external", {"available": True, "sha256": None,
+                            "note": "outside the allowed roots; not read"}
+    if _denied(path):
+        return "partial", {"available": True, "sha256": None,
+                           "note": "in the never-served set; not read"}
+    size = os.path.getsize(path)
+    facts = {"available": True, "size": size,
+             "file_mtime": int(os.path.getmtime(path)), "sha256": None}
+    if size > HASH_CAP:
+        facts["note"] = f"larger than the {HASH_CAP}-byte hash cap"
+        return "partial", facts
+    h = _hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    facts["sha256"] = h.hexdigest()
+    return "partial", facts
+
+def output_provenance(task_id, output_id):
+    """Record-level provenance for one output id: every run that
+    recorded the same path (across tasks), the earliest as origin and
+    the latest as last recorder -- recorder, not proven writer -- plus
+    a confidence the evidence supports. (http_status, payload)."""
+    con = _con()
+    row = con.execute("SELECT * FROM tasks WHERE id = ?",
+                      (task_id,)).fetchone()
+    if row is None:
+        con.close()
+        return 404, {"ok": False, "error": "task not found"}
+    task = dict(row)
+    kind, _, rest = (output_id or "").partition(":")
+    base = {"output_id": output_id, "task_id": task_id, "kind": kind,
+            "span_provenance": None,
+            "basis": "store records plus the file as it is now;"
+                     " no per-span or per-edit record exists"}
+    if kind == "art":
+        run_id, _, idx = rest.rpartition(":")
+        runs = [dict(r) for r in con.execute(
+            "SELECT * FROM task_runs ORDER BY id")]
+        con.close()
+        run = next((r for r in runs if str(r["id"]) == run_id
+                    and r["task_id"] == task_id), None)
+        arts = _parse_meta(run.get("metadata")).get("artifacts") \
+            if run else None
+        try:
+            i = int(idx)
+        except ValueError:
+            i = -1
+        if not isinstance(arts, list) or not (0 <= i < len(arts)) \
+                or not isinstance(arts[i], str):
+            return 404, {"ok": False, "error": "output not found"}
+        path = arts[i]
+        norm = os.path.normcase(os.path.normpath(path))
+        refs = []
+        for r in runs:
+            for a in _parse_meta(r.get("metadata")).get("artifacts") or []:
+                if isinstance(a, str) and \
+                        os.path.normcase(os.path.normpath(a)) == norm:
+                    refs.append({
+                        "task_id": r["task_id"], "run_id": r["id"],
+                        "profile": r.get("profile"),
+                        "recorded_at": r.get("ended_at")
+                        or r.get("started_at"),
+                        "outcome": r.get("outcome") or r.get("status")})
+                    break
+        refs.sort(key=lambda x: (_ts(x["recorded_at"]), x["run_id"]))
+        roots = [r for r in (task.get("workspace_path"),) if r] + \
+            list(CONTENT_ROOTS)
+        confidence, facts = _file_facts(path, roots)
+        return 200, {"ok": True, **base, "title": os.path.basename(path),
+                     "confidence": confidence, **facts,
+                     "origin": refs[0] if refs else None,
+                     "last_recorded_by": refs[-1] if refs else None,
+                     "contributors": sorted({x["profile"] for x in refs
+                                             if x["profile"]}),
+                     "references": refs}
+    if kind == "sum":
+        run_row = con.execute(
+            "SELECT * FROM task_runs WHERE task_id = ? AND id = ?",
+            (task_id, rest)).fetchone()
+        con.close()
+        if run_row is None:
+            return 404, {"ok": False, "error": "output not found"}
+        run = dict(run_row)
+        text = _run_text(run, _parse_meta(run.get("metadata")))
+        if not text:
+            return 404, {"ok": False, "error": "output not found"}
+        data = text.encode("utf-8", "replace")
+        ref = {"task_id": task_id, "run_id": run["id"],
+               "profile": run.get("profile"),
+               "recorded_at": run.get("ended_at") or run.get("started_at"),
+               "outcome": run.get("outcome") or run.get("status")}
+        return 200, {"ok": True, **base, "title": "Run summary",
+                     "confidence": "verified", "available": True,
+                     "size": len(data),
+                     "sha256": _hashlib.sha256(data).hexdigest(),
+                     "origin": ref, "last_recorded_by": ref,
+                     "contributors": [run["profile"]]
+                     if run.get("profile") else [],
+                     "references": [ref]}
+    if kind == "att":
+        try:
+            att = con.execute(
+                "SELECT * FROM task_attachments"
+                " WHERE task_id = ? AND id = ?",
+                (task_id, rest)).fetchone()
+        except sqlite3.Error:
+            att = None
+        con.close()
+        if att is None:
+            return 404, {"ok": False, "error": "output not found"}
+        a = dict(att)
+        confidence, facts = _file_facts(a.get("stored_path") or "",
+                                        [ATTACH_ROOT])
+        ref = {"task_id": task_id, "run_id": None,
+               "profile": a.get("uploaded_by"),
+               "recorded_at": a.get("created_at"), "outcome": None}
+        return 200, {"ok": True, **base,
+                     "title": a.get("filename"), "confidence": confidence,
+                     **facts, "origin": ref, "last_recorded_by": ref,
+                     "contributors": [a["uploaded_by"]]
+                     if a.get("uploaded_by") else [],
+                     "references": [ref]}
+    if kind == "log" and rest == task_id:
+        con.close()
+        confidence, facts = _file_facts(
+            os.path.join(LOG_ROOT, task_id + ".log"), [LOG_ROOT])
+        if not facts["available"]:
+            return 410, {"ok": False,
+                         "error": "output file no longer exists"}
+        return 200, {"ok": True, **base, "title": "Run log",
+                     "confidence": confidence, **facts, "origin": None,
+                     "last_recorded_by": None, "contributors": [],
+                     "references": [],
+                     "note": "attributed by the per-task log path"
+                             " convention only; no run recorded it"}
+    con.close()
+    return 404, {"ok": False, "error": "output not found"}
+
+PLUGINS_ROOT = os.environ.get("BRIDGE_PLUGINS_ROOT", "").strip() \
+    or os.path.join(HOME, "plugins")
+
+def _plugin_manifest(path):
+    """Top-level scalar fields of a plugin.yaml, without a YAML
+    dependency. Only the named fields, only single-line scalars: a
+    folded description is skipped rather than half-parsed, and nothing
+    under env/dependency sections is ever read into the response."""
+    out = {}
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            lines = f.read(64 * 1024).splitlines()
+    except OSError:
+        return out
+    for line in lines:
+        m = re.match(r"^(name|label|kind|version|author|homepage|"
+                     r"description):\s*(.+?)\s*$", line)
+        if not m or m.group(2) in (">", "|", ">-", "|-"):
+            continue
+        out[m.group(1)] = m.group(2).strip("\"'")[:300]
+    return out
+
+def addons():
+    """Official-tier plugins actually present, per the installer's own
+    metadata. No metadata, no list: an honest unknown, never a
+    hardcoded catalogue. Enabled/configured is null -- the only source
+    is the agent config, which also holds secrets and which the bridge
+    does not parse."""
+    meta_path = os.path.join(PLUGINS_ROOT, ".install-metadata.json")
+    try:
+        with open(meta_path, encoding="utf-8") as f:
+            meta = json.load(f)
+        if not isinstance(meta, dict):
+            raise ValueError("install metadata is not an object")
+    except (OSError, ValueError):
+        return {"addons": [], "source_status": "unknown",
+                "basis": "installer metadata unreadable or absent;"
+                         " nothing is claimed"}
+    out = []
+    for name, entry in sorted(meta.items()):
+        if not isinstance(entry, dict):
+            continue
+        catalog = entry.get("catalog") or {}
+        if catalog.get("tier") != "official":
+            continue
+        plugin_dir = os.path.join(PLUGINS_ROOT, name)
+        if not os.path.isdir(plugin_dir):
+            continue
+        manifest = _plugin_manifest(
+            os.path.join(plugin_dir, "plugin.yaml"))
+        out.append({
+            "id": name, "tier": "official", "installed": True,
+            "enabled": None, "configured": None,
+            "name": manifest.get("name") or name,
+            "label": manifest.get("label"),
+            "kind": manifest.get("kind"),
+            "version": manifest.get("version"),
+            "author": manifest.get("author"),
+            "homepage": manifest.get("homepage"),
+            "description": manifest.get("description"),
+            "catalog_repo": catalog.get("repo"),
+            "catalog_sha": catalog.get("sha"),
+            "pinned": entry.get("pinned"),
+        })
+    try:
+        present = [n for n in os.listdir(PLUGINS_ROOT)
+                   if os.path.isdir(os.path.join(PLUGINS_ROOT, n))]
+    except OSError:
+        present = []
+    return {"addons": out, "source_status": "installer-metadata",
+            "unverified_present_count":
+                len([n for n in present
+                     if n not in {a["id"] for a in out}]),
+            "basis": "official tier in the installer's metadata and"
+                     " present on disk; enabled/configured is not"
+                     " exposed by a source the bridge may read"}
+
+
 PAGE = """<!DOCTYPE html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Hermes Mission Control</title>
@@ -1264,6 +1678,30 @@ class H(BaseHTTPRequestHandler):
             return self._json(health_payload(b["counts"]))
         if u.path.startswith("/api/spine/"):
             return self._spine(u, q)
+        if u.path in ("/api/pressure", "/api/addons") or \
+                u.path.endswith("/provenance"):
+            # Argon 1/2 routes: header-only, like the spine.
+            if "token" in q:
+                return self._json(
+                    {"ok": False,
+                     "error": "this route takes the token in the "
+                              "X-Bridge-Token header, never in the URL"},
+                    400)
+            got = self.headers.get("X-Bridge-Token") or ""
+            if not TOKEN or not _hmac.compare_digest(got, TOKEN):
+                return self._json({"ok": False, "error": "unauthorized"},
+                                  401)
+            if u.path == "/api/pressure":
+                return self._json({"ok": True, **pressure()})
+            if u.path == "/api/addons":
+                return self._json({"ok": True, **addons()})
+            parts = [x for x in u.path.split("/") if x]
+            if len(parts) == 6 and parts[:2] == ["api", "task"] \
+                    and parts[3] == "outputs":
+                code, payload = output_provenance(
+                    parts[2], unquote(parts[4]))
+                return self._json(payload, code)
+            return self._json({"ok": False, "error": "not found"}, 404)
         if not self._auth(q):
             return self._json({"ok": False, "error": "unauthorized"}, 401)
         if u.path == "/":
