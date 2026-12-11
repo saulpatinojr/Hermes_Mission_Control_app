@@ -52,7 +52,7 @@ final class DraftingFloorTests: XCTestCase {
             eventsLoaded: false)
         XCTAssertEqual(reviewOnly.level, .attention)
         XCTAssertEqual(reviewOnly.itemCount, 1)
-        XCTAssertEqual(reviewOnly.sentence, "1 thing is waiting on you.")
+        XCTAssertEqual(reviewOnly.sentence, "1 task is waiting on you.")
 
         let noExceptions = DraftingFloorException.derive(
             requests: [],
@@ -90,7 +90,7 @@ final class DraftingFloorTests: XCTestCase {
             events: [failure],
             eventsLoaded: true)
         XCTAssertEqual(loadedFailure.level, .trouble)
-        XCTAssertEqual(loadedFailure.sentence, "1 thing needs a closer look.")
+        XCTAssertEqual(loadedFailure.sentence, "1 task needs your attention.")
 
         let blockedFailure = DraftingFloorException.derive(
             requests: [task("blocked-failure", assignee: "storm", status: .blocked)],
