@@ -39,7 +39,9 @@ final class EventStreamTests: XCTestCase {
         var parser = SSEParser()
         XCTAssertTrue(parser.append("data: first\n").isEmpty)
         XCTAssertTrue(parser.append("not a field\n").isEmpty)
-        XCTAssertTrue(parser.append("\n").isEmpty)
+        XCTAssertEqual(
+            parser.append("\n"),
+            [SSEFrame(id: nil, event: nil, data: "first", retryMilliseconds: nil)])
         let malformedDataFrame = parser.append("data: {bad\n\n")
         XCTAssertEqual(malformedDataFrame.count, 1)
         XCTAssertEqual(malformedDataFrame.first?.data, "{bad")
