@@ -53,18 +53,6 @@ struct LivingOfficeView: View {
             eventsLoaded: eventsLoaded)
     }
 
-    private var triage: DraftingFloorTriage {
-        var details: [String: HermesTaskDetail] = [:]
-        for (taskID, detailState) in state.taskDetailStates {
-            if let detail = detailState.detail { details[taskID] = detail }
-        }
-        return DraftingFloorTriage.derive(
-            requests: state.requests,
-            events: eventsLoaded ? state.boardEvents : [],
-            eventsLoaded: eventsLoaded,
-            taskDetails: details)
-    }
-
     private var hasBoardSnapshot: Bool {
         state.source == .demo || state.fetchedAt != nil || !state.requests.isEmpty
     }
@@ -140,7 +128,7 @@ struct LivingOfficeView: View {
                     LivingOfficeAgentDetailSheet(occupant: occupant)
                         .environmentObject(state)
                 case .triage:
-                    DraftingFloorTriageSheet(items: triage.items)
+                    DraftingFloorTriageSheet()
                         .environmentObject(state)
                 case .inTray:
                     DraftingFloorInTraySheet(tasks: floor.unassignedTasks)

@@ -3,7 +3,23 @@ import SwiftUI
 struct DraftingFloorTriageSheet: View {
     @EnvironmentObject private var state: AppState
     @Environment(\.dismiss) private var dismiss
-    let items: [DraftingFloorTriageItem]
+
+    private var eventsLoaded: Bool {
+        state.source != .demo
+            && (state.notificationsFeed.status == .live || state.notificationsFeed.status == .cached)
+    }
+
+    private var items: [DraftingFloorTriageItem] {
+        var details: [String: HermesTaskDetail] = [:]
+        for (taskID, detailState) in state.taskDetailStates {
+            if let detail = detailState.detail { details[taskID] = detail }
+        }
+        return DraftingFloorTriage.derive(
+            requests: state.requests,
+            events: eventsLoaded ? state.boardEvents : [],
+            eventsLoaded: eventsLoaded,
+            taskDetails: details).items
+    }
 
     var body: some View {
         NavigationStack {
