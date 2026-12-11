@@ -96,6 +96,16 @@ behavior remains IMPLEMENTED BUT UNVERIFIED; version remains 0.1.0.
 
 The Argon increments were then carried in a single TestFlight release: release branch `4db1ec0`, iOS workflow #52 successful on Dec 11, 2026 — unsigned iOS build, iPhone and iPad unit tests, and visionOS build all successful, followed by successful iOS and visionOS archive and TestFlight upload steps. Upload success does not establish App Store Connect processing or TestFlight availability, which remain unverified; on-device behavior remains IMPLEMENTED BUT UNVERIFIED and version remains 0.1.0.
 
+A native performance increment (memoized derived state with revision
+caching, viewport isolation, publish guards, and shared date formatters,
+in `ios/`) landed in `7c0625b` with a one-line view-return correction in
+`8fc0676`. Verified green from the actual workflow runs on Dec 11, 2026:
+iOS #54 successful (unsigned iOS build, iPhone tests, iPad tests, and
+visionOS build all successful; TestFlight job skipped), CI #100
+successful, and CodeQL #148 successful. It is not in a TestFlight build;
+on-device performance remains IMPLEMENTED BUT UNVERIFIED; version remains
+0.1.0.
+
 ## Open items
 
 - **Owner validations:** iPad and Vision Pro TestFlight installs (iPhone install verified), plus S5-07 on-device control enablement once a build containing it is released; in-app Phase 2/3/4 checks;
