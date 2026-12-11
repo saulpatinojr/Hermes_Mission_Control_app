@@ -38,12 +38,18 @@ struct BoardTaskFilters: Equatable {
 }
 
 enum NativeBoardSearch {
-    static func filter(_ requests: [HermesRequest], using filters: BoardTaskFilters) -> [HermesRequest] {
+    static func filter(
+        _ requests: [HermesRequest],
+        using filters: BoardTaskFilters,
+        requestIndex: AgentRequestIndex? = nil
+    ) -> [HermesRequest] {
+        let index = requestIndex ?? AgentRequestIndex(requests: requests)
         let query = filters.query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return requests.filter { request in
-            if let status = filters.status, request.status != status { return false }
-            let canonical = AgentRoster.canonicalAssignee(request.assignee)
-            if let assignee = filters.assignee, canonical != assignee { return false }
+        return requests.enumerated().compactMap { position, request -> HermesRequest? in
+            let canonical = index.canonicalAssignee(at: position)
+                ?? AgentRoster.canonicalAssignee(request.assignee)
+            if let status = filters.status, request.status != status { return nil }
+            if let assignee = filters.assignee, canonical != assignee { return nil }
 
             let profile = AgentRoster.profile(callsign: canonical)
             if filters.team != .all {
@@ -55,10 +61,10 @@ enum NativeBoardSearch {
                 case .avengers: matchesTeam = team == "Avengers"
                 case .other: matchesTeam = team == nil
                 }
-                if !matchesTeam { return false }
+                if !matchesTeam { return nil }
             }
 
-            guard !query.isEmpty else { return true }
+            guard !query.isEmpty else { return request }
             let searchable = [
                 request.title,
                 request.assignee,
@@ -67,12 +73,16 @@ enum NativeBoardSearch {
             ]
             return searchable.contains {
                 $0.range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) != nil
-            }
+            } ? request : nil
         }
     }
 
-    static func agentOptions(_ requests: [HermesRequest]) -> [BoardAgentFilterOption] {
-        let names = Set(requests.map { AgentRoster.canonicalAssignee($0.assignee) })
+    static func agentOptions(
+        _ requests: [HermesRequest],
+        requestIndex: AgentRequestIndex? = nil
+    ) -> [BoardAgentFilterOption] {
+        let index = requestIndex ?? AgentRequestIndex(requests: requests)
+        let names = Set(index.requestsByCanonicalAssignee.keys)
         return names.map { name in
             let label: String
             if name == "unassigned" {
@@ -123,35 +133,124 @@ struct NativeBoardBrief: Equatable {
     }
 }
 
+struct NativeBoardStatusGroup: Equatable, Identifiable {
+    var status: HermesRequestStatus
+    var tasks: [HermesRequest]
+
+    var id: HermesRequestStatus { status }
+}
+
+struct NativeBoardScreenModel: Equatable {
+    var filteredRequests: [HermesRequest]
+    var groups: [NativeBoardStatusGroup]
+    var agentOptions: [BoardAgentFilterOption]
+    var brief: NativeBoardBrief
+
+    static func derive(
+        requests: [HermesRequest],
+        events: [HermesBoardEvent],
+        eventsAvailable: Bool,
+        filters: BoardTaskFilters
+    ) -> NativeBoardScreenModel {
+        let requestIndex = AgentRequestIndex(requests: requests)
+        let filtered = NativeBoardSearch.filter(
+            requests,
+            using: filters,
+            requestIndex: requestIndex)
+        var tasksByStatus: [HermesRequestStatus: [HermesRequest]] = [:]
+        for request in filtered {
+            tasksByStatus[request.status, default: []].append(request)
+        }
+        let groups = HermesRequestStatus.columnOrder.compactMap { status -> NativeBoardStatusGroup? in
+            let tasks = tasksByStatus[status] ?? []
+            return tasks.isEmpty ? nil : NativeBoardStatusGroup(status: status, tasks: tasks)
+        }
+        return NativeBoardScreenModel(
+            filteredRequests: filtered,
+            groups: groups,
+            agentOptions: NativeBoardSearch.agentOptions(requests, requestIndex: requestIndex),
+            brief: NativeBoardBrief.derive(
+                requests: requests,
+                events: events,
+                eventsAvailable: eventsAvailable))
+    }
+}
+
 struct AgentRecentWork: Equatable {
     var openTasks: [HermesRequest]
     var recentlyDone: [HermesRequest]
+
+    static let empty = AgentRecentWork(openTasks: [], recentlyDone: [])
 
     static func derive(
         profileName: String,
         requests: [HermesRequest],
         doneLimit: Int = 5
     ) -> AgentRecentWork {
-        let target = AgentRoster.canonicalAssignee(profileName)
-        let assigned = requests.filter {
-            AgentRoster.canonicalAssignee($0.assignee)
-                .localizedCaseInsensitiveCompare(target) == .orderedSame
-        }
-        let open = assigned.filter { $0.status != .done && $0.status != .archived }
-        let done = assigned
-            .filter { $0.status == .done }
-            .sorted(by: newestCreatedFirst)
-            .prefix(max(0, doneLimit))
-        return AgentRecentWork(openTasks: open, recentlyDone: Array(done))
+        derive(
+            profileName: profileName,
+            requestIndex: AgentRequestIndex(requests: requests),
+            doneLimit: doneLimit)
     }
 
-    private static func newestCreatedFirst(_ lhs: HermesRequest, _ rhs: HermesRequest) -> Bool {
-        switch (HumanTimeFormatter.date(from: lhs.createdAt), HumanTimeFormatter.date(from: rhs.createdAt)) {
-        case let (left?, right?): return left > right
-        case (_?, nil): return true
-        case (nil, _?): return false
-        case (nil, nil): return lhs.createdAt > rhs.createdAt
+    static func derive(
+        profileName: String,
+        requestIndex: AgentRequestIndex,
+        doneLimit: Int = 5
+    ) -> AgentRecentWork {
+        let target = AgentRoster.canonicalAssignee(profileName)
+        let assigned = requestIndex.requests(matchingCanonicalAssignee: target)
+        let open = assigned.filter { $0.status != .done && $0.status != .archived }
+        let datedDone: [(request: HermesRequest, date: Date?)] =
+            assigned.compactMap { request -> (request: HermesRequest, date: Date?)? in
+                guard request.status == .done else { return nil }
+                return (request: request, date: HumanTimeFormatter.date(from: request.createdAt))
+            }
+        let done = datedDone.sorted { left, right in
+            if let leftDate = left.date, let rightDate = right.date {
+                return leftDate > rightDate
+            }
+            if left.date != nil && right.date == nil { return true }
+            if left.date == nil && right.date != nil { return false }
+            if left.request.createdAt != right.request.createdAt {
+                return left.request.createdAt > right.request.createdAt
+            }
+            return false
+        }.prefix(max(0, doneLimit)).map(\.request)
+        return AgentRecentWork(openTasks: open, recentlyDone: Array(done))
+    }
+}
+
+struct AgentRosterScreenModel: Equatable {
+    var cards: [AgentRosterCard]
+    var recentWorkByCardID: [String: AgentRecentWork]
+    var requestIndex: AgentRequestIndex
+
+    func recentWork(for card: AgentRosterCard) -> AgentRecentWork {
+        recentWorkByCardID[card.id] ?? .empty
+    }
+
+    static func derive(
+        agents: [HermesAgent],
+        requests: [HermesRequest],
+        isDemo: Bool
+    ) -> AgentRosterScreenModel {
+        let requestIndex = AgentRequestIndex(requests: requests)
+        let cards = AgentRoster.makeCards(
+            agents: agents,
+            requestIndex: requestIndex,
+            isDemo: isDemo)
+        var recentWork: [String: AgentRecentWork] = [:]
+        for card in cards where recentWork[card.id] == nil {
+            let profileName = card.callsign ?? card.displayName
+            recentWork[card.id] = AgentRecentWork.derive(
+                profileName: profileName,
+                requestIndex: requestIndex)
         }
+        return AgentRosterScreenModel(
+            cards: cards,
+            recentWorkByCardID: recentWork,
+            requestIndex: requestIndex)
     }
 }
 
@@ -162,10 +261,11 @@ enum NativeBoardShareSummary {
         requests: [HermesRequest],
         events: [HermesBoardEvent],
         eventsAvailable: Bool,
+        brief: NativeBoardBrief? = nil,
         now: Date = Date(),
         timeZone: TimeZone = .current
     ) -> String {
-        let brief = NativeBoardBrief.derive(
+        let boardBrief = brief ?? NativeBoardBrief.derive(
             requests: requests,
             events: events,
             eventsAvailable: eventsAvailable)
@@ -173,25 +273,25 @@ enum NativeBoardShareSummary {
         var lines = [
             "Mission Control status",
             "\(environmentName) · \(connection.label)",
-            needsLine(brief.needsAttentionCount),
+            needsLine(boardBrief.needsAttentionCount),
             doneLine(doneCount),
         ]
 
-        if brief.runningTasks.isEmpty {
+        if boardBrief.runningTasks.isEmpty {
             lines.append("Running now: no running tasks.")
         } else {
             lines.append("Running now:")
-            lines.append(contentsOf: brief.runningTasks.map { task in
+            lines.append(contentsOf: boardBrief.runningTasks.map { task in
                 "\(NativeHumanCopy.assigneeDisplayName(task.assignee)) is working on “\(task.title)”."
             })
         }
 
         if eventsAvailable {
-            lines.append("Recent finishes from the latest \(brief.loadedEventCount) events loaded:")
-            if brief.recentlyFinished.isEmpty {
+            lines.append("Recent finishes from the latest \(boardBrief.loadedEventCount) events loaded:")
+            if boardBrief.recentlyFinished.isEmpty {
                 lines.append("No finished tasks appear in those loaded events.")
             } else {
-                lines.append(contentsOf: brief.recentlyFinished.map {
+                lines.append(contentsOf: boardBrief.recentlyFinished.map {
                     "Finished “\($0.taskTitle)” \(HumanTimeFormatter.label($0.createdAt, relativeTo: now, timeZone: timeZone))."
                 })
             }

@@ -1,6 +1,21 @@
 import Foundation
 
 enum HumanTimeFormatter {
+    private static let formatterLock = NSLock()
+    private static let fractionalISOFormatter: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter
+    }()
+    private static let standardISOFormatter: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter
+    }()
+    private static var dateFormatters: [String: DateFormatter] = [:]
+
     static func label(
         _ rawValue: String?,
         relativeTo now: Date = Date(),
@@ -56,16 +71,10 @@ enum HumanTimeFormatter {
             return Date(timeIntervalSince1970: seconds)
         }
 
-        for options: ISO8601DateFormatter.Options in [
-            [.withInternetDateTime, .withFractionalSeconds],
-            [.withInternetDateTime],
-        ] {
-            let formatter = ISO8601DateFormatter()
-            formatter.timeZone = TimeZone(secondsFromGMT: 0)
-            formatter.formatOptions = options
-            if let date = formatter.date(from: value) { return date }
-        }
-        return nil
+        formatterLock.lock()
+        defer { formatterLock.unlock() }
+        return standardISOFormatter.date(from: value)
+            ?? fractionalISOFormatter.date(from: value)
     }
 
     private static func plural(_ count: Int, unit: String) -> String {
@@ -77,10 +86,20 @@ enum HumanTimeFormatter {
     }
 
     private static func formatted(_ date: Date, format: String, timeZone: TimeZone) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = timeZone
-        formatter.dateFormat = format
+        let key = "\(format)|\(timeZone.identifier)"
+        formatterLock.lock()
+        defer { formatterLock.unlock() }
+        let formatter: DateFormatter
+        if let cached = dateFormatters[key] {
+            formatter = cached
+        } else {
+            let created = DateFormatter()
+            created.locale = Locale(identifier: "en_US_POSIX")
+            created.timeZone = timeZone
+            created.dateFormat = format
+            dateFormatters[key] = created
+            formatter = created
+        }
         return formatter.string(from: date)
     }
 }

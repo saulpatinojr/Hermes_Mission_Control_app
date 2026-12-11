@@ -107,17 +107,25 @@ struct LivingOfficeSnapshot: Equatable {
         cards: [AgentRosterCard],
         requests: [HermesRequest]
     ) -> LivingOfficeSnapshot {
-        let uniqueRequests = uniqueRequestsByID(requests)
+        derive(cards: cards, requestIndex: AgentRequestIndex(requests: requests))
+    }
+
+    static func derive(
+        cards: [AgentRosterCard],
+        requestIndex: AgentRequestIndex
+    ) -> LivingOfficeSnapshot {
+        let uniqueRequests = uniqueRequestsByID(requestIndex.requests)
+        var requestsByAssignee: [String: [HermesRequest]] = [:]
+        for request in uniqueRequests {
+            requestsByAssignee[requestIndex.canonicalAssignee(for: request), default: []].append(request)
+        }
         var seenCardIDs = Set<String>()
         let uniqueCards = cards.filter { seenCardIDs.insert($0.id).inserted }
 
         let occupants = uniqueCards.map { card -> LivingOfficeOccupant in
             let profileName = card.callsign ?? card.displayName
             let assignee = AgentRoster.canonicalAssignee(profileName)
-            let tasks = uniqueRequests.filter {
-                AgentRoster.canonicalAssignee($0.assignee) == assignee
-                    && $0.status != .archived
-            }
+            let tasks = (requestsByAssignee[assignee] ?? []).filter { $0.status != .archived }
             let counts = LivingOfficeTaskCounts(tasks: tasks)
             let (state, representativeTask) = stateAndTask(for: tasks)
             return LivingOfficeOccupant(
@@ -146,9 +154,8 @@ struct LivingOfficeSnapshot: Equatable {
         }
 
         let alsoHere = occupants.filter(\.isAlsoHere)
-        let unassignedActiveCount = uniqueRequests.filter {
-            AgentRoster.canonicalAssignee($0.assignee) == "unassigned"
-                && isActive($0.status)
+        let unassignedActiveCount = (requestsByAssignee["unassigned"] ?? []).filter {
+            isActive($0.status)
         }.count
 
         return LivingOfficeSnapshot(
@@ -163,9 +170,19 @@ struct LivingOfficeSnapshot: Equatable {
         return requests.filter { seenIDs.insert($0.id).inserted }
     }
 
+    private struct DatedRequest {
+        var request: HermesRequest
+        var date: Date?
+    }
+
     private static func stateAndTask(
         for tasks: [HermesRequest]
     ) -> (LivingOfficeState, HermesRequest?) {
+        let datedTasks = tasks.map { request in
+            DatedRequest(
+                request: request,
+                date: HumanTimeFormatter.date(from: request.createdAt))
+        }
         let tiers: [(LivingOfficeState, (HermesRequestStatus) -> Bool, Bool)] = [
             (.running, { $0 == .running }, false),
             (.blocked, { $0 == .blocked }, false),
@@ -174,29 +191,29 @@ struct LivingOfficeSnapshot: Equatable {
             (.doneForNow, { $0 == .done }, true),
         ]
         for (state, matches, newestFirst) in tiers {
-            let inTier = tasks.filter { matches($0.status) }
+            let inTier = datedTasks.filter { matches($0.request.status) }
             if let task = inTier.sorted(by: {
                 Self.representativeOrder($0, $1, newestFirst: newestFirst)
             }).first {
-                return (state, task)
+                return (state, task.request)
             }
         }
         return (.idle, nil)
     }
 
     private static func representativeOrder(
-        _ left: HermesRequest,
-        _ right: HermesRequest,
+        _ left: DatedRequest,
+        _ right: DatedRequest,
         newestFirst: Bool
     ) -> Bool {
-        let leftDate = HumanTimeFormatter.date(from: left.createdAt)
-        let rightDate = HumanTimeFormatter.date(from: right.createdAt)
+        let leftDate = left.date
+        let rightDate = right.date
         if let leftDate, let rightDate, leftDate != rightDate {
             return newestFirst ? leftDate > rightDate : leftDate < rightDate
         }
         if leftDate != nil && rightDate == nil { return true }
         if leftDate == nil && rightDate != nil { return false }
-        return left.id.localizedCaseInsensitiveCompare(right.id) == .orderedAscending
+        return left.request.id.localizedCaseInsensitiveCompare(right.request.id) == .orderedAscending
     }
 
     private static func isQueued(_ status: HermesRequestStatus) -> Bool {
@@ -226,23 +243,26 @@ struct LivingOfficePulse: Equatable {
         events: [HermesBoardEvent],
         outputs: [HermesOutput],
         eventsLoaded: Bool,
-        outputsLoaded: Bool
+        outputsLoaded: Bool,
+        attention: InsightNeedsAttention? = nil,
+        requestIndex: AgentRequestIndex? = nil
     ) -> LivingOfficePulse {
         var seenRequestIDs = Set<String>()
         let uniqueRequests = requests.filter { seenRequestIDs.insert($0.id).inserted }
-        let attention = NativeInsights.needsAttention(requests: uniqueRequests, events: events)
+        let sharedAttention = attention ?? NativeInsights.needsAttention(requests: uniqueRequests, events: events)
+        let index = requestIndex ?? AgentRequestIndex(requests: requests)
         var seenWaitingIDs = Set<String>()
-        let waitingTasks = (attention.blocked + attention.review).filter {
+        let waitingTasks = (sharedAttention.blocked + sharedAttention.review).filter {
             seenWaitingIDs.insert($0.id).inserted
         }
-        let approvalRequiredTaskIDs = Set(attention.approvalRequired.map(\.id))
+        let approvalRequiredTaskIDs = Set(sharedAttention.approvalRequired.map(\.id))
 
         return LivingOfficePulse(
             runningTasks: uniqueRequests.filter { $0.status == .running },
             waitingTasks: waitingTasks,
             approvalRequiredTaskIDs: approvalRequiredTaskIDs,
             unassignedActiveCount: uniqueRequests.filter {
-                AgentRoster.canonicalAssignee($0.assignee) == "unassigned"
+                index.canonicalAssignee(for: $0) == "unassigned"
                     && $0.status != .done
                     && $0.status != .archived
             }.count,
@@ -260,14 +280,17 @@ struct LivingOfficePulse: Equatable {
     private static func latestOutputs(_ outputs: [HermesOutput]) -> [HermesOutput] {
         var seenIDs = Set<String>()
         let uniqueOutputs = outputs.filter { seenIDs.insert($0.id).inserted }
-        return uniqueOutputs.sorted { left, right in
-            let leftDate = HumanTimeFormatter.date(from: left.createdAt)
-            let rightDate = HumanTimeFormatter.date(from: right.createdAt)
-            if let leftDate, let rightDate, leftDate != rightDate { return leftDate > rightDate }
-            if leftDate != nil && rightDate == nil { return true }
-            if leftDate == nil && rightDate != nil { return false }
-            return left.id.localizedCaseInsensitiveCompare(right.id) == .orderedAscending
+        let datedOutputs: [(output: HermesOutput, date: Date?)] = uniqueOutputs.map { output in
+            (output: output, date: HumanTimeFormatter.date(from: output.createdAt))
         }
+        return datedOutputs.sorted { left, right in
+            if let leftDate = left.date, let rightDate = right.date, leftDate != rightDate {
+                return leftDate > rightDate
+            }
+            if left.date != nil && right.date == nil { return true }
+            if left.date == nil && right.date != nil { return false }
+            return left.output.id.localizedCaseInsensitiveCompare(right.output.id) == .orderedAscending
+        }.map(\.output)
     }
 }
 

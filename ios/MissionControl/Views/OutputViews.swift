@@ -60,7 +60,7 @@ struct OutputsView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
-                        Task { await state.loadBoardOutputs() }
+                        Task { await state.loadBoardOutputs(force: true) }
                     } label: {
                         Image(systemName: "arrow.clockwise")
                     }
@@ -74,7 +74,7 @@ struct OutputsView: View {
             .onChange(of: state.capabilities.outputs.list) { _, _ in
                 Task { await state.loadBoardOutputs() }
             }
-            .refreshable { await state.loadBoardOutputs() }
+            .refreshable { await state.loadBoardOutputs(force: true) }
         }
     }
 }

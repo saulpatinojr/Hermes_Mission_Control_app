@@ -282,7 +282,17 @@ struct OfficeDocumentPlacement: Equatable {
         let uniqueOutputs = outputs.filter {
             seenOutputKeys.insert("\($0.taskId.utf8.count):\($0.taskId)\($0.id)").inserted
         }
-        let sortedOutputs = uniqueOutputs.sorted(by: outputOrder)
+        let datedOutputs: [(output: HermesOutput, date: Date?)] = uniqueOutputs.map { output in
+            (output: output, date: HumanTimeFormatter.date(from: output.createdAt))
+        }
+        let sortedOutputs = datedOutputs.sorted { left, right in
+            if let leftDate = left.date, let rightDate = right.date, leftDate != rightDate {
+                return leftDate > rightDate
+            }
+            if left.date != nil && right.date == nil { return true }
+            if left.date == nil && right.date != nil { return false }
+            return left.output.id.localizedCaseInsensitiveCompare(right.output.id) == .orderedAscending
+        }.map(\.output)
         var grouped: [String: [HermesOutput]] = [:]
         var inTray: [HermesOutput] = []
         for output in sortedOutputs {
@@ -304,14 +314,6 @@ struct OfficeDocumentPlacement: Equatable {
         return OfficeDocumentPlacement(byOccupantID: stacks, inTray: inTray)
     }
 
-    private static func outputOrder(_ left: HermesOutput, _ right: HermesOutput) -> Bool {
-        let leftDate = HumanTimeFormatter.date(from: left.createdAt)
-        let rightDate = HumanTimeFormatter.date(from: right.createdAt)
-        if let leftDate, let rightDate, leftDate != rightDate { return leftDate > rightDate }
-        if leftDate != nil && rightDate == nil { return true }
-        if leftDate == nil && rightDate != nil { return false }
-        return left.id.localizedCaseInsensitiveCompare(right.id) == .orderedAscending
-    }
 }
 
 private extension HermesOutputKind {

@@ -19,8 +19,10 @@ struct DraftingFloorSnapshot: Equatable {
 
     static func derive(
         office: LivingOfficeSnapshot,
-        requests: [HermesRequest]
+        requests: [HermesRequest],
+        requestIndex: AgentRequestIndex? = nil
     ) -> DraftingFloorSnapshot {
+        let index = requestIndex ?? AgentRequestIndex(requests: requests)
         let orchestrator = office.occupants.first { Self.isOrchestrator($0) }
         let regularOccupants = office.occupants.filter { !Self.isOrchestrator($0) }
         var teamNames: [String] = []
@@ -61,7 +63,7 @@ struct DraftingFloorSnapshot: Equatable {
         var seenTaskIDs = Set<String>()
         let unassignedTasks = requests.filter { task in
             guard seenTaskIDs.insert(task.id).inserted else { return false }
-            return AgentRoster.canonicalAssignee(task.assignee) == "unassigned"
+            return index.canonicalAssignee(for: task) == "unassigned"
                 && task.status != .done
                 && task.status != .archived
         }
@@ -106,19 +108,20 @@ struct DraftingFloorException: Equatable {
     static func derive(
         requests: [HermesRequest],
         events: [HermesBoardEvent],
-        eventsLoaded: Bool
+        eventsLoaded: Bool,
+        attention: InsightNeedsAttention? = nil
     ) -> DraftingFloorException {
         var seenIDs = Set<String>()
         let uniqueRequests = requests.filter { seenIDs.insert($0.id).inserted }
-        let attention = NativeInsights.needsAttention(
+        let sharedAttention = attention ?? NativeInsights.needsAttention(
             requests: uniqueRequests,
             events: eventsLoaded ? events : [])
         let currentByID = Dictionary(
             uniqueRequests.map { ($0.id, $0) },
             uniquingKeysWith: { first, _ in first })
-        var troubleIDs = Set(attention.approvalRequired.map(\.id))
+        var troubleIDs = Set(sharedAttention.approvalRequired.map(\.id))
         if eventsLoaded {
-            for event in attention.terminalFailures {
+            for event in sharedAttention.terminalFailures {
                 guard let task = currentByID[event.taskId],
                       task.status != .running,
                       task.status != .done,
@@ -133,7 +136,7 @@ struct DraftingFloorException: Equatable {
                 itemCount: troubleCount,
                 sentence: "\(troubleCount) \(troubleCount == 1 ? "thing needs" : "things need") a closer look.")
         }
-        let attentionIDs = Set(attention.blocked.map(\.id) + attention.review.map(\.id))
+        let attentionIDs = Set(sharedAttention.blocked.map(\.id) + sharedAttention.review.map(\.id))
         let attentionCount = attentionIDs.count
         if attentionCount > 0 {
             return DraftingFloorException(

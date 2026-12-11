@@ -9,34 +9,18 @@ struct BoardView: View {
     @State private var writeForm: NativeWriteForm?
     @State private var filters = BoardTaskFilters()
 
-    private var grouped: [(status: HermesRequestStatus, tasks: [HermesRequest])] {
-        HermesRequestStatus.columnOrder.compactMap { status in
-            let tasks = filteredRequests.filter { $0.status == status }
-            return tasks.isEmpty ? nil : (status: status, tasks: tasks)
-        }
-    }
-
-    private var filteredRequests: [HermesRequest] {
-        NativeBoardSearch.filter(state.requests, using: filters)
-    }
-
-    private var shareSummary: String {
+    private func shareSummary(_ model: NativeBoardScreenModel) -> String {
         NativeBoardShareSummary.make(
             environmentName: state.source == .demo ? "Demo data" : state.activeEnvironmentName,
             connection: state.connection,
             requests: state.requests,
             events: state.boardEvents,
-            eventsAvailable: eventsAreAvailable)
-    }
-
-    private var eventsAreAvailable: Bool {
-        switch state.notificationsFeed.status {
-        case .live, .cached, .demo: true
-        case .offline, .capabilityOff: false
-        }
+            eventsAvailable: model.brief.eventsAvailable,
+            brief: model.brief)
     }
 
     var body: some View {
+        let model = state.boardScreenModel(filters: filters)
         NavigationStack {
             List {
                 Section {
@@ -94,7 +78,7 @@ struct BoardView: View {
 
                 if state.connection == .live || state.connection == .cached || state.source == .demo {
                     Section("What needs you · What changed") {
-                        BoardBriefView(eventsAvailable: eventsAreAvailable)
+                        BoardBriefView(brief: model.brief)
                     }
                 }
 
@@ -117,10 +101,10 @@ struct BoardView: View {
                     }
                     HStack(spacing: 10) {
                         filterMenu(
-                            title: filters.assignee.map(agentLabel) ?? "All agents",
+                            title: filters.assignee.map { agentLabel($0, options: model.agentOptions) } ?? "All agents",
                             systemImage: "person.crop.circle") {
                                 Button("All agents") { filters.assignee = nil }
-                                ForEach(NativeBoardSearch.agentOptions(state.requests)) { option in
+                                ForEach(model.agentOptions) { option in
                                     Button(option.label) { filters.assignee = option.id }
                                 }
                             }
@@ -131,7 +115,7 @@ struct BoardView: View {
                     }
                 }
 
-                if filteredRequests.isEmpty {
+                if model.filteredRequests.isEmpty {
                     Section {
                         Text(filters.hasFilters
                              ? "Nothing matches that yet."
@@ -143,7 +127,7 @@ struct BoardView: View {
                     }
                 }
 
-                ForEach(grouped, id: \.status) { group in
+                ForEach(model.groups) { group in
                     Section("\(group.status.label) · \(group.tasks.count)") {
                         ForEach(group.tasks) { task in
                             NavigationLink(destination: RequestDetailView(task: task)) {
@@ -178,7 +162,7 @@ struct BoardView: View {
             }
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    ShareLink(item: shareSummary) {
+                    ShareLink(item: shareSummary(model)) {
                         Image(systemName: "square.and.arrow.up")
                     }
                     .accessibilityLabel("Share board status")
@@ -216,8 +200,8 @@ struct BoardView: View {
         state.connection.semanticTint
     }
 
-    private func agentLabel(_ id: String) -> String {
-        NativeBoardSearch.agentOptions(state.requests).first { $0.id == id }?.label ?? id.capitalized
+    private func agentLabel(_ id: String, options: [BoardAgentFilterOption]) -> String {
+        options.first { $0.id == id }?.label ?? id.capitalized
     }
 
     private func filterMenu<Content: View>(
@@ -234,15 +218,7 @@ struct BoardView: View {
 }
 
 private struct BoardBriefView: View {
-    @EnvironmentObject private var state: AppState
-    let eventsAvailable: Bool
-
-    private var brief: NativeBoardBrief {
-        NativeBoardBrief.derive(
-            requests: state.requests,
-            events: state.boardEvents,
-            eventsAvailable: eventsAvailable)
-    }
+    let brief: NativeBoardBrief
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -258,7 +234,7 @@ private struct BoardBriefView: View {
                     Text("\(NativeHumanCopy.assigneeDisplayName(task.assignee)) is working on “\(task.title)”.")
                         .font(.subheadline)
                 }
-                if !eventsAvailable && brief.needsAttentionCount == 0 && brief.runningTasks.isEmpty {
+                if !brief.eventsAvailable && brief.needsAttentionCount == 0 && brief.runningTasks.isEmpty {
                     Text("No blocked, review, or running tasks are on this board. Recent changes aren't available.")
                         .font(.subheadline)
                 }

@@ -60,10 +60,13 @@ struct NativeWorkloadSnapshot: Equatable {
     static func derive(
         requests: [HermesRequest],
         events: [HermesBoardEvent],
-        eventsLoaded: Bool
+        eventsLoaded: Bool,
+        attention: InsightNeedsAttention? = nil,
+        requestIndex: AgentRequestIndex? = nil
     ) -> NativeWorkloadSnapshot {
         var seenRequestIDs = Set<String>()
         let uniqueRequests = requests.filter { seenRequestIDs.insert($0.id).inserted }
+        let index = requestIndex ?? AgentRequestIndex(requests: requests)
         let active = uniqueRequests.filter {
             $0.status != .done && $0.status != .archived
         }
@@ -74,19 +77,19 @@ struct NativeWorkloadSnapshot: Equatable {
         let stuck = uniqueRequests.filter { $0.status == .blocked }
         let review = uniqueRequests.filter { $0.status == .review }
         let unassigned = active.filter {
-            AgentRoster.canonicalAssignee($0.assignee).caseInsensitiveCompare("unassigned") == .orderedSame
+            index.canonicalAssignee(for: $0).caseInsensitiveCompare("unassigned") == .orderedSame
         }
 
-        let attention = NativeInsights.needsAttention(
+        let sharedAttention = attention ?? NativeInsights.needsAttention(
             requests: uniqueRequests,
             events: eventsLoaded ? events : [])
-        let approvalIDs = Set(attention.approvalRequired.map(\.id))
+        let approvalIDs = Set(sharedAttention.approvalRequired.map(\.id))
         let currentByID = Dictionary(
             uniqueRequests.map { ($0.id, $0) },
             uniquingKeysWith: { first, _ in first })
         var stoppedIDs = Set<String>()
         if eventsLoaded {
-            for event in attention.terminalFailures {
+            for event in sharedAttention.terminalFailures {
                 guard let current = currentByID[event.taskId],
                       current.status != .running,
                       current.status != .done,

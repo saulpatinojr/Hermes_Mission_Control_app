@@ -92,13 +92,35 @@ struct NativeLocalFeatureStore {
               preferences(environmentID: environmentID).frequentlyOpenedEnabled,
               !timestamp.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
 
-        var current = records(environmentID: environmentID)
+        let current = records(environmentID: environmentID)
+        _ = recordFocus(
+            target,
+            environmentID: environmentID,
+            at: timestamp,
+            isEnabled: true,
+            currentRecords: current)
+    }
+
+    func recordFocus(
+        _ target: NativeFocusTarget,
+        environmentID: String,
+        at timestamp: String,
+        isEnabled: Bool,
+        currentRecords: [String: NativeFocusRecord]
+    ) -> [String: NativeFocusRecord]? {
+        guard isEnabled,
+              !environmentID.isEmpty,
+              !target.id.isEmpty,
+              !timestamp.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+
+        var current = currentRecords
         let previousCount = max(0, current[target.storageKey]?.count ?? 0)
         current[target.storageKey] = NativeFocusRecord(
             count: previousCount < Int.max ? previousCount + 1 : previousCount,
             lastFocusedAt: timestamp)
-        guard let data = try? JSONEncoder().encode(NativeFocusHistory(records: current)) else { return }
+        guard let data = try? JSONEncoder().encode(NativeFocusHistory(records: current)) else { return nil }
         defaults.set(data, forKey: Self.focusHistoryKey(environmentID: environmentID))
+        return current
     }
 
     func removeEnvironmentData(environmentID: String) {
