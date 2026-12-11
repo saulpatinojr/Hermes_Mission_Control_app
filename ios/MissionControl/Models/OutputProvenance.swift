@@ -182,10 +182,11 @@ struct OutputProvenanceSummary: Equatable {
             badges.append("Run recorded")
         }
         if HumanTimeFormatter.date(from: output.createdAt) != nil {
-            badges.append("Created \(HumanTimeFormatter.label(
+            let createdLabel: String = HumanTimeFormatter.label(
                 output.createdAt,
                 relativeTo: now,
-                timeZone: timeZone))")
+                timeZone: timeZone)
+            badges.append("Created \(createdLabel)")
         }
         badges.append(output.kind.humanLabel)
         if let size = output.size ?? provenance?.size {

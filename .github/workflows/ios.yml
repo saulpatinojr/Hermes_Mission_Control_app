@@ -52,12 +52,30 @@ jobs:
 
       - name: Build for the iOS Simulator (unsigned)
         run: |
+          set +e
           set -o pipefail
+          LOG_FILE="$RUNNER_TEMP/xcodebuild-ios-build.log"
           xcodebuild build \
             -project MissionControl.xcodeproj \
             -scheme MissionControl \
             -destination 'generic/platform=iOS Simulator' \
-            CODE_SIGNING_ALLOWED=NO
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee "$LOG_FILE"
+          XCODE_STATUS=${PIPESTATUS[0]}
+          set -e
+          if [ "$XCODE_STATUS" -ne 0 ]; then
+            awk '/error:/ || /XCTAssert/ || /Test Case .* failed/ || /Test Suite .* failed/ || /Executed .* with .* failures/ {
+              if (shown < 30) { print; shown++ }
+            }' "$LOG_FILE" | sed -E 's#^.*[/]ios/#ios/#' | while IFS= read -r line; do
+              line="${line//'%'/'%25'}"
+              line="${line//$'\r'/'%0D'}"
+              line="${line//$'\n'/'%0A'}"
+              printf '::error::%s\n' "$line"
+            done
+            if ! grep -Eq 'error:|XCTAssert|Test Case .* failed|Test Suite .* failed|Executed .* with .* failures' "$LOG_FILE"; then
+              echo "::error::xcodebuild failed with exit code $XCODE_STATUS; see the step output."
+            fi
+            exit "$XCODE_STATUS"
+          fi
 
       - name: Run unit tests on an iPhone simulator (unsigned)
         run: |
@@ -67,11 +85,29 @@ jobs:
             echo "No available iPhone simulator was found." >&2
             exit 1
           fi
+          set +e
+          LOG_FILE="$RUNNER_TEMP/xcodebuild-iphone-tests.log"
           xcodebuild test \
             -project MissionControl.xcodeproj \
             -scheme MissionControl \
             -destination "id=$UDID" \
-            CODE_SIGNING_ALLOWED=NO
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee "$LOG_FILE"
+          XCODE_STATUS=${PIPESTATUS[0]}
+          set -e
+          if [ "$XCODE_STATUS" -ne 0 ]; then
+            awk '/error:/ || /XCTAssert/ || /Test Case .* failed/ || /Test Suite .* failed/ || /Executed .* with .* failures/ {
+              if (shown < 30) { print; shown++ }
+            }' "$LOG_FILE" | sed -E 's#^.*[/]ios/#ios/#' | while IFS= read -r line; do
+              line="${line//'%'/'%25'}"
+              line="${line//$'\r'/'%0D'}"
+              line="${line//$'\n'/'%0A'}"
+              printf '::error::%s\n' "$line"
+            done
+            if ! grep -Eq 'error:|XCTAssert|Test Case .* failed|Test Suite .* failed|Executed .* with .* failures' "$LOG_FILE"; then
+              echo "::error::xcodebuild failed with exit code $XCODE_STATUS; see the step output."
+            fi
+            exit "$XCODE_STATUS"
+          fi
 
       - name: Run unit tests on an iPad simulator (unsigned)
         run: |
@@ -81,20 +117,56 @@ jobs:
             echo "No available iPad simulator was found." >&2
             exit 1
           fi
+          set +e
+          LOG_FILE="$RUNNER_TEMP/xcodebuild-ipad-tests.log"
           xcodebuild test \
             -project MissionControl.xcodeproj \
             -scheme MissionControl \
             -destination "id=$UDID" \
-            CODE_SIGNING_ALLOWED=NO
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee "$LOG_FILE"
+          XCODE_STATUS=${PIPESTATUS[0]}
+          set -e
+          if [ "$XCODE_STATUS" -ne 0 ]; then
+            awk '/error:/ || /XCTAssert/ || /Test Case .* failed/ || /Test Suite .* failed/ || /Executed .* with .* failures/ {
+              if (shown < 30) { print; shown++ }
+            }' "$LOG_FILE" | sed -E 's#^.*[/]ios/#ios/#' | while IFS= read -r line; do
+              line="${line//'%'/'%25'}"
+              line="${line//$'\r'/'%0D'}"
+              line="${line//$'\n'/'%0A'}"
+              printf '::error::%s\n' "$line"
+            done
+            if ! grep -Eq 'error:|XCTAssert|Test Case .* failed|Test Suite .* failed|Executed .* with .* failures' "$LOG_FILE"; then
+              echo "::error::xcodebuild failed with exit code $XCODE_STATUS; see the step output."
+            fi
+            exit "$XCODE_STATUS"
+          fi
 
       - name: Build for the visionOS Simulator (unsigned)
         run: |
+          set +e
           set -o pipefail
+          LOG_FILE="$RUNNER_TEMP/xcodebuild-visionos-build.log"
           xcodebuild build \
             -project MissionControl.xcodeproj \
             -scheme MissionControlVision \
             -destination 'generic/platform=visionOS Simulator' \
-            CODE_SIGNING_ALLOWED=NO
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee "$LOG_FILE"
+          XCODE_STATUS=${PIPESTATUS[0]}
+          set -e
+          if [ "$XCODE_STATUS" -ne 0 ]; then
+            awk '/error:/ || /XCTAssert/ || /Test Case .* failed/ || /Test Suite .* failed/ || /Executed .* with .* failures/ {
+              if (shown < 30) { print; shown++ }
+            }' "$LOG_FILE" | sed -E 's#^.*[/]ios/#ios/#' | while IFS= read -r line; do
+              line="${line//'%'/'%25'}"
+              line="${line//$'\r'/'%0D'}"
+              line="${line//$'\n'/'%0A'}"
+              printf '::error::%s\n' "$line"
+            done
+            if ! grep -Eq 'error:|XCTAssert|Test Case .* failed|Test Suite .* failed|Executed .* with .* failures' "$LOG_FILE"; then
+              echo "::error::xcodebuild failed with exit code $XCODE_STATUS; see the step output."
+            fi
+            exit "$XCODE_STATUS"
+          fi
 
   testflight:
     name: Archive and upload to TestFlight (manual signing)
