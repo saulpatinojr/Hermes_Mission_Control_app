@@ -7,8 +7,10 @@ struct LivingOfficeTeamArea: View {
     let isDemo: Bool
     let isListMode: Bool
     let focusedOccupantID: String?
+    let documentStacks: [String: OfficeDocumentStack]
     let onSelect: (LivingOfficeOccupant) -> Void
     let onNeedsAttention: () -> Void
+    let onSelectDocument: (HermesOutput) -> Void
 
     private var deskColumns: [GridItem] {
         [GridItem(.adaptive(minimum: 140), spacing: 12)]
@@ -64,8 +66,10 @@ struct LivingOfficeTeamArea: View {
             reduceMotion: reducedMotion,
             isDemo: isDemo,
             isDimmed: focusedOccupantID != nil && focusedOccupantID != occupant.id,
+            documentStack: documentStacks[occupant.id],
             action: { onSelect(occupant) },
-            onNeedsAttention: onNeedsAttention)
+            onNeedsAttention: onNeedsAttention,
+            onSelectDocument: onSelectDocument)
     }
 }
 
@@ -74,8 +78,10 @@ struct LivingOfficeDesk: View {
     let reduceMotion: Bool
     let isDemo: Bool
     let isDimmed: Bool
+    let documentStack: OfficeDocumentStack?
     let action: () -> Void
     let onNeedsAttention: () -> Void
+    let onSelectDocument: (HermesOutput) -> Void
     @State private var bobbing = false
 
     private var shouldAnimate: Bool {
@@ -113,6 +119,10 @@ struct LivingOfficeDesk: View {
                     .contentShape(RoundedRectangle(cornerRadius: 14))
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(accessibleDescription)
+            .accessibilityAction(named: Text("Show tasks waiting on you")) {
+                onNeedsAttention()
+            }
 
             if occupant.state == .blocked {
                 Button(action: onNeedsAttention) {
@@ -125,18 +135,14 @@ struct LivingOfficeDesk: View {
                 .buttonStyle(.plain)
                 .accessibilityHidden(true)
             }
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(accessibleDescription)
-        .accessibilityAddTraits(.isButton)
-        .accessibilityAction {
-            action()
-        }
-        .accessibilityAction(named: Text("Open agent details")) {
-            action()
-        }
-        .accessibilityAction(named: Text("Show tasks waiting on you")) {
-            onNeedsAttention()
+
+            if let documentStack {
+                OfficeDocumentMarkerList(
+                    title: "Documents",
+                    outputs: documentStack.outputs,
+                    remainingCount: documentStack.remainingCount,
+                    onSelect: onSelectDocument)
+            }
         }
         .opacity(isDimmed ? 0.38 : 1)
         .onAppear { bobbing = shouldAnimate }

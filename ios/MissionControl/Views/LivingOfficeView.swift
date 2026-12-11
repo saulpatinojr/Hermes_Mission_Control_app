@@ -46,6 +46,22 @@ struct LivingOfficeView: View {
             outputsLoaded: outputsLoaded)
     }
 
+    private var workload: NativeWorkloadSnapshot {
+        NativeWorkloadSnapshot.derive(
+            requests: state.requests,
+            events: eventsLoaded ? state.boardEvents : [],
+            eventsLoaded: eventsLoaded)
+    }
+
+    private var documentPlacement: OfficeDocumentPlacement {
+        OfficeDocumentPlacement.derive(
+            outputs: state.boardOutputs,
+            cards: cards,
+            outputsLoaded: outputsLoaded,
+            outputsAllowed: state.capabilities.outputs.list,
+            isDemo: state.source == .demo)
+    }
+
     private var exception: DraftingFloorException {
         DraftingFloorException.derive(
             requests: state.requests,
@@ -133,6 +149,12 @@ struct LivingOfficeView: View {
                 case .inTray:
                     DraftingFloorInTraySheet(tasks: floor.unassignedTasks)
                         .environmentObject(state)
+                case .workload(let counter):
+                    WorkloadTaskListSheet(counter: counter)
+                        .environmentObject(state)
+                case .provenance(let output):
+                    OutputProvenanceInspector(output: output)
+                        .environmentObject(state)
                 }
             }
         }
@@ -170,6 +192,12 @@ struct LivingOfficeView: View {
                         .buttonStyle(.plain)
                         .accessibilityHint("Opens the list of tasks waiting on you.")
                     }
+                    NativeWorkloadCard(
+                        workload: workload,
+                        pressure: state.pressureSnapshot,
+                        pressureState: state.pressureLoadState,
+                        onSelectCounter: { destination = .workload($0) })
+                        .environmentObject(state)
                     if isListMode {
                         officeSections
                     } else {
@@ -304,8 +332,10 @@ struct LivingOfficeView: View {
                                 isDemo: state.source == .demo,
                                 isListMode: isListMode,
                                 focusedOccupantID: focusedOccupant?.id,
+                                documentStacks: documentPlacement.byOccupantID,
                                 onSelect: selectAgent,
-                                onNeedsAttention: { destination = .triage })
+                                onNeedsAttention: { destination = .triage },
+                                onSelectDocument: { destination = .provenance($0) })
                         }
                     }
                 }
@@ -325,19 +355,30 @@ struct LivingOfficeView: View {
                 }
             }
 
-            if !floor.unassignedTasks.isEmpty {
-                Button {
-                    destination = .inTray
-                } label: {
-                    Label(
-                        "In-tray · \(floor.unassignedTasks.count) \(floor.unassignedTasks.count == 1 ? "task" : "tasks")",
-                        systemImage: "tray")
+            if !floor.unassignedTasks.isEmpty || !documentPlacement.inTray.isEmpty {
+                VStack(alignment: .leading, spacing: 9) {
+                    Text("In-tray")
                         .font(.headline)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(14)
-                        .background(Color.accentColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 14))
+                    if !floor.unassignedTasks.isEmpty {
+                        Button {
+                            destination = .inTray
+                        } label: {
+                            Label(
+                                "\(floor.unassignedTasks.count) unassigned \(floor.unassignedTasks.count == 1 ? "task" : "tasks")",
+                                systemImage: "tray")
+                                .font(.subheadline.bold())
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    OfficeDocumentMarkerList(
+                        title: "Documents without a matching profile",
+                        outputs: documentPlacement.inTray,
+                        remainingCount: 0,
+                        onSelect: { destination = .provenance($0) })
                 }
-                .buttonStyle(.plain)
+                .padding(14)
+                .background(Color.accentColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 14))
             }
 
             standbyArea
@@ -426,8 +467,10 @@ struct LivingOfficeView: View {
             reduceMotion: reduceMotion,
             isDemo: state.source == .demo,
             isDimmed: focusedOccupant?.id != nil && focusedOccupant?.id != occupant.id,
+            documentStack: documentPlacement.byOccupantID[occupant.id],
             action: { selectAgent(occupant) },
-            onNeedsAttention: { destination = .triage })
+            onNeedsAttention: { destination = .triage },
+            onSelectDocument: { destination = .provenance($0) })
     }
 
     private var deskColumns: [GridItem] {
@@ -477,6 +520,7 @@ struct LivingOfficeView: View {
         guard state.source != .demo else { return }
         await state.loadBoardEvents()
         await state.loadBoardOutputs()
+        await state.loadPressure()
     }
 
     private func refreshOffice() async {
@@ -490,6 +534,8 @@ private enum LivingOfficeDestination: Identifiable {
     case agent(LivingOfficeOccupant)
     case triage
     case inTray
+    case workload(WorkloadCounter)
+    case provenance(HermesOutput)
 
     var id: String {
         switch self {
@@ -498,6 +544,8 @@ private enum LivingOfficeDestination: Identifiable {
         case .agent(let occupant): "agent:\(occupant.id)"
         case .triage: "triage"
         case .inTray: "in-tray"
+        case .workload(let counter): "workload:\(counter.id)"
+        case .provenance(let output): "provenance:\(output.taskId):\(output.id)"
         }
     }
 }

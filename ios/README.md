@@ -110,6 +110,11 @@ The “Right now” pulse uses only loaded tasks, activity events, and outputs;
 it does not infer finish times from task creation dates or imply that a
 partially loaded feed is complete. Demo characters come only from Demo data.
 The existing roster and Insights views remain reachable from Office.
+The workload card counts board tasks and labels extra recorded activity as
+derived information, not a measurement of the machines. Output markers come
+from the loaded output feed; detailed provenance is checked when opened, and
+previews remain an explicit, capability-gated action. Files can change without
+the board knowing, so the client shows only what the bridge last reported.
 
 ## Native live updates
 

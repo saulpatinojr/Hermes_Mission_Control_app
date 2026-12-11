@@ -91,6 +91,7 @@ enum BridgeWriteRoute {
 
 enum BridgeReadRoute {
     static let agents = "/api/agents"
+    static let pressure = "/api/pressure"
     static let spineSnapshot = EventStreamRoute.snapshot
     static let spineStream = EventStreamRoute.stream
 
@@ -100,6 +101,10 @@ enum BridgeReadRoute {
     static func taskOutputs(_ taskID: String) -> String { task(taskID) + "/outputs" }
     static func outputContent(_ taskID: String, outputID: String) -> String {
         taskOutputs(taskID) + "/\(component(outputID))"
+    }
+
+    static func outputProvenance(_ taskID: String, outputID: String) -> String {
+        outputContent(taskID, outputID: outputID) + "/provenance"
     }
 
     static func taskEvents(_ taskID: String, limit: Int = 50, before: String? = nil) -> String {
@@ -144,13 +149,6 @@ struct BridgeClient {
         baseURLString = try normalizeBridgeURL(bridgeUrl)
     }
 
-    private func endpoint(_ path: String) throws -> URL {
-        guard let url = URL(string: baseURLString + path) else {
-            throw BridgeError.invalidURL("Bridge URL could not be parsed.")
-        }
-        return url
-    }
-
     /// Pure request builder used by the live POST methods and contract
     /// tests. Create's idempotency key is carried in the required JSON
     /// field, so retrying the same submission returns the original task.
@@ -180,15 +178,35 @@ struct BridgeClient {
         return request
     }
 
-    private func fetchJSON(path: String, token: String?) async throws -> Any {
-        var request = URLRequest(url: try endpoint(path))
+    /// Pure authenticated read request builder. The token is only a header;
+    /// the normalized bridge URL never carries query credentials.
+    static func makeReadRequest(
+        baseURLString: String,
+        path: String,
+        token: String?
+    ) throws -> URLRequest {
+        let normalized = try normalizeBridgeURL(baseURLString)
+        guard let url = URL(string: normalized + path) else {
+            throw BridgeError.invalidURL("Bridge URL could not be parsed.")
+        }
+        var request = URLRequest(url: url)
         request.httpMethod = "GET"
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         request.timeoutInterval = 20
         if let token, !token.trimmingCharacters(in: .whitespaces).isEmpty {
-            request.setValue(token.trimmingCharacters(in: .whitespaces), forHTTPHeaderField: "X-Bridge-Token")
+            request.setValue(
+                token.trimmingCharacters(in: .whitespaces),
+                forHTTPHeaderField: "X-Bridge-Token")
         }
+        return request
+    }
+
+    private func fetchJSON(path: String, token: String?) async throws -> Any {
+        let request = try Self.makeReadRequest(
+            baseURLString: baseURLString,
+            path: path,
+            token: token)
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse else {
             throw BridgeError.malformed("Bridge response was not an HTTP response.")
@@ -381,6 +399,11 @@ struct BridgeClient {
         return try Self.mapSpineSnapshotResponse(payload)
     }
 
+    func fetchPressure(token: String) async throws -> NativePressureSnapshot {
+        let payload = try await fetchJSON(path: BridgeReadRoute.pressure, token: token)
+        return try NativePressureSnapshot.map(payload)
+    }
+
     func getTaskDetail(_ taskID: String, token: String) async throws -> HermesTaskDetail? {
         do {
             let payload = try await fetchJSON(path: BridgeReadRoute.task(taskID), token: token)
@@ -508,6 +531,38 @@ struct BridgeClient {
             }
             throw error
         }
+    }
+
+    func getOutputProvenance(
+        taskID: String,
+        outputID: String,
+        token: String
+    ) async throws -> HermesOutputProvenance? {
+        do {
+            let payload = try await fetchJSON(
+                path: BridgeReadRoute.outputProvenance(taskID, outputID: outputID),
+                token: token)
+            return try Self.mapOutputProvenanceResponse(statusCode: 200, payload: payload)
+        } catch {
+            if Self.isHTTP(error, status: 404) || Self.isHTTP(error, status: 410) {
+                return nil
+            }
+            throw error
+        }
+    }
+
+    static func mapOutputProvenanceResponse(
+        statusCode: Int,
+        payload: Any?
+    ) throws -> HermesOutputProvenance? {
+        if statusCode == 404 || statusCode == 410 { return nil }
+        guard (200..<300).contains(statusCode) else {
+            throw BridgeError.http(status: statusCode, detail: errorDetail(payload))
+        }
+        guard let payload else {
+            throw BridgeError.malformed("Bridge output provenance response is invalid.")
+        }
+        return try HermesOutputProvenance.map(payload)
     }
 
     static func mapTaskDetailResponse(statusCode: Int, payload: Any?) throws -> HermesTaskDetail? {

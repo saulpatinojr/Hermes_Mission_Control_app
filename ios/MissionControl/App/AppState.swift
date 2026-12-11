@@ -32,6 +32,10 @@ final class AppState: ObservableObject {
     @Published private(set) var isLoadingOutputs = false
     @Published private(set) var outputContents: [String: HermesOutputContent] = [:]
     @Published private(set) var outputErrors: [String: String] = [:]
+    @Published private(set) var outputProvenances: [String: HermesOutputProvenance] = [:]
+    @Published private(set) var outputProvenanceStates: [String: OutputProvenanceLoadState] = [:]
+    @Published private(set) var pressureSnapshot: NativePressureSnapshot?
+    @Published private(set) var pressureLoadState: NativePressureLoadState = .idle
     @Published private(set) var boardEvents: [HermesBoardEvent] = []
     @Published private(set) var notifications: [HermesNotification] = []
     @Published private(set) var notificationsNextBefore: String?
@@ -56,6 +60,9 @@ final class AppState: ObservableObject {
     private var eventBatchFlushTask: Task<Void, Never>?
     private var eventRefetchTask: Task<Void, Never>?
     private var eventStreamGeneration = 0
+    private var pressureGeneration = 0
+    private var outputProvenanceGeneration = 0
+    private var outputProvenanceRequestGenerations: [String: Int] = [:]
     private var applicationIsActive = false
     private var healthReceivedEnvironmentID: String?
     private var authBlockedEnvironmentIDs: Set<String> = []
@@ -76,6 +83,13 @@ final class AppState: ObservableObject {
         var bridgeURL: String
         var token: String
         var identityID: String?
+    }
+
+    private struct NativeReadConfiguration: Equatable {
+        var environmentID: String
+        var bridgeURL: String
+        var token: String
+        var identityID: String
     }
 
     private enum EventStreamConnectionResult {
@@ -304,6 +318,7 @@ final class AppState: ObservableObject {
             store.clearCachedBoard(environmentId: id)
             clearWriteFeedback()
             if source == .environment(id: id) {
+                clearArgonReadData()
                 identityState = .unverified
                 bridgeIdentity = nil
                 connection = .offline
@@ -511,6 +526,7 @@ final class AppState: ObservableObject {
               let index = registry.environments.firstIndex(where: { $0.id == entry.id }) else { return }
         registry.environments[index] = NativeCapabilityPosture.revoke(registry.environments[index])
         store.saveRegistry(registry)
+        clearArgonReadData()
         if source == .environment(id: entry.id), !capabilities.execution.events {
             stopNativeLiveUpdates()
         }
@@ -535,7 +551,48 @@ final class AppState: ObservableObject {
         return activeEnvironment?.id ?? "demo"
     }
 
+    private func nativeReadConfiguration(requiresOutputList: Bool) -> NativeReadConfiguration? {
+        guard case .environment(let environmentID) = source,
+              let entry = registry.entry(id: environmentID),
+              connection == .live,
+              identityState == .verified,
+              healthReceivedEnvironmentID == environmentID,
+              let identityID = entry.identity?.id,
+              bridgeIdentity?.id == identityID,
+              capabilities.requests.read,
+              !requiresOutputList || capabilities.outputs.list else { return nil }
+        let token = (KeychainStore.token(for: environmentID) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !token.isEmpty else { return nil }
+        return NativeReadConfiguration(
+            environmentID: environmentID,
+            bridgeURL: entry.bridgeUrl,
+            token: token,
+            identityID: identityID)
+    }
+
+    private func isCurrentNativeRead(
+        _ configuration: NativeReadConfiguration,
+        generation: Int,
+        currentGeneration: Int,
+        requiresOutputList: Bool
+    ) -> Bool {
+        generation == currentGeneration
+            && nativeReadConfiguration(requiresOutputList: requiresOutputList) == configuration
+    }
+
+    private func clearArgonReadData() {
+        pressureGeneration += 1
+        pressureSnapshot = nil
+        pressureLoadState = .idle
+        outputProvenanceGeneration += 1
+        outputProvenanceRequestGenerations = [:]
+        outputProvenances = [:]
+        outputProvenanceStates = [:]
+    }
+
     private func clearScopedContent() {
+        clearArgonReadData()
         taskDetailStates = [:]
         boardOutputs = []
         outputsNextBefore = nil
@@ -715,6 +772,131 @@ final class AppState: ObservableObject {
 
     func outputContentError(taskID: String, outputID: String) -> String? {
         outputErrors[outputContentKey(taskID: taskID, outputID: outputID)]
+    }
+
+    func loadPressure() async {
+        guard pressureLoadState != .loading else { return }
+        pressureGeneration += 1
+        let generation = pressureGeneration
+        guard let configuration = nativeReadConfiguration(requiresOutputList: false) else {
+            pressureSnapshot = nil
+            pressureLoadState = .idle
+            return
+        }
+        pressureLoadState = .loading
+        do {
+            let client = try BridgeClient(bridgeUrl: configuration.bridgeURL)
+            let pressure = try await client.fetchPressure(token: configuration.token)
+            guard isCurrentNativeRead(
+                configuration,
+                generation: generation,
+                currentGeneration: pressureGeneration,
+                requiresOutputList: false) else {
+                if generation == pressureGeneration, pressureLoadState == .loading {
+                    pressureLoadState = .idle
+                }
+                return
+            }
+            pressureSnapshot = pressure
+            pressureLoadState = .loaded
+        } catch {
+            guard isCurrentNativeRead(
+                configuration,
+                generation: generation,
+                currentGeneration: pressureGeneration,
+                requiresOutputList: false) else {
+                if generation == pressureGeneration, pressureLoadState == .loading {
+                    pressureLoadState = .idle
+                }
+                return
+            }
+            pressureSnapshot = nil
+            switch NativePressureReadFailure.classify(statusCode: bridgeHTTPStatus(error) ?? 0) {
+            case .unsupported:
+                pressureLoadState = .unsupported
+            case .unauthorized:
+                pressureLoadState = .unauthorized
+            case .transient:
+                pressureLoadState = .failed
+            }
+        }
+    }
+
+    func loadOutputProvenance(taskID: String, outputID: String) async {
+        let key = outputProvenanceKey(taskID: taskID, outputID: outputID)
+        switch outputProvenanceStates[key] {
+        case .loading, .loaded, .notAvailable:
+            return
+        default:
+            break
+        }
+        let output = boardOutputs.first { $0.id == outputID && $0.taskId == taskID }
+            ?? taskDetailStates[taskID]?.outputs.first { $0.id == outputID }
+        guard output != nil,
+              source != .demo,
+              let configuration = nativeReadConfiguration(requiresOutputList: true) else {
+            outputProvenanceStates[key] = .notAvailable
+            return
+        }
+
+        let scopeGeneration = outputProvenanceGeneration
+        let requestGeneration = (outputProvenanceRequestGenerations[key] ?? 0) + 1
+        outputProvenanceRequestGenerations[key] = requestGeneration
+        outputProvenanceStates[key] = .loading
+        do {
+            let client = try BridgeClient(bridgeUrl: configuration.bridgeURL)
+            let provenance = try await client.getOutputProvenance(
+                taskID: taskID,
+                outputID: outputID,
+                token: configuration.token)
+            guard isCurrentNativeRead(
+                configuration,
+                generation: scopeGeneration,
+                currentGeneration: outputProvenanceGeneration,
+                requiresOutputList: true),
+                outputProvenanceRequestGenerations[key] == requestGeneration else {
+                if scopeGeneration == outputProvenanceGeneration,
+                   outputProvenanceRequestGenerations[key] == requestGeneration,
+                   outputProvenanceStates[key] == .loading {
+                    outputProvenanceStates[key] = .failed
+                }
+                return
+            }
+            if let provenance {
+                outputProvenances[key] = provenance
+                outputProvenanceStates[key] = .loaded
+            } else {
+                outputProvenances[key] = nil
+                outputProvenanceStates[key] = .notAvailable
+            }
+        } catch {
+            guard isCurrentNativeRead(
+                configuration,
+                generation: scopeGeneration,
+                currentGeneration: outputProvenanceGeneration,
+                requiresOutputList: true),
+                outputProvenanceRequestGenerations[key] == requestGeneration else {
+                if scopeGeneration == outputProvenanceGeneration,
+                   outputProvenanceRequestGenerations[key] == requestGeneration,
+                   outputProvenanceStates[key] == .loading {
+                    outputProvenanceStates[key] = .failed
+                }
+                return
+            }
+            outputProvenances[key] = nil
+            let status = bridgeHTTPStatus(error)
+            outputProvenanceStates[key] = status == 401 || status == 403
+                ? .unauthorized
+                : .failed
+        }
+    }
+
+    func outputProvenance(taskID: String, outputID: String) -> HermesOutputProvenance? {
+        outputProvenances[outputProvenanceKey(taskID: taskID, outputID: outputID)]
+    }
+
+    func outputProvenanceState(taskID: String, outputID: String) -> OutputProvenanceLoadState {
+        outputProvenanceStates[outputProvenanceKey(taskID: taskID, outputID: outputID)] ?? .notRequested
     }
 
     func loadBoardEvents() async {
@@ -1238,6 +1420,7 @@ final class AppState: ObservableObject {
             stopNativeLiveUpdates()
         }
         if identityState != .verified {
+            clearArgonReadData()
             readVerificationReport = nil
             boardOutputs = []
             outputsNextBefore = nil
@@ -1995,12 +2178,22 @@ final class AppState: ObservableObject {
         "\(taskID):\(outputID)"
     }
 
+    private func outputProvenanceKey(taskID: String, outputID: String) -> String {
+        "\(taskID.utf8.count):\(taskID)\(outputID)"
+    }
+
     private func nowStamp() -> String {
         ISO8601DateFormatter().string(from: Date())
     }
 
     private func errorText(_ error: Error) -> String {
         (error as? BridgeError)?.description ?? error.localizedDescription
+    }
+
+    private func bridgeHTTPStatus(_ error: Error) -> Int? {
+        guard let bridgeError = error as? BridgeError,
+              case let .http(status, _) = bridgeError else { return nil }
+        return status
     }
 
     private func captureRead<Value>(
