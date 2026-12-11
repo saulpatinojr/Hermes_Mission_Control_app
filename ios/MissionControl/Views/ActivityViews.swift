@@ -289,6 +289,7 @@ private struct AgentRosterDetailSheet: View {
 
 struct NotificationsView: View {
     @EnvironmentObject private var state: AppState
+    @State private var isShowingRecordedActivity = false
 
     var body: some View {
         NavigationStack {
@@ -362,7 +363,15 @@ struct NotificationsView: View {
             }
             .navigationTitle("Notifications")
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if state.canOpenRecordedActivity {
+                        Button {
+                            isShowingRecordedActivity = true
+                        } label: {
+                            Image(systemName: "clock.arrow.circlepath")
+                        }
+                        .accessibilityLabel("Recorded activity")
+                    }
                     Button {
                         Task { await state.loadBoardEvents() }
                     } label: {
@@ -370,6 +379,10 @@ struct NotificationsView: View {
                     }
                     .disabled(state.isLoadingNotifications)
                 }
+            }
+            .sheet(isPresented: $isShowingRecordedActivity) {
+                RecordedActivityView()
+                    .environmentObject(state)
             }
             .task {
                 await state.loadBoardEvents()

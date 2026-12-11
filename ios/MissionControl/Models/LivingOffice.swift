@@ -166,12 +166,37 @@ struct LivingOfficeSnapshot: Equatable {
     private static func stateAndTask(
         for tasks: [HermesRequest]
     ) -> (LivingOfficeState, HermesRequest?) {
-        if let task = tasks.first(where: { $0.status == .running }) { return (.running, task) }
-        if let task = tasks.first(where: { $0.status == .blocked }) { return (.blocked, task) }
-        if let task = tasks.first(where: { $0.status == .review }) { return (.review, task) }
-        if let task = tasks.first(where: { isQueued($0.status) }) { return (.queued, task) }
-        if let task = tasks.first(where: { $0.status == .done }) { return (.doneForNow, task) }
+        let tiers: [(LivingOfficeState, (HermesRequestStatus) -> Bool, Bool)] = [
+            (.running, { $0 == .running }, false),
+            (.blocked, { $0 == .blocked }, false),
+            (.review, { $0 == .review }, false),
+            (.queued, Self.isQueued, false),
+            (.doneForNow, { $0 == .done }, true),
+        ]
+        for (state, matches, newestFirst) in tiers {
+            let inTier = tasks.filter { matches($0.status) }
+            if let task = inTier.sorted(by: {
+                Self.representativeOrder($0, $1, newestFirst: newestFirst)
+            }).first {
+                return (state, task)
+            }
+        }
         return (.idle, nil)
+    }
+
+    private static func representativeOrder(
+        _ left: HermesRequest,
+        _ right: HermesRequest,
+        newestFirst: Bool
+    ) -> Bool {
+        let leftDate = HumanTimeFormatter.date(from: left.createdAt)
+        let rightDate = HumanTimeFormatter.date(from: right.createdAt)
+        if let leftDate, let rightDate, leftDate != rightDate {
+            return newestFirst ? leftDate > rightDate : leftDate < rightDate
+        }
+        if leftDate != nil && rightDate == nil { return true }
+        if leftDate == nil && rightDate != nil { return false }
+        return left.id.localizedCaseInsensitiveCompare(right.id) == .orderedAscending
     }
 
     private static func isQueued(_ status: HermesRequestStatus) -> Bool {
@@ -247,8 +272,12 @@ struct LivingOfficePulse: Equatable {
 }
 
 enum LivingOfficeMotionPolicy {
-    static func shouldAnimate(state: LivingOfficeState, reduceMotion: Bool) -> Bool {
-        state == .running && !reduceMotion
+    static func shouldAnimate(
+        state: LivingOfficeState,
+        reduceMotion: Bool,
+        isDemo: Bool = false
+    ) -> Bool {
+        state == .running && !reduceMotion && !isDemo
     }
 }
 

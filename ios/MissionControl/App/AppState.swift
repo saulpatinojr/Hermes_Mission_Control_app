@@ -14,6 +14,9 @@ final class AppState: ObservableObject {
     @Published private(set) var registry: EnvironmentRegistry
     @Published private(set) var source: DataSource
     @Published private(set) var appearance: AppAppearance
+    @Published private(set) var frequentlyOpenedEnabled = false
+    @Published private(set) var soundsEnabled = false
+    @Published private(set) var frequentlyOpenedRecords: [String: NativeFocusRecord] = [:]
 
     @Published private(set) var requests: [HermesRequest] = []
     @Published private(set) var connection: ConnectionState = .offline
@@ -32,6 +35,18 @@ final class AppState: ObservableObject {
     @Published private(set) var isLoadingOutputs = false
     @Published private(set) var outputContents: [String: HermesOutputContent] = [:]
     @Published private(set) var outputErrors: [String: String] = [:]
+    @Published private(set) var outputProvenances: [String: HermesOutputProvenance] = [:]
+    @Published private(set) var outputProvenanceStates: [String: OutputProvenanceLoadState] = [:]
+    @Published private(set) var pressureSnapshot: NativePressureSnapshot?
+    @Published private(set) var pressureLoadState: NativePressureLoadState = .idle
+    @Published private(set) var addonsSnapshot: NativeAddonsSnapshot?
+    @Published private(set) var addonsLoadState: NativeAddonsLoadState = .idle
+    @Published private(set) var addonsFetchedAt: String?
+    @Published private(set) var addonsMessage: String?
+    @Published private(set) var recordedActivityWindow: RecordedActivityWindow?
+    @Published private(set) var recordedActivitySupport: RecordedActivitySupport = .unchecked
+    @Published private(set) var recordedActivityLoadState: RecordedActivityLoadState = .idle
+    @Published private(set) var recordedActivityMessage: String?
     @Published private(set) var boardEvents: [HermesBoardEvent] = []
     @Published private(set) var notifications: [HermesNotification] = []
     @Published private(set) var notificationsNextBefore: String?
@@ -47,6 +62,7 @@ final class AppState: ObservableObject {
 
     private let store = RegistryStore()
     private let appearanceStore: AppearancePreferenceStore
+    private let localFeatureStore: NativeLocalFeatureStore
     private let notificationCursors = NotificationCursorStore()
     private let eventStreamCursors = EventStreamCursorStore()
     private let eventStreamTransport: EventStreamTransport
@@ -56,6 +72,11 @@ final class AppState: ObservableObject {
     private var eventBatchFlushTask: Task<Void, Never>?
     private var eventRefetchTask: Task<Void, Never>?
     private var eventStreamGeneration = 0
+    private var pressureGeneration = 0
+    private var addonsGeneration = 0
+    private var outputProvenanceGeneration = 0
+    private var recordedActivityGeneration = 0
+    private var outputProvenanceRequestGenerations: [String: Int] = [:]
     private var applicationIsActive = false
     private var healthReceivedEnvironmentID: String?
     private var authBlockedEnvironmentIDs: Set<String> = []
@@ -78,6 +99,13 @@ final class AppState: ObservableObject {
         var identityID: String?
     }
 
+    private struct NativeReadConfiguration: Equatable {
+        var environmentID: String
+        var bridgeURL: String
+        var token: String
+        var identityID: String
+    }
+
     private enum EventStreamConnectionResult {
         case closed(successfullyStreamed: Bool)
         case resync
@@ -94,8 +122,12 @@ final class AppState: ObservableObject {
         case transient
     }
 
-    init(eventStreamTransport: EventStreamTransport = URLSessionEventStreamTransport()) {
+    init(
+        eventStreamTransport: EventStreamTransport = URLSessionEventStreamTransport(),
+        localFeatureStore: NativeLocalFeatureStore = NativeLocalFeatureStore()
+    ) {
         self.eventStreamTransport = eventStreamTransport
+        self.localFeatureStore = localFeatureStore
         let appearanceStore = AppearancePreferenceStore()
         self.appearanceStore = appearanceStore
         self.appearance = appearanceStore.load()
@@ -103,11 +135,21 @@ final class AppState: ObservableObject {
         self.registry = registry
         let saved = store.loadDataSource()
         // A saved environment source whose entry is gone falls back to Demo.
+        let selectedSource: DataSource
         if case .environment(let id) = saved, registry.entry(id: id) != nil {
-            self.source = saved
+            selectedSource = saved
         } else {
-            self.source = .demo
+            selectedSource = .demo
         }
+        self.source = selectedSource
+        let environmentID = NativeLocalFeatureScope.environmentID(for: selectedSource)
+        let featurePreferences = localFeatureStore.preferences(environmentID: environmentID)
+        self.frequentlyOpenedEnabled = featurePreferences.frequentlyOpenedEnabled
+        self.soundsEnabled = false
+        localFeatureStore.setSoundsEnabled(false)
+        self.frequentlyOpenedRecords = environmentID.map {
+            localFeatureStore.records(environmentID: $0)
+        } ?? [:]
     }
 
     // MARK: - Derived state
@@ -180,6 +222,12 @@ final class AppState: ObservableObject {
             effective.outputs.preview = false
         }
         return effective
+    }
+
+    var canOpenRecordedActivity: Bool {
+        source != .demo
+            && capabilities.execution.events
+            && recordedActivitySupport != .unsupported
     }
 
     func canWrite(_ action: NativeWriteAction) -> Bool {
@@ -304,6 +352,7 @@ final class AppState: ObservableObject {
             store.clearCachedBoard(environmentId: id)
             clearWriteFeedback()
             if source == .environment(id: id) {
+                clearArgonReadData()
                 identityState = .unverified
                 bridgeIdentity = nil
                 connection = .offline
@@ -326,6 +375,7 @@ final class AppState: ObservableObject {
     }
 
     func removeEnvironment(id: String) {
+        localFeatureStore.removeEnvironmentData(environmentID: id)
         eventStreamCursors.clear(environmentID: id)
         authBlockedEnvironmentIDs.remove(id)
         unsupportedEnvironmentIDs.remove(id)
@@ -352,6 +402,37 @@ final class AppState: ObservableObject {
     func setAppearance(_ appearance: AppAppearance) {
         self.appearance = appearance
         appearanceStore.save(appearance)
+    }
+
+    func setFrequentlyOpenedEnabled(_ enabled: Bool) {
+        guard let environmentID = NativeLocalFeatureScope.environmentID(for: source) else {
+            frequentlyOpenedEnabled = false
+            frequentlyOpenedRecords = [:]
+            return
+        }
+        localFeatureStore.setFrequentlyOpenedEnabled(enabled, environmentID: environmentID)
+        frequentlyOpenedEnabled = enabled
+        frequentlyOpenedRecords = localFeatureStore.records(environmentID: environmentID)
+    }
+
+    func recordFrequentlyOpenedFocus(_ target: NativeFocusTarget) {
+        guard frequentlyOpenedEnabled,
+              let environmentID = NativeLocalFeatureScope.environmentID(for: source) else { return }
+        localFeatureStore.recordFocus(target, environmentID: environmentID, at: nowStamp())
+        frequentlyOpenedRecords = localFeatureStore.records(environmentID: environmentID)
+    }
+
+    func focusRecord(for target: NativeFocusTarget) -> NativeFocusRecord? {
+        guard frequentlyOpenedEnabled,
+              NativeLocalFeatureScope.environmentID(for: source) != nil else { return nil }
+        return frequentlyOpenedRecords[target.storageKey]
+    }
+
+    func turnOffAndForgetLocalFeatures() {
+        localFeatureStore.turnOffAndForget()
+        frequentlyOpenedEnabled = false
+        soundsEnabled = false
+        frequentlyOpenedRecords = [:]
     }
 
     /// Runs only read routes for a currently LIVE, identity-matched
@@ -511,6 +592,7 @@ final class AppState: ObservableObject {
               let index = registry.environments.firstIndex(where: { $0.id == entry.id }) else { return }
         registry.environments[index] = NativeCapabilityPosture.revoke(registry.environments[index])
         store.saveRegistry(registry)
+        clearArgonReadData()
         if source == .environment(id: entry.id), !capabilities.execution.events {
             stopNativeLiveUpdates()
         }
@@ -535,7 +617,51 @@ final class AppState: ObservableObject {
         return activeEnvironment?.id ?? "demo"
     }
 
+    private func nativeReadConfiguration(requiresOutputList: Bool) -> NativeReadConfiguration? {
+        guard case .environment(let environmentID) = source,
+              let entry = registry.entry(id: environmentID),
+              connection == .live,
+              identityState == .verified,
+              healthReceivedEnvironmentID == environmentID,
+              let identityID = entry.identity?.id,
+              bridgeIdentity?.id == identityID,
+              capabilities.requests.read,
+              !requiresOutputList || capabilities.outputs.list else { return nil }
+        let token = (KeychainStore.token(for: environmentID) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !token.isEmpty else { return nil }
+        return NativeReadConfiguration(
+            environmentID: environmentID,
+            bridgeURL: entry.bridgeUrl,
+            token: token,
+            identityID: identityID)
+    }
+
+    private func isCurrentNativeRead(
+        _ configuration: NativeReadConfiguration,
+        generation: Int,
+        currentGeneration: Int,
+        requiresOutputList: Bool
+    ) -> Bool {
+        generation == currentGeneration
+            && nativeReadConfiguration(requiresOutputList: requiresOutputList) == configuration
+    }
+
+    private func clearArgonReadData() {
+        pressureGeneration += 1
+        pressureSnapshot = nil
+        pressureLoadState = .idle
+        clearAddons()
+        outputProvenanceGeneration += 1
+        outputProvenanceRequestGenerations = [:]
+        outputProvenances = [:]
+        outputProvenanceStates = [:]
+        clearRecordedActivityWindow()
+    }
+
     private func clearScopedContent() {
+        refreshLocalFeatureScope()
+        clearArgonReadData()
         taskDetailStates = [:]
         boardOutputs = []
         outputsNextBefore = nil
@@ -549,6 +675,16 @@ final class AppState: ObservableObject {
         notificationsUnreadCount = 0
         agents = []
         agentsFeed = NativeFeedState(status: .offline, fetchedAt: nil, error: nil)
+    }
+
+    private func refreshLocalFeatureScope() {
+        let environmentID = NativeLocalFeatureScope.environmentID(for: source)
+        let preferences = localFeatureStore.preferences(environmentID: environmentID)
+        frequentlyOpenedEnabled = preferences.frequentlyOpenedEnabled
+        soundsEnabled = false
+        frequentlyOpenedRecords = environmentID.map {
+            localFeatureStore.records(environmentID: $0)
+        } ?? [:]
     }
 
     func loadAgents() async {
@@ -715,6 +851,315 @@ final class AppState: ObservableObject {
 
     func outputContentError(taskID: String, outputID: String) -> String? {
         outputErrors[outputContentKey(taskID: taskID, outputID: outputID)]
+    }
+
+    func loadPressure() async {
+        guard pressureLoadState != .loading else { return }
+        pressureGeneration += 1
+        let generation = pressureGeneration
+        guard let configuration = nativeReadConfiguration(requiresOutputList: false) else {
+            pressureSnapshot = nil
+            pressureLoadState = .idle
+            return
+        }
+        pressureLoadState = .loading
+        do {
+            let client = try BridgeClient(bridgeUrl: configuration.bridgeURL)
+            let pressure = try await client.fetchPressure(token: configuration.token)
+            guard isCurrentNativeRead(
+                configuration,
+                generation: generation,
+                currentGeneration: pressureGeneration,
+                requiresOutputList: false) else {
+                if generation == pressureGeneration, pressureLoadState == .loading {
+                    pressureLoadState = .idle
+                }
+                return
+            }
+            pressureSnapshot = pressure
+            pressureLoadState = .loaded
+        } catch {
+            guard isCurrentNativeRead(
+                configuration,
+                generation: generation,
+                currentGeneration: pressureGeneration,
+                requiresOutputList: false) else {
+                if generation == pressureGeneration, pressureLoadState == .loading {
+                    pressureLoadState = .idle
+                }
+                return
+            }
+            pressureSnapshot = nil
+            switch NativePressureReadFailure.classify(statusCode: bridgeHTTPStatus(error) ?? 0) {
+            case .unsupported:
+                pressureLoadState = .unsupported
+            case .unauthorized:
+                pressureLoadState = .unauthorized
+            case .transient:
+                pressureLoadState = .failed
+            }
+        }
+    }
+
+    func loadAddons(forceRefresh: Bool = false) async {
+        guard addonsLoadState != .loading,
+              addonsLoadState != .unsupported else { return }
+        guard forceRefresh || addonsLoadState == .idle else { return }
+        guard source != .demo else { return }
+
+        addonsGeneration += 1
+        let generation = addonsGeneration
+        addonsSnapshot = nil
+        addonsFetchedAt = nil
+        addonsMessage = nil
+        guard let configuration = nativeReadConfiguration(requiresOutputList: false) else {
+            addonsLoadState = .unavailable
+            addonsMessage = "Installed add-ons need a live bridge, a matching identity, and read access."
+            return
+        }
+
+        addonsLoadState = .loading
+        do {
+            let client = try BridgeClient(bridgeUrl: configuration.bridgeURL)
+            let snapshot = try await client.fetchAddons(token: configuration.token)
+            try Task.checkCancellation()
+            guard isCurrentNativeRead(
+                configuration,
+                generation: generation,
+                currentGeneration: addonsGeneration,
+                requiresOutputList: false) else {
+                if generation == addonsGeneration, addonsLoadState == .loading {
+                    addonsLoadState = .idle
+                }
+                return
+            }
+            addonsSnapshot = snapshot
+            addonsFetchedAt = nowStamp()
+            addonsLoadState = .loaded
+        } catch {
+            if Task.isCancelled {
+                if generation == addonsGeneration, addonsLoadState == .loading {
+                    addonsLoadState = .idle
+                }
+                return
+            }
+            guard isCurrentNativeRead(
+                configuration,
+                generation: generation,
+                currentGeneration: addonsGeneration,
+                requiresOutputList: false) else {
+                if generation == addonsGeneration, addonsLoadState == .loading {
+                    addonsLoadState = .idle
+                }
+                return
+            }
+            switch NativeAddonsFailure.classify(statusCode: bridgeHTTPStatus(error) ?? 0) {
+            case .unsupported:
+                addonsLoadState = .unsupported
+                addonsMessage = "This bridge doesn't provide installed add-on details."
+            case .unauthorized:
+                addonsLoadState = .unauthorized
+                addonsMessage = "The bridge didn't allow add-on details."
+            case .transient:
+                addonsLoadState = .failed
+                addonsMessage = "We couldn't load installed add-on details."
+            }
+        }
+    }
+
+    private func clearAddons() {
+        addonsGeneration += 1
+        addonsSnapshot = nil
+        addonsLoadState = .idle
+        addonsFetchedAt = nil
+        addonsMessage = nil
+    }
+
+    func loadRecordedActivityWindow() async {
+        guard recordedActivityLoadState != .loading else { return }
+        guard recordedActivitySupport != .unsupported else {
+            recordedActivityLoadState = .unsupported
+            return
+        }
+        guard source != .demo, capabilities.execution.events else {
+            recordedActivityLoadState = .unavailable
+            recordedActivityMessage = "Recorded activity isn't available for this source."
+            return
+        }
+        recordedActivityGeneration += 1
+        let generation = recordedActivityGeneration
+        recordedActivityWindow = nil
+        recordedActivityMessage = nil
+        guard let configuration = nativeReadConfiguration(requiresOutputList: false) else {
+            recordedActivityLoadState = .unavailable
+            recordedActivityMessage = "Connect to the bridge to see recorded activity."
+            return
+        }
+
+        recordedActivityLoadState = .loading
+        do {
+            let client = try BridgeClient(bridgeUrl: configuration.bridgeURL)
+            var didResync = false
+            while true {
+                try Task.checkCancellation()
+                let snapshot = try await client.fetchSpineSnapshot(token: configuration.token)
+                guard isCurrentRecordedActivityRead(configuration, generation: generation) else { return }
+
+                let windowWidth = Int64(max(1, min(1_000, snapshot.buffer)))
+                let afterOldest = snapshot.oldestSeq > 0 ? snapshot.oldestSeq - 1 : 0
+                let afterRecent = max(0, snapshot.headSeq - windowWidth)
+                let after = max(afterOldest, afterRecent)
+                do {
+                    let page = try await client.fetchSpineEvents(
+                        token: configuration.token,
+                        after: after,
+                        limit: 1_000,
+                        streamID: snapshot.streamId)
+                    guard isCurrentRecordedActivityRead(configuration, generation: generation) else { return }
+                    guard page.streamId == snapshot.streamId,
+                          page.events.allSatisfy({ $0.streamId == snapshot.streamId }) else {
+                        throw BridgeError.http(status: 409, detail: nil)
+                    }
+                    recordedActivityWindow = RecordedActivityWindow.derive(
+                        events: page.events,
+                        streamId: page.streamId)
+                    recordedActivitySupport = .available
+                    recordedActivityLoadState = .loaded
+                    return
+                } catch {
+                    guard isCurrentRecordedActivityRead(configuration, generation: generation) else { return }
+                    if bridgeHTTPStatus(error) == 409, !didResync {
+                        recordedActivityMessage = "That history is no longer in the bridge's recent window."
+                        didResync = true
+                        continue
+                    }
+                    throw error
+                }
+            }
+        } catch {
+            guard !Task.isCancelled,
+                  isCurrentRecordedActivityRead(configuration, generation: generation) else { return }
+            switch RecordedActivityFailure.classify(statusCode: bridgeHTTPStatus(error) ?? 0) {
+            case .historyExpired:
+                recordedActivityLoadState = .failed
+                recordedActivityMessage = "That history is no longer in the bridge's recent window."
+            case .unsupported:
+                recordedActivitySupport = .unsupported
+                recordedActivityLoadState = .unsupported
+                recordedActivityMessage = "Recorded activity isn't available from this bridge."
+            case .unauthorized:
+                recordedActivityLoadState = .unauthorized
+                recordedActivityMessage = "The bridge didn't allow recorded activity."
+            case .transient:
+                recordedActivityLoadState = .failed
+                recordedActivityMessage = "We couldn't load recorded activity."
+            }
+        }
+    }
+
+    func cancelRecordedActivityWindowLoad() {
+        recordedActivityGeneration += 1
+        if recordedActivityLoadState == .loading {
+            recordedActivityLoadState = recordedActivityWindow == nil ? .idle : .loaded
+        }
+    }
+
+    private func isCurrentRecordedActivityRead(
+        _ configuration: NativeReadConfiguration,
+        generation: Int
+    ) -> Bool {
+        generation == recordedActivityGeneration
+            && capabilities.execution.events
+            && isCurrentNativeRead(
+                configuration,
+                generation: generation,
+                currentGeneration: recordedActivityGeneration,
+                requiresOutputList: false)
+    }
+
+    private func clearRecordedActivityWindow() {
+        recordedActivityGeneration += 1
+        recordedActivityWindow = nil
+        recordedActivitySupport = .unchecked
+        recordedActivityLoadState = .idle
+        recordedActivityMessage = nil
+    }
+
+    func loadOutputProvenance(taskID: String, outputID: String) async {
+        let key = outputProvenanceKey(taskID: taskID, outputID: outputID)
+        switch outputProvenanceStates[key] {
+        case .loading, .loaded, .notAvailable:
+            return
+        default:
+            break
+        }
+        let output = boardOutputs.first { $0.id == outputID && $0.taskId == taskID }
+            ?? taskDetailStates[taskID]?.outputs.first { $0.id == outputID }
+        guard output != nil,
+              source != .demo,
+              let configuration = nativeReadConfiguration(requiresOutputList: true) else {
+            outputProvenanceStates[key] = .notAvailable
+            return
+        }
+
+        let scopeGeneration = outputProvenanceGeneration
+        let requestGeneration = (outputProvenanceRequestGenerations[key] ?? 0) + 1
+        outputProvenanceRequestGenerations[key] = requestGeneration
+        outputProvenanceStates[key] = .loading
+        do {
+            let client = try BridgeClient(bridgeUrl: configuration.bridgeURL)
+            let provenance = try await client.getOutputProvenance(
+                taskID: taskID,
+                outputID: outputID,
+                token: configuration.token)
+            guard isCurrentNativeRead(
+                configuration,
+                generation: scopeGeneration,
+                currentGeneration: outputProvenanceGeneration,
+                requiresOutputList: true),
+                outputProvenanceRequestGenerations[key] == requestGeneration else {
+                if scopeGeneration == outputProvenanceGeneration,
+                   outputProvenanceRequestGenerations[key] == requestGeneration,
+                   outputProvenanceStates[key] == .loading {
+                    outputProvenanceStates[key] = .failed
+                }
+                return
+            }
+            if let provenance {
+                outputProvenances[key] = provenance
+                outputProvenanceStates[key] = .loaded
+            } else {
+                outputProvenances[key] = nil
+                outputProvenanceStates[key] = .notAvailable
+            }
+        } catch {
+            guard isCurrentNativeRead(
+                configuration,
+                generation: scopeGeneration,
+                currentGeneration: outputProvenanceGeneration,
+                requiresOutputList: true),
+                outputProvenanceRequestGenerations[key] == requestGeneration else {
+                if scopeGeneration == outputProvenanceGeneration,
+                   outputProvenanceRequestGenerations[key] == requestGeneration,
+                   outputProvenanceStates[key] == .loading {
+                    outputProvenanceStates[key] = .failed
+                }
+                return
+            }
+            outputProvenances[key] = nil
+            let status = bridgeHTTPStatus(error)
+            outputProvenanceStates[key] = status == 401 || status == 403
+                ? .unauthorized
+                : .failed
+        }
+    }
+
+    func outputProvenance(taskID: String, outputID: String) -> HermesOutputProvenance? {
+        outputProvenances[outputProvenanceKey(taskID: taskID, outputID: outputID)]
+    }
+
+    func outputProvenanceState(taskID: String, outputID: String) -> OutputProvenanceLoadState {
+        outputProvenanceStates[outputProvenanceKey(taskID: taskID, outputID: outputID)] ?? .notRequested
     }
 
     func loadBoardEvents() async {
@@ -1238,6 +1683,7 @@ final class AppState: ObservableObject {
             stopNativeLiveUpdates()
         }
         if identityState != .verified {
+            clearArgonReadData()
             readVerificationReport = nil
             boardOutputs = []
             outputsNextBefore = nil
@@ -1995,12 +2441,22 @@ final class AppState: ObservableObject {
         "\(taskID):\(outputID)"
     }
 
+    private func outputProvenanceKey(taskID: String, outputID: String) -> String {
+        "\(taskID.utf8.count):\(taskID)\(outputID)"
+    }
+
     private func nowStamp() -> String {
         ISO8601DateFormatter().string(from: Date())
     }
 
     private func errorText(_ error: Error) -> String {
         (error as? BridgeError)?.description ?? error.localizedDescription
+    }
+
+    private func bridgeHTTPStatus(_ error: Error) -> Int? {
+        guard let bridgeError = error as? BridgeError,
+              case let .http(status, _) = bridgeError else { return nil }
+        return status
     }
 
     private func captureRead<Value>(

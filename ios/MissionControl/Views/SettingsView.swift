@@ -35,6 +35,8 @@ struct SettingsView: View {
                     }
                 }
 
+                NativeLocalFeaturesSection()
+
                 Section("Data source") {
                     sourceRow(title: "Demo", subtitle: "Demo data — not your real board", isSelected: state.source == .demo) {
                         state.selectDemo()
@@ -49,6 +51,8 @@ struct SettingsView: View {
                         }
                     }
                 }
+
+                NativeAddonsSection()
 
                 if let entry = state.activeEnvironment {
                     Section("Controls for \(entry.name)") {
@@ -195,6 +199,9 @@ struct SettingsView: View {
                 }
             }
             .navigationTitle("Settings")
+            .task(id: state.source) {
+                await state.loadAddons()
+            }
             .sheet(item: $editorTarget) { target in
                 switch target {
                 case .add:

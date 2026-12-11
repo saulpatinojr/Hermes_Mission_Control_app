@@ -44,3 +44,31 @@ jobs:
         env:
           PORT: "21320"
           BASE_PATH: /
+
+  bridge-fixture:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Run bridge fixture contract probe
+        working-directory: bridge
+        run: python3 run_fixture_probe.py
+
+      - name: Run event spine probe when present
+        working-directory: bridge
+        run: |
+          if [ -f spine_probe.py ]; then
+            python3 spine_probe.py
+          else
+            echo "spine_probe.py not in this revision; skipping"
+          fi
+
+      - name: Run Argon Phase 1/2 bridge probe when present
+        working-directory: bridge
+        run: |
+          if [ -f argon12_probe.py ]; then
+            python3 argon12_probe.py
+          else
+            echo "argon12_probe.py not in this revision; skipping"
+          fi

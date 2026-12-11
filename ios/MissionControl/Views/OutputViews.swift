@@ -81,6 +81,7 @@ struct OutputsView: View {
 
 struct OutputCard: View {
     @EnvironmentObject private var state: AppState
+    @State private var isShowingProvenance = false
     let output: HermesOutput
 
     private var parentRequest: HermesRequest? {
@@ -113,7 +114,7 @@ struct OutputCard: View {
             Text("\(output.kind.label) · \(output.contentType)")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            Text("From \(output.producingAgent) · \(HumanTimeFormatter.label(output.createdAt))")
+            Text("From \(NativeHumanCopy.assigneeDisplayName(output.producingAgent)) · \(HumanTimeFormatter.label(output.createdAt))")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             if let size = output.size {
@@ -132,7 +133,16 @@ struct OutputCard: View {
                 NavigationLink {
                     RequestDetailView(requestID: output.taskId, initialRequest: nil)
                 } label: {
-                    Label("Open request \(output.taskId)", systemImage: "arrow.turn.down.right")
+                    Label("Open task", systemImage: "arrow.turn.down.right")
+                        .font(.caption)
+                }
+            }
+
+            if state.source != .demo && state.capabilities.outputs.list {
+                Button {
+                    isShowingProvenance = true
+                } label: {
+                    Label("Where this came from", systemImage: "info.circle")
                         .font(.caption)
                 }
             }
@@ -162,6 +172,10 @@ struct OutputCard: View {
             }
         }
         .padding(.vertical, 5)
+        .sheet(isPresented: $isShowingProvenance) {
+            OutputProvenanceInspector(output: output)
+                .environmentObject(state)
+        }
     }
 }
 

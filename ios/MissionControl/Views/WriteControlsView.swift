@@ -171,6 +171,9 @@ struct TaskWriteFormView: View {
                 TextEditor(text: $text)
                     .frame(minHeight: 120)
                     .accessibilityLabel("Comment")
+                Text("Comments are read when work next starts on this task. They don't interrupt work already running, and we can't confirm they were acted on.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
         case .hold:
             Section("Hold reason") {
@@ -354,6 +357,15 @@ struct RequestDetailView: View {
                     }
                 }
 
+                if let focusRecord = state.focusRecord(for: .task(requestID)) {
+                    Section("Frequently opened") {
+                        Text("Opened \(focusRecord.count) \(focusRecord.count == 1 ? "time" : "times") in this app on this device.")
+                        LabeledContent(
+                            "Last focused",
+                            value: HumanTimeFormatter.label(focusRecord.lastFocusedAt))
+                    }
+                }
+
                 runsSection
                 commentsSection
                 if state.source == .demo || state.capabilities.execution.events {
@@ -421,6 +433,9 @@ struct RequestDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task {
             await state.loadTaskDetail(requestID: requestID, initialRequest: initialRequest)
+            if task != nil {
+                state.recordFrequentlyOpenedFocus(.task(requestID))
+            }
         }
         .onChange(of: state.source) { _, _ in
             Task { await state.loadTaskDetail(requestID: requestID, initialRequest: initialRequest) }
