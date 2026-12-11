@@ -1,12 +1,55 @@
-import json, os, re, sqlite3, subprocess, threading, time
+import base64, binascii, json, os, re, sqlite3, subprocess, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, unquote
 
 HOME = os.path.expandvars(r"%LOCALAPPDATA%\hermes")
 DB = os.environ.get("BRIDGE_DB", "").strip() or os.path.join(HOME, "kanban.db")
 TOKEN = os.environ.get("BRIDGE_TOKEN", "")
-PORT = 8791
+try:
+    PORT = int(os.environ.get("BRIDGE_PORT", "").strip() or 8791)
+except ValueError:
+    PORT = 8791
 STATUS_ORDER = ["triage", "todo", "ready", "running", "blocked", "review", "done", "archived"]
+
+# ---------------------------------------------------------------- Phase 4
+# Environment identity (deliverable 19 SS3.6): operator-set labels from
+# the bridge host's environment, served additively in /api/health and
+# shown on the built-in board page so the app can verify it is talking
+# to the environment the user selected. All three variables are
+# optional; when none is set the bridge reports NO identity — absence
+# is honest, never a fabricated default. Labels only: names and roles
+# are operator-chosen, not secrets, and nothing else about the host's
+# configuration is exposed.
+from html import escape as _html_escape
+
+ENV_ID = os.environ.get("BRIDGE_ENV_ID", "").strip()
+ENV_NAME = os.environ.get("BRIDGE_ENV_NAME", "").strip()
+ENV_ROLE = os.environ.get("BRIDGE_ENV_ROLE", "").strip()
+
+def environment_identity():
+    if not (ENV_ID or ENV_NAME or ENV_ROLE):
+        return None
+    return {"id": ENV_ID, "name": ENV_NAME, "role": ENV_ROLE}
+
+def health_payload(counts):
+    payload = {"ok": True, "service": "mission-control-bridge",
+               "counts": counts}
+    ident = environment_identity()
+    if ident is not None:
+        payload["environment"] = ident
+    return payload
+
+def env_label_html():
+    """The board page's identity label (name + role), or "" when the
+    bridge carries no identity — the page then reads exactly as it
+    did before Phase 4."""
+    ident = environment_identity()
+    if ident is None:
+        return ""
+    label = _html_escape(ident["name"] or ident["id"])
+    if ident["role"]:
+        label += f" ({_html_escape(ident['role'])})"
+    return f" &middot; {label}"
 
 def board():
     con = sqlite3.connect(f"file:{DB}?mode=ro", uri=True)
@@ -508,6 +551,144 @@ def output_content(task_id, output_id):
     con.close()
     return 404, {"ok": False, "error": "output not found"}
 
+# ---------------------------------------------------------------- S3-05
+# Web Push (deliverable 18 SS4.5 follow-on; decision D-06, approved by
+# the project owner Dec 9, 2026). The bridge's one store of its own:
+# push subscriptions in a bridge-owned SQLite file next to the kanban
+# store. The kanban store stays read-only — nothing in this section
+# writes to it. The VAPID public key is served here so the app
+# fetches it instead of hardcoding it; the private key never enters
+# this process — it lives on-host with the push sender
+# (push_sender.py), the only component that signs.
+
+PUSH_DB = os.environ.get("BRIDGE_PUSH_DB", "").strip() or \
+    os.path.join(os.path.dirname(DB), "bridge-push.db")
+VAPID_PUBLIC_KEY = os.environ.get("BRIDGE_VAPID_PUBLIC_KEY", "").strip()
+_push_lock = threading.Lock()
+
+def _push_con():
+    con = sqlite3.connect(PUSH_DB, timeout=10)
+    con.row_factory = sqlite3.Row
+    con.execute(
+        "CREATE TABLE IF NOT EXISTS push_subscriptions ("
+        " endpoint TEXT PRIMARY KEY, p256dh TEXT NOT NULL,"
+        " auth TEXT NOT NULL, created_at INTEGER NOT NULL,"
+        " updated_at INTEGER NOT NULL)")
+    return con
+
+def push_count():
+    if not os.path.exists(PUSH_DB):
+        return 0
+    with _push_lock:
+        con = _push_con()
+        try:
+            return con.execute(
+                "SELECT COUNT(*) FROM push_subscriptions").fetchone()[0]
+        finally:
+            con.close()
+
+def push_subscriptions():
+    """All stored subscriptions (the push sender's input)."""
+    if not os.path.exists(PUSH_DB):
+        return []
+    with _push_lock:
+        con = _push_con()
+        try:
+            return [dict(r) for r in con.execute(
+                "SELECT endpoint, p256dh, auth FROM push_subscriptions"
+                " ORDER BY created_at")]
+        finally:
+            con.close()
+
+def push_subscribe(endpoint, p256dh, auth):
+    """Insert or refresh one subscription (a browser re-subscribing
+    the same endpoint updates its keys). Returns (created, count)."""
+    now = int(time.time())
+    with _push_lock:
+        con = _push_con()
+        try:
+            existed = con.execute(
+                "SELECT 1 FROM push_subscriptions WHERE endpoint = ?",
+                (endpoint,)).fetchone() is not None
+            con.execute(
+                "INSERT INTO push_subscriptions"
+                " (endpoint, p256dh, auth, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?)"
+                " ON CONFLICT(endpoint) DO UPDATE SET"
+                " p256dh = excluded.p256dh, auth = excluded.auth,"
+                " updated_at = excluded.updated_at",
+                (endpoint, p256dh, auth, now, now))
+            con.commit()
+            n = con.execute(
+                "SELECT COUNT(*) FROM push_subscriptions").fetchone()[0]
+            return (not existed), n
+        finally:
+            con.close()
+
+def push_remove(endpoint):
+    """Delete one subscription — unsubscribe, or the sender pruning
+    a dead endpoint. Returns (removed, count)."""
+    if not os.path.exists(PUSH_DB):
+        return False, 0
+    with _push_lock:
+        con = _push_con()
+        try:
+            cur = con.execute(
+                "DELETE FROM push_subscriptions WHERE endpoint = ?",
+                (endpoint,))
+            con.commit()
+            n = con.execute(
+                "SELECT COUNT(*) FROM push_subscriptions").fetchone()[0]
+            return cur.rowcount > 0, n
+        finally:
+            con.close()
+
+def _b64url_bytes(value):
+    """Decoded bytes of a base64url string, or None when malformed."""
+    if not isinstance(value, str) or not value or len(value) > 512:
+        return None
+    if re.fullmatch(r"[A-Za-z0-9_-]+={0,2}", value) is None:
+        return None
+    try:
+        return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
+    except (binascii.Error, ValueError):
+        return None
+
+def validate_subscription(body):
+    """Validate a Web Push subscription in the shape
+    PushSubscription.toJSON() produces — {endpoint, keys: {p256dh,
+    auth}} — optionally wrapped in a 'subscription' member.
+    Returns (endpoint, p256dh, auth, error); error is None on
+    success. p256dh must be the 65-byte uncompressed EC point and
+    auth at least 16 bytes, per RFC 8291."""
+    if not isinstance(body, dict):
+        return None, None, None, "invalid JSON body"
+    sub = body.get("subscription")
+    if not isinstance(sub, dict):
+        sub = body
+    endpoint = sub.get("endpoint")
+    keys = sub.get("keys")
+    if not isinstance(keys, dict):
+        keys = {}
+    if not isinstance(endpoint, str) \
+            or not endpoint.startswith("https://") \
+            or len(endpoint) > 2048 \
+            or any(ch.isspace() for ch in endpoint):
+        return None, None, None, \
+            "subscription endpoint must be an https URL"
+    p256dh_raw = _b64url_bytes(keys.get("p256dh"))
+    if p256dh_raw is None or len(p256dh_raw) != 65 \
+            or p256dh_raw[0] != 0x04:
+        return None, None, None, \
+            "subscription keys.p256dh must be a base64url" \
+            " uncompressed EC point"
+    auth_raw = _b64url_bytes(keys.get("auth"))
+    if auth_raw is None or len(auth_raw) < 16:
+        return None, None, None, \
+            "subscription keys.auth must be base64url," \
+            " at least 16 bytes"
+    return endpoint, keys["p256dh"], keys["auth"], None
+
 def run_kanban(args, timeout=90):
     """Run a supported `hermes kanban` CLI verb (argv form, never a shell
     string, so task titles and comment text cannot become shell syntax).
@@ -640,6 +821,659 @@ def agents():
     con.close()
     return rows
 
+# ---------------------------------------------------------------- Argon 0
+# Ordered, resumable event spine. Discovery verdict (live store study,
+# Dec 10, 2026): the kanban store already carries a native audit table,
+# task_events, whose id is INTEGER PRIMARY KEY AUTOINCREMENT -- durable,
+# monotonic, and never reused within the life of that database. The spine
+# therefore uses that id directly as `seq`; no bridge-minted sequence and
+# no bridge state file exist to drift from the store, and a bridge restart
+# resumes from the store itself. What the store does NOT provide is a
+# change notification, so one bridge thread polls the read-only store for
+# id > head (polling-derived delivery over a native log -- delivery
+# latency is bounded by the poll interval, ordering is not).
+#
+# Honest scope: only mutations the store records in task_events are
+# streamed. There is no agents table (agent state is derived from tasks
+# and runs), no task updated_at, comments are not one-to-one with
+# `commented` events, and document/output files on disk can change with
+# no store record at all. A snapshot is the reconciliation path for
+# everything outside the event log; see the bridge README.
+#
+# Each streamed event carries the owning task's board row as observed
+# when the bridge first saw the event (null when the row is gone), so a
+# client that starts from a snapshot and applies events in seq order
+# converges on the board. That row is observation-time state, not a
+# historical record of the task at the event's own timestamp: several
+# events first seen in one poll carry the same, latest row. Applying an
+# event is an idempotent upsert (or removal when task is null), so
+# replaying an already-applied seq changes nothing.
+import hashlib as _hashlib
+import hmac as _hmac
+from collections import deque as _deque
+
+def _spine_env_int(name, default, lo, hi):
+    try:
+        return max(lo, min(hi, int(os.environ.get(name, "").strip() or default)))
+    except ValueError:
+        return default
+
+def _spine_env_float(name, default, lo, hi):
+    try:
+        return max(lo, min(hi, float(os.environ.get(name, "").strip() or default)))
+    except ValueError:
+        return default
+
+SPINE_BUFFER = _spine_env_int("BRIDGE_SPINE_BUFFER", 5000, 10, 50000)
+SPINE_POLL_SECONDS = _spine_env_float("BRIDGE_SPINE_POLL_SECONDS", 0.5, 0.05, 30.0)
+SPINE_HEARTBEAT_SECONDS = _spine_env_float(
+    "BRIDGE_SPINE_HEARTBEAT_SECONDS", 15.0, 0.1, 120.0)
+SPINE_MAX_STREAMS = _spine_env_int("BRIDGE_SPINE_MAX_STREAMS", 16, 1, 128)
+
+_SPINE_SELECT = (
+    "SELECT e.*, t.id AS _t_id, t.title AS _t_title,"
+    " t.status AS _t_status, t.assignee AS _t_assignee,"
+    " t.tenant AS _t_tenant, t.created_at AS _t_created_at"
+    " FROM task_events e LEFT JOIN tasks t ON t.id = e.task_id")
+
+def _spine_event(row, stream_id):
+    r = dict(row)
+    task = None
+    if r.get("_t_id") is not None:
+        task = {"id": r["_t_id"], "title": r["_t_title"],
+                "status": r["_t_status"], "assignee": r["_t_assignee"],
+                "tenant": r["_t_tenant"], "created_at": r["_t_created_at"]}
+    try:
+        payload = json.loads(r["payload"]) if r.get("payload") else None
+    except (ValueError, TypeError):
+        payload = r.get("payload")
+    return {"seq": r["id"], "stream_id": stream_id, "kind": r["kind"],
+            "task_id": r["task_id"], "run_id": r.get("run_id"),
+            "created_at": r["created_at"], "payload": payload,
+            "task": task}
+
+class EventSpine:
+    """Bounded in-memory ring over the store's native event log.
+
+    Retention is the ring, deliberately: a cursor older than the ring
+    gets an explicit snapshot_required instead of a silent partial
+    replay, even though the store itself still holds the rows. That
+    keeps one resume contract for live, restarted, and long-absent
+    clients, and bounds bridge memory whatever the store grows to."""
+
+    def __init__(self):
+        self.cond = threading.Condition()
+        self.ring = _deque(maxlen=SPINE_BUFFER)
+        self.head = 0
+        self.stream_id = None
+        self.loaded = False
+        self.last_error = None
+        self._started = False
+        self.stream_slots = threading.BoundedSemaphore(SPINE_MAX_STREAMS)
+
+    def _stream_id(self, con):
+        """Identity of this event log, derived from its first row, so it
+        is stable across bridge restarts and changes if the database is
+        ever replaced (when seq alone would silently mean something
+        else). An empty log reports "empty"; the first event changes the
+        id, which correctly forces early clients back to a snapshot."""
+        row = con.execute(
+            "SELECT id, task_id, created_at FROM task_events"
+            " ORDER BY id LIMIT 1").fetchone()
+        if row is None:
+            return "empty"
+        raw = f"task_events:{row[0]}:{row[1]}:{row[2]}".encode()
+        return _hashlib.sha256(raw).hexdigest()[:16]
+
+    def poll_once(self):
+        """Load the ring on first use, then append every event past the
+        head. Returns the number of new events; store errors are
+        recorded, not raised, so a transient lock cannot kill the
+        poller or a request."""
+        with self.cond:
+            try:
+                con = _con()
+                try:
+                    sid = self._stream_id(con)
+                    if not self.loaded or sid != self.stream_id:
+                        # First load, or the database was replaced under
+                        # us: start the ring again from the new log.
+                        rows = con.execute(
+                            _SPINE_SELECT + " ORDER BY e.id DESC LIMIT ?",
+                            (SPINE_BUFFER,)).fetchall()
+                        self.ring.clear()
+                        self.ring.extend(
+                            _spine_event(r, sid) for r in reversed(rows))
+                        self.head = self.ring[-1]["seq"] if self.ring else 0
+                        self.stream_id = sid
+                        self.loaded = True
+                        self.last_error = None
+                        self.cond.notify_all()
+                        return len(self.ring)
+                    added = 0
+                    while True:
+                        rows = con.execute(
+                            _SPINE_SELECT
+                            + " WHERE e.id > ? ORDER BY e.id LIMIT 1000",
+                            (self.head,)).fetchall()
+                        if not rows:
+                            break
+                        for r in rows:
+                            ev = _spine_event(r, sid)
+                            self.ring.append(ev)
+                            self.head = ev["seq"]
+                        added += len(rows)
+                        if len(rows) < 1000:
+                            break
+                    self.last_error = None
+                    if added:
+                        self.cond.notify_all()
+                    return added
+                finally:
+                    con.close()
+            except Exception as e:  # store briefly unavailable, etc.
+                self.last_error = str(e)
+                return 0
+
+    def ensure_started(self):
+        with self.cond:
+            if self._started:
+                return
+            self._started = True
+        self.poll_once()
+        def loop():
+            while True:
+                time.sleep(SPINE_POLL_SECONDS)
+                self.poll_once()
+        threading.Thread(target=loop, daemon=True,
+                         name="event-spine-poller").start()
+
+    def bounds(self):
+        with self.cond:
+            return {"stream_id": self.stream_id,
+                    "oldest_seq": self.ring[0]["seq"] if self.ring else None,
+                    "head_seq": self.head, "buffer": SPINE_BUFFER}
+
+    def cursor_problem(self, after, stream_id):
+        """None when `after` can be resumed from the ring, else the
+        snapshot_required payload. Conservative at the ring edge: a
+        cursor that might have missed an evicted event is refused."""
+        with self.cond:
+            b = {"stream_id": self.stream_id,
+                 "oldest_seq": self.ring[0]["seq"] if self.ring else None,
+                 "head_seq": self.head, "buffer": SPINE_BUFFER}
+            reason = None
+            if stream_id and stream_id != self.stream_id:
+                reason = "stream_id does not match this event log"
+            elif after > self.head:
+                reason = "cursor is ahead of the event log"
+            elif self.ring and after < self.ring[0]["seq"] - 1:
+                reason = "cursor is older than the retained event buffer"
+            elif not self.ring and after != 0:
+                reason = "cursor does not match an empty event log"
+            if reason is None:
+                return None
+            return {"ok": False, "error": "snapshot_required",
+                    "reason": reason, **b}
+
+    def events_after(self, after, limit):
+        with self.cond:
+            out = [e for e in self.ring if e["seq"] > after][:limit]
+            return out
+
+    def snapshot(self):
+        """Board + agents + seq read in ONE store transaction, so the
+        seq names exactly the state returned: applying every event with
+        a greater seq converges on the live board."""
+        self.poll_once()
+        con = _con()
+        try:
+            con.execute("BEGIN")
+            seq = con.execute(
+                "SELECT COALESCE(MAX(id), 0) FROM task_events").fetchone()[0]
+            sid = self._stream_id(con)
+            tasks = [dict(r) for r in con.execute(
+                "SELECT id, title, status, assignee, tenant, created_at"
+                " FROM tasks ORDER BY created_at")]
+            agent_rows = [dict(r) for r in con.execute(
+                """SELECT profile,
+                          COUNT(*) AS runs,
+                          SUM(CASE WHEN outcome = 'done' OR status = 'done' THEN 1 ELSE 0 END) AS done,
+                          SUM(CASE WHEN outcome = 'failed' OR status = 'failed' THEN 1 ELSE 0 END) AS failed,
+                          MAX(COALESCE(ended_at, last_heartbeat_at, started_at)) AS last_active
+                   FROM task_runs GROUP BY profile ORDER BY profile""")]
+            con.execute("COMMIT")
+        finally:
+            con.close()
+        # Catch the ring up to at least the snapshot seq, so the client
+        # can resume from it immediately.
+        self.poll_once()
+        counts = {}
+        for t in tasks:
+            counts[t["status"]] = counts.get(t["status"], 0) + 1
+        return {"ok": True, "stream_id": sid, "seq": seq,
+                **{k: v for k, v in self.bounds().items()
+                   if k != "stream_id"},
+                "board": {"tasks": tasks, "counts": counts,
+                          "status_order": STATUS_ORDER},
+                "agents": agent_rows}
+
+SPINE = EventSpine()
+
+# ---------------------------------------------------------------- Argon 1/2
+# Derived pressure, output provenance, and the official add-on manifest.
+# Read-only throughout, and deliberately narrow:
+#
+# * Pressure is counters, not a score. Every number is a count or a
+#   duration over rows the kanban store actually recorded (tasks, runs,
+#   events), returned with its basis so a client can label it derived.
+#   There is no thermal/token/tool-error/turn telemetry here: the kanban
+#   store has no such fields, and the bridge does not couple itself to
+#   the agent's undocumented session store to go looking for them.
+# * Time-in-state is reconstructed only from events whose resulting
+#   status the store states or the documented lifecycle fixes. Intervals
+#   the log cannot name (a creation event with no status, before the
+#   first naming event) accumulate under "unknown", never a guess, and
+#   each task reports whether the reconstruction still matches its row.
+# * Provenance is record-level, never span-level: which runs recorded a
+#   path, and the bytes as they are now. A file on disk can change with
+#   no store record, so file provenance is "partial" at best; only text
+#   held in the store itself is "verified". No filesystem path is served.
+# * The add-on manifest lists only plugins the installer's own metadata
+#   marks official-tier and that are still present on disk. Enabled /
+#   configured state is not exposed by any source the bridge may read
+#   (it does not parse the agent's config, which also holds secrets),
+#   so it is reported as null, not assumed.
+#
+# Queued directives and a plan-only fork are NOT implemented here: no
+# verified mechanism can bind or verify a running worker's compliance,
+# and no verified mechanism hard-blocks a local worker's write tools.
+# A stub that looked like either would be a fake control.
+
+def _event_status(kind, payload):
+    """(is_transition, status_or_None) for one event. Only kinds whose
+    resulting status is stated in the payload or fixed by the documented
+    lifecycle are transitions; a creation without a status is a
+    transition to unknown (None), and everything else is not one."""
+    p = payload if isinstance(payload, dict) else {}
+    if kind == "created":
+        s = p.get("status")
+        return True, s if s in STATUS_ORDER else None
+    if kind == "status":
+        s = p.get("status")
+        return True, s if s in STATUS_ORDER else None
+    if kind in ("crashed", "rate_limited", "protocol_violation",
+                "reclaimed"):
+        s = p.get("retry_status")
+        return True, s if s in STATUS_ORDER else None
+    fixed = {"promoted": "ready", "dependency_wait": "todo",
+             "claimed": "running", "blocked": "blocked",
+             # The dispatcher auto-blocks after the failure limit
+             # (documented); gave_up's retry_status names where an
+             # unblock would send it, not where it sits.
+             "gave_up": "blocked", "unblocked": "ready",
+             "completed": "done", "archived": "archived"}
+    if kind in fixed:
+        return True, fixed[kind]
+    return False, None
+
+_PRESSURE_KINDS = ("claimed", "spawned", "crashed", "rate_limited",
+                   "protocol_violation", "gave_up", "blocked",
+                   "unblocked", "reclaimed", "worker_lost", "heartbeat",
+                   "commented", "respawn_guarded")
+
+def pressure(now=None):
+    """Derived pressure counters per task and per agent profile, from
+    one read transaction. No scalar score: weighting counters into
+    "pressure" is a presentation choice, and baking one in here would
+    present an opinion as telemetry."""
+    now = int(time.time()) if now is None else int(now)
+    con = _con()
+    con.execute("BEGIN")
+    tasks = [dict(r) for r in con.execute(
+        "SELECT * FROM tasks ORDER BY created_at")]
+    runs = [dict(r) for r in con.execute(
+        "SELECT * FROM task_runs ORDER BY id")]
+    events = [dict(r) for r in con.execute(
+        "SELECT id, task_id, run_id, kind, payload, created_at"
+        " FROM task_events ORDER BY id")]
+    con.close()
+    runs_by_task, run_by_id = {}, {}
+    for r in runs:
+        runs_by_task.setdefault(r["task_id"], []).append(r)
+        run_by_id[r["id"]] = r
+    events_by_task = {}
+    for e in events:
+        events_by_task.setdefault(e["task_id"], []).append(e)
+    out_tasks = []
+    for t in tasks:
+        evs = events_by_task.get(t["id"], [])
+        counts = {k: 0 for k in _PRESSURE_KINDS}
+        durations, state, since = {}, None, None
+        for e in evs:
+            if e["kind"] in counts:
+                counts[e["kind"]] += 1
+            try:
+                payload = json.loads(e["payload"]) if e.get("payload") else None
+            except (ValueError, TypeError):
+                payload = None
+            is_transition, nxt = _event_status(e["kind"], payload)
+            if not is_transition:
+                continue
+            at = int(_ts(e.get("created_at")))
+            if since is not None and at > since:
+                key = state or "unknown"
+                durations[key] = durations.get(key, 0) + (at - since)
+            if since is None or at >= since:
+                state, since = nxt, at
+        if since is not None and now > since:
+            key = state or "unknown"
+            durations[key] = durations.get(key, 0) + (now - since)
+        truns = runs_by_task.get(t["id"], [])
+        outcomes = {}
+        for r in truns:
+            o = r.get("outcome") or r.get("status") or "unknown"
+            outcomes[o] = outcomes.get(o, 0) + 1
+        active = next((r for r in reversed(truns)
+                       if not _run_closed(r)), None)
+        out_tasks.append({
+            "task_id": t["id"], "status": t.get("status"),
+            "assignee": t.get("assignee"), "tenant": t.get("tenant"),
+            "created_at": t.get("created_at"),
+            "time_in_state_seconds": durations,
+            "current_state_since": since,
+            "current_state_seconds": (max(0, now - since)
+                                      if since is not None else None),
+            "reconstructed_status": state,
+            "reconstruction_matches": state == t.get("status"),
+            "event_counts": counts,
+            "runs": len(truns), "run_outcomes": outcomes,
+            # Claims past the first are re-spawns the log recorded;
+            # a blocked-absorption run row is not a retry.
+            "respawns": max(0, counts["claimed"] - 1),
+            "consecutive_failures": t.get("consecutive_failures"),
+            "block_recurrences": t.get("block_recurrences"),
+            "last_heartbeat_at": t.get("last_heartbeat_at"),
+            "active_run": ({"run_id": active["id"],
+                            "profile": active.get("profile"),
+                            "started_at": active.get("started_at"),
+                            "last_heartbeat_at":
+                                active.get("last_heartbeat_at"),
+                            "heartbeat_age_seconds": (
+                                max(0, now - int(_ts(
+                                    active.get("last_heartbeat_at"))))
+                                if active.get("last_heartbeat_at")
+                                else None)}
+                           if active else None),
+        })
+    agents_map = {}
+    for r in runs:
+        a = agents_map.setdefault(r.get("profile"), {
+            "profile": r.get("profile"), "runs": 0, "run_outcomes": {},
+            "event_counts": {k: 0 for k in _PRESSURE_KINDS},
+            "active_runs": 0, "assigned_open_tasks": 0})
+        a["runs"] += 1
+        o = r.get("outcome") or r.get("status") or "unknown"
+        a["run_outcomes"][o] = a["run_outcomes"].get(o, 0) + 1
+        if not _run_closed(r):
+            a["active_runs"] += 1
+    for e in events:
+        r = run_by_id.get(e.get("run_id"))
+        if r is not None and e["kind"] in _PRESSURE_KINDS:
+            agents_map[r.get("profile")]["event_counts"][e["kind"]] += 1
+    for t in tasks:
+        if t.get("status") not in ("done", "archived") \
+                and t.get("assignee") in agents_map:
+            agents_map[t["assignee"]]["assigned_open_tasks"] += 1
+    return {
+        "derived": True, "as_of": now,
+        "basis": {
+            "source": "kanban store tasks/task_runs/task_events,"
+                      " one read transaction",
+            "time_in_state": "intervals between events whose resulting"
+                             " status the payload states or the documented"
+                             " lifecycle fixes; unnamed intervals are"
+                             " 'unknown'; the open interval runs to as_of,"
+                             " terminal states included",
+            "respawns": "claimed events past the first",
+            "absent": ["tool_errors", "turns", "tokens", "thermal"],
+            "absent_reason": "no such fields in the kanban store; the"
+                             " bridge does not read the agent's"
+                             " undocumented session store",
+            "score": None,
+        },
+        "tasks": out_tasks,
+        "agents": sorted(agents_map.values(),
+                         key=lambda a: a["profile"] or ""),
+    }
+
+HASH_CAP = 16 * 1024 * 1024
+
+def _file_facts(path, roots):
+    """(confidence, facts) for a recorded file, in the content route's
+    check order. Outside the roots is 'external' and is not opened;
+    the never-served set is not opened either. The hash names the bytes
+    as they are now -- it cannot prove who wrote them."""
+    if not path or not os.path.isfile(path):
+        return "partial", {"available": False, "sha256": None}
+    if not _confined(path, roots):
+        return "external", {"available": True, "sha256": None,
+                            "note": "outside the allowed roots; not read"}
+    if _denied(path):
+        return "partial", {"available": True, "sha256": None,
+                           "note": "in the never-served set; not read"}
+    size = os.path.getsize(path)
+    facts = {"available": True, "size": size,
+             "file_mtime": int(os.path.getmtime(path)), "sha256": None}
+    if size > HASH_CAP:
+        facts["note"] = f"larger than the {HASH_CAP}-byte hash cap"
+        return "partial", facts
+    h = _hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    facts["sha256"] = h.hexdigest()
+    return "partial", facts
+
+def output_provenance(task_id, output_id):
+    """Record-level provenance for one output id: every run that
+    recorded the same path (across tasks), the earliest as origin and
+    the latest as last recorder -- recorder, not proven writer -- plus
+    a confidence the evidence supports. (http_status, payload)."""
+    con = _con()
+    row = con.execute("SELECT * FROM tasks WHERE id = ?",
+                      (task_id,)).fetchone()
+    if row is None:
+        con.close()
+        return 404, {"ok": False, "error": "task not found"}
+    task = dict(row)
+    kind, _, rest = (output_id or "").partition(":")
+    base = {"output_id": output_id, "task_id": task_id, "kind": kind,
+            "span_provenance": None,
+            "basis": "store records plus the file as it is now;"
+                     " no per-span or per-edit record exists"}
+    if kind == "art":
+        run_id, _, idx = rest.rpartition(":")
+        runs = [dict(r) for r in con.execute(
+            "SELECT * FROM task_runs ORDER BY id")]
+        con.close()
+        run = next((r for r in runs if str(r["id"]) == run_id
+                    and r["task_id"] == task_id), None)
+        arts = _parse_meta(run.get("metadata")).get("artifacts") \
+            if run else None
+        try:
+            i = int(idx)
+        except ValueError:
+            i = -1
+        if not isinstance(arts, list) or not (0 <= i < len(arts)) \
+                or not isinstance(arts[i], str):
+            return 404, {"ok": False, "error": "output not found"}
+        path = arts[i]
+        norm = os.path.normcase(os.path.normpath(path))
+        refs = []
+        for r in runs:
+            for a in _parse_meta(r.get("metadata")).get("artifacts") or []:
+                if isinstance(a, str) and \
+                        os.path.normcase(os.path.normpath(a)) == norm:
+                    refs.append({
+                        "task_id": r["task_id"], "run_id": r["id"],
+                        "profile": r.get("profile"),
+                        "recorded_at": r.get("ended_at")
+                        or r.get("started_at"),
+                        "outcome": r.get("outcome") or r.get("status")})
+                    break
+        refs.sort(key=lambda x: (_ts(x["recorded_at"]), x["run_id"]))
+        roots = [r for r in (task.get("workspace_path"),) if r] + \
+            list(CONTENT_ROOTS)
+        confidence, facts = _file_facts(path, roots)
+        return 200, {"ok": True, **base, "title": os.path.basename(path),
+                     "confidence": confidence, **facts,
+                     "origin": refs[0] if refs else None,
+                     "last_recorded_by": refs[-1] if refs else None,
+                     "contributors": sorted({x["profile"] for x in refs
+                                             if x["profile"]}),
+                     "references": refs}
+    if kind == "sum":
+        run_row = con.execute(
+            "SELECT * FROM task_runs WHERE task_id = ? AND id = ?",
+            (task_id, rest)).fetchone()
+        con.close()
+        if run_row is None:
+            return 404, {"ok": False, "error": "output not found"}
+        run = dict(run_row)
+        text = _run_text(run, _parse_meta(run.get("metadata")))
+        if not text:
+            return 404, {"ok": False, "error": "output not found"}
+        data = text.encode("utf-8", "replace")
+        ref = {"task_id": task_id, "run_id": run["id"],
+               "profile": run.get("profile"),
+               "recorded_at": run.get("ended_at") or run.get("started_at"),
+               "outcome": run.get("outcome") or run.get("status")}
+        return 200, {"ok": True, **base, "title": "Run summary",
+                     "confidence": "verified", "available": True,
+                     "size": len(data),
+                     "sha256": _hashlib.sha256(data).hexdigest(),
+                     "origin": ref, "last_recorded_by": ref,
+                     "contributors": [run["profile"]]
+                     if run.get("profile") else [],
+                     "references": [ref]}
+    if kind == "att":
+        try:
+            att = con.execute(
+                "SELECT * FROM task_attachments"
+                " WHERE task_id = ? AND id = ?",
+                (task_id, rest)).fetchone()
+        except sqlite3.Error:
+            att = None
+        con.close()
+        if att is None:
+            return 404, {"ok": False, "error": "output not found"}
+        a = dict(att)
+        confidence, facts = _file_facts(a.get("stored_path") or "",
+                                        [ATTACH_ROOT])
+        ref = {"task_id": task_id, "run_id": None,
+               "profile": a.get("uploaded_by"),
+               "recorded_at": a.get("created_at"), "outcome": None}
+        return 200, {"ok": True, **base,
+                     "title": a.get("filename"), "confidence": confidence,
+                     **facts, "origin": ref, "last_recorded_by": ref,
+                     "contributors": [a["uploaded_by"]]
+                     if a.get("uploaded_by") else [],
+                     "references": [ref]}
+    if kind == "log" and rest == task_id:
+        con.close()
+        confidence, facts = _file_facts(
+            os.path.join(LOG_ROOT, task_id + ".log"), [LOG_ROOT])
+        if not facts["available"]:
+            return 410, {"ok": False,
+                         "error": "output file no longer exists"}
+        return 200, {"ok": True, **base, "title": "Run log",
+                     "confidence": confidence, **facts, "origin": None,
+                     "last_recorded_by": None, "contributors": [],
+                     "references": [],
+                     "note": "attributed by the per-task log path"
+                             " convention only; no run recorded it"}
+    con.close()
+    return 404, {"ok": False, "error": "output not found"}
+
+PLUGINS_ROOT = os.environ.get("BRIDGE_PLUGINS_ROOT", "").strip() \
+    or os.path.join(HOME, "plugins")
+
+def _plugin_manifest(path):
+    """Top-level scalar fields of a plugin.yaml, without a YAML
+    dependency. Only the named fields, only single-line scalars: a
+    folded description is skipped rather than half-parsed, and nothing
+    under env/dependency sections is ever read into the response."""
+    out = {}
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            lines = f.read(64 * 1024).splitlines()
+    except OSError:
+        return out
+    for line in lines:
+        m = re.match(r"^(name|label|kind|version|author|homepage|"
+                     r"description):\s*(.+?)\s*$", line)
+        if not m or m.group(2) in (">", "|", ">-", "|-"):
+            continue
+        out[m.group(1)] = m.group(2).strip("\"'")[:300]
+    return out
+
+def addons():
+    """Official-tier plugins actually present, per the installer's own
+    metadata. No metadata, no list: an honest unknown, never a
+    hardcoded catalogue. Enabled/configured is null -- the only source
+    is the agent config, which also holds secrets and which the bridge
+    does not parse."""
+    meta_path = os.path.join(PLUGINS_ROOT, ".install-metadata.json")
+    try:
+        with open(meta_path, encoding="utf-8") as f:
+            meta = json.load(f)
+        if not isinstance(meta, dict):
+            raise ValueError("install metadata is not an object")
+    except (OSError, ValueError):
+        return {"addons": [], "source_status": "unknown",
+                "basis": "installer metadata unreadable or absent;"
+                         " nothing is claimed"}
+    out = []
+    for name, entry in sorted(meta.items()):
+        if not isinstance(entry, dict):
+            continue
+        catalog = entry.get("catalog") or {}
+        if catalog.get("tier") != "official":
+            continue
+        plugin_dir = os.path.join(PLUGINS_ROOT, name)
+        if not os.path.isdir(plugin_dir):
+            continue
+        manifest = _plugin_manifest(
+            os.path.join(plugin_dir, "plugin.yaml"))
+        out.append({
+            "id": name, "tier": "official", "installed": True,
+            "enabled": None, "configured": None,
+            "name": manifest.get("name") or name,
+            "label": manifest.get("label"),
+            "kind": manifest.get("kind"),
+            "version": manifest.get("version"),
+            "author": manifest.get("author"),
+            "homepage": manifest.get("homepage"),
+            "description": manifest.get("description"),
+            "catalog_repo": catalog.get("repo"),
+            "catalog_sha": catalog.get("sha"),
+            "pinned": entry.get("pinned"),
+        })
+    try:
+        present = [n for n in os.listdir(PLUGINS_ROOT)
+                   if os.path.isdir(os.path.join(PLUGINS_ROOT, n))]
+    except OSError:
+        present = []
+    return {"addons": out, "source_status": "installer-metadata",
+            "unverified_present_count":
+                len([n for n in present
+                     if n not in {a["id"] for a in out}]),
+            "basis": "official tier in the installer's metadata and"
+                     " present on disk; enabled/configured is not"
+                     " exposed by a source the bridge may read"}
+
+
 PAGE = """<!DOCTYPE html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Hermes Mission Control</title>
@@ -656,7 +1490,7 @@ button{background:#2f81f7;color:#fff;border:0;border-radius:8px;padding:9px 14px
 .dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#3fb950;margin-right:6px}
 </style></head><body>
 <h1><span class="dot"></span>Hermes Mission Control</h1>
-<div class="sub">Phase 0 spike &middot; live from the Hermes host over Tailscale &middot; <span id="upd">loading</span></div>
+<div class="sub">Phase 0 spike &middot; live from the Hermes host over Tailscale__ENV_LABEL__ &middot; <span id="upd">loading</span></div>
 <button id="nudge">Nudge dispatcher</button> <span id="msg" style="font-size:12px;color:#8b94a3"></span>
 <div class="cols" id="cols" style="margin-top:14px"></div>
 <script>
@@ -693,7 +1527,7 @@ class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def _cors(self):
         self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Headers", "X-Bridge-Token, Content-Type")
+        self.send_header("Access-Control-Allow-Headers", "X-Bridge-Token, Content-Type, Last-Event-ID")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Max-Age", "86400")
     def do_OPTIONS(self):
@@ -715,15 +1549,163 @@ class H(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+    def _spine(self, u, q):
+        """Argon Phase 0 event spine routes. Header-only auth, on
+        purpose: a stream URL is long-lived and gets logged, cached and
+        copied, so the bridge token never travels in one. The older
+        routes keep their existing auth forms unchanged."""
+        if "token" in q:
+            return self._json(
+                {"ok": False,
+                 "error": "spine routes take the token in the "
+                          "X-Bridge-Token header, never in the URL"}, 400)
+        got = self.headers.get("X-Bridge-Token") or ""
+        if not TOKEN or not _hmac.compare_digest(got, TOKEN):
+            return self._json({"ok": False, "error": "unauthorized"}, 401)
+        SPINE.ensure_started()
+        SPINE.poll_once()
+        if not SPINE.loaded:
+            return self._json(
+                {"ok": False, "error": "event store unavailable",
+                 "detail": SPINE.last_error}, 503)
+        if u.path == "/api/spine/snapshot":
+            return self._json(SPINE.snapshot())
+        if u.path not in ("/api/spine/events", "/api/spine/stream"):
+            return self._json({"ok": False, "error": "not found"}, 404)
+        # Cursor: Last-Event-ID (the SSE resume header) wins over ?after=.
+        raw = self.headers.get("Last-Event-ID")
+        if raw is None or raw == "":
+            raw = q.get("after", [""])[0]
+        if raw == "" and u.path == "/api/spine/stream":
+            after = SPINE.bounds()["head_seq"]  # live only; see hello
+        else:
+            try:
+                after = int(raw)
+            except (TypeError, ValueError):
+                return self._json(
+                    {"ok": False,
+                     "error": "after / Last-Event-ID must be an integer "
+                              "seq"}, 400)
+            if after < 0:
+                return self._json(
+                    {"ok": False, "error": "seq must not be negative"}, 400)
+        problem = SPINE.cursor_problem(after, q.get("stream_id", [""])[0])
+        if problem is not None:
+            return self._json(problem, 409)
+        if u.path == "/api/spine/events":
+            try:
+                limit = int(q.get("limit", ["500"])[0])
+            except ValueError:
+                limit = 500
+            limit = max(1, min(limit, 1000))
+            events = SPINE.events_after(after, limit)
+            b = SPINE.bounds()
+            return self._json(
+                {"ok": True, **b, "events": events,
+                 "next_after": events[-1]["seq"] if events else after,
+                 "has_more": bool(events)
+                 and events[-1]["seq"] < b["head_seq"]})
+        return self._spine_stream(after)
+    def _spine_stream(self, after):
+        """Server-Sent Events over the ring. Bounded on every side: a
+        capped number of concurrent streams, a socket write timeout so
+        a client that stops reading is dropped, and an explicit
+        snapshot_required (then close) if the ring ever laps a slow
+        client -- never a silent gap."""
+        if not SPINE.stream_slots.acquire(blocking=False):
+            return self._json(
+                {"ok": False, "error": "too many event streams"}, 503)
+        try:
+            self.connection.settimeout(10)
+            self.send_response(200)
+            self._cors()
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("X-Accel-Buffering", "no")
+            self.end_headers()
+            def send(text):
+                self.wfile.write(text.encode())
+                self.wfile.flush()
+            def send_event(name, obj, seq=None):
+                lines = []
+                if seq is not None:
+                    lines.append(f"id: {seq}")
+                lines.append(f"event: {name}")
+                lines.append("data: " + json.dumps(obj))
+                send("\n".join(lines) + "\n\n")
+            send_event("hello", {"ok": True, **SPINE.bounds(),
+                                 "after": after,
+                                 "heartbeat_seconds":
+                                     SPINE_HEARTBEAT_SECONDS})
+            last_write = time.monotonic()
+            while True:
+                with SPINE.cond:
+                    problem = None
+                    if SPINE.ring and after < SPINE.ring[0]["seq"] - 1:
+                        problem = {"ok": False,
+                                   "error": "snapshot_required",
+                                   "reason": "the retained event buffer "
+                                             "lapped this stream"}
+                    events = [e for e in SPINE.ring
+                              if e["seq"] > after][:500]
+                    if not events and problem is None:
+                        SPINE.cond.wait(timeout=min(
+                            SPINE_HEARTBEAT_SECONDS, 1.0))
+                        events = [e for e in SPINE.ring
+                                  if e["seq"] > after][:500]
+                if problem is not None:
+                    send_event("snapshot_required",
+                               {**problem, **SPINE.bounds()})
+                    return
+                for ev in events:
+                    send_event("kanban", ev, seq=ev["seq"])
+                    after = ev["seq"]
+                    last_write = time.monotonic()
+                if not events and \
+                        time.monotonic() - last_write \
+                        >= SPINE_HEARTBEAT_SECONDS:
+                    send(f": heartbeat {after}\n\n")
+                    last_write = time.monotonic()
+        except (BrokenPipeError, ConnectionResetError, TimeoutError,
+                OSError):
+            return  # client went away or stopped reading; slot freed below
+        finally:
+            SPINE.stream_slots.release()
     def do_GET(self):
         u = urlparse(self.path); q = parse_qs(u.query)
         if u.path == "/api/health":
             b = board()
-            return self._json({"ok": True, "service": "mission-control-bridge", "counts": b["counts"]})
+            return self._json(health_payload(b["counts"]))
+        if u.path.startswith("/api/spine/"):
+            return self._spine(u, q)
+        if u.path in ("/api/pressure", "/api/addons") or \
+                u.path.endswith("/provenance"):
+            # Argon 1/2 routes: header-only, like the spine.
+            if "token" in q:
+                return self._json(
+                    {"ok": False,
+                     "error": "this route takes the token in the "
+                              "X-Bridge-Token header, never in the URL"},
+                    400)
+            got = self.headers.get("X-Bridge-Token") or ""
+            if not TOKEN or not _hmac.compare_digest(got, TOKEN):
+                return self._json({"ok": False, "error": "unauthorized"},
+                                  401)
+            if u.path == "/api/pressure":
+                return self._json({"ok": True, **pressure()})
+            if u.path == "/api/addons":
+                return self._json({"ok": True, **addons()})
+            parts = [x for x in u.path.split("/") if x]
+            if len(parts) == 6 and parts[:2] == ["api", "task"] \
+                    and parts[3] == "outputs":
+                code, payload = output_provenance(
+                    parts[2], unquote(parts[4]))
+                return self._json(payload, code)
+            return self._json({"ok": False, "error": "not found"}, 404)
         if not self._auth(q):
             return self._json({"ok": False, "error": "unauthorized"}, 401)
         if u.path == "/":
-            body = PAGE.encode()
+            body = PAGE.replace("__ENV_LABEL__", env_label_html()).encode()
             self.send_response(200)
             self._cors()
             self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -732,6 +1714,15 @@ class H(BaseHTTPRequestHandler):
             self.wfile.write(body)
         elif u.path == "/api/board":
             self._json({"ok": True, **board()})
+        elif u.path == "/api/push/key":
+            if not VAPID_PUBLIC_KEY:
+                self._json({"ok": False,
+                            "error": "push is not configured on this bridge"}, 503)
+            else:
+                self._json({"ok": True, "vapid_public_key": VAPID_PUBLIC_KEY})
+        elif u.path == "/api/push/status":
+            self._json({"ok": True, "subscriptions": push_count(),
+                        "vapid_configured": bool(VAPID_PUBLIC_KEY)})
         elif u.path == "/api/agents":
             self._json({"ok": True, "agents": agents()})
         elif u.path == "/api/events":
@@ -798,7 +1789,7 @@ class H(BaseHTTPRequestHandler):
                 self._json({"ok": False, "error": "not found"}, 404)
         elif u.path == "/api/health":
             b = board()
-            self._json({"ok": True, "service": "mission-control-bridge", "counts": b["counts"]})
+            self._json(health_payload(b["counts"]))
         else:
             self._json({"ok": False, "error": "not found"}, 404)
     def _read_json(self):
@@ -816,6 +1807,26 @@ class H(BaseHTTPRequestHandler):
         except (ValueError, UnicodeDecodeError):
             return None
         return data if isinstance(data, dict) else None
+    def _push_subscribe(self):
+        body = self._read_json()
+        if body is None:
+            return self._json({"ok": False, "error": "invalid JSON body"}, 400)
+        endpoint, p256dh, auth, err = validate_subscription(body)
+        if err:
+            return self._json({"ok": False, "error": err}, 400)
+        created, n = push_subscribe(endpoint, p256dh, auth)
+        return self._json({"ok": True, "created": created,
+                           "subscriptions": n})
+    def _push_unsubscribe(self):
+        body = self._read_json()
+        if body is None:
+            return self._json({"ok": False, "error": "invalid JSON body"}, 400)
+        endpoint = body.get("endpoint")
+        if not isinstance(endpoint, str) or not endpoint:
+            return self._json({"ok": False, "error": "endpoint is required"}, 400)
+        removed, n = push_remove(endpoint)
+        return self._json({"ok": True, "removed": removed,
+                           "subscriptions": n})
     def _create_task(self):
         body = self._read_json()
         if body is None:
@@ -970,6 +1981,10 @@ class H(BaseHTTPRequestHandler):
                 self._json({"ok": False, "error": str(e)}, 500)
         elif u.path == "/api/tasks":
             self._create_task()
+        elif u.path == "/api/push/subscribe":
+            self._push_subscribe()
+        elif u.path == "/api/push/unsubscribe":
+            self._push_unsubscribe()
         else:
             m = re.fullmatch(r"/api/tasks/([^/]+)/(comment|block|unblock|assign|archive|stop)", u.path)
             if m and m.group(2) == "stop":
@@ -980,6 +1995,7 @@ class H(BaseHTTPRequestHandler):
                 self._json({"ok": False, "error": "not found"}, 404)
 
 if __name__ == "__main__":
+    SPINE.ensure_started()
     servers = []
     hosts = ["127.0.0.1"]
     tailnet_ip = os.environ.get("BRIDGE_TAILNET_IP", "").strip()

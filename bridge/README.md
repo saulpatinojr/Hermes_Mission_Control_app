@@ -147,3 +147,83 @@ belong to deployment on the Hermes host:
 ```text
 python3 run_fixture_probe.py
 ```
+
+## Event spine (Argon Phase 0)
+
+An ordered, resumable stream over the store's **native** audit table.
+Discovery (read-only store study, December 2026) found `task_events`
+with `id INTEGER PRIMARY KEY AUTOINCREMENT` — durable, monotonic, never
+reused within the life of that database — so the spine's `seq` **is**
+that id. No bridge-minted sequence or state file exists; a bridge restart
+resumes from the store itself, including events written while it was
+down. The store offers no change notification, so one bridge thread polls
+it read-only for `id > head` (default every 0.5 s): delivery latency is
+bounded by the poll interval, ordering is the store's own.
+
+Routes (all `X-Bridge-Token` **header only** — a token in the URL is
+refused with `400`, because a stream URL is long-lived and gets logged
+and copied; older routes keep their existing auth forms):
+
+| Method | Path | Behavior |
+|---|---|---|
+| GET | `/api/spine/snapshot` | Board + agents + `seq` read in **one** store transaction, plus `stream_id`, `oldest_seq`, `head_seq`, `buffer`. Applying every event with a greater `seq` converges on the live board. |
+| GET | `/api/spine/events?after=&limit=&stream_id=` | Catch-up page from the retained ring: `events`, `next_after`, `has_more`, and the bounds. `limit` defaults to 500, clamped 1–1000. |
+| GET | `/api/spine/stream` | Server-Sent Events. Cursor from the `Last-Event-ID` header (wins) or `?after=`; with neither, live-only from the head. Sends a `hello` event with the bounds, then `kanban` events each carrying `id: <seq>`, with `: heartbeat <seq>` comments when idle (default 15 s). |
+
+Event shape: `{seq, stream_id, kind, task_id, run_id, created_at,
+payload, task}` where `task` is the owning task's board row **as observed
+when the bridge first saw the event** (`null` when the row is gone).
+Applying an event is an idempotent upsert — or removal when `task` is
+null — so replaying an applied `seq` changes nothing. `seq` values are
+strictly increasing but clients must not assume `+1` contiguity; resume
+is "everything greater than my cursor", never arithmetic.
+
+Bounds and honesty:
+
+- Retention is a bounded in-memory ring (default 5,000 events,
+  `BRIDGE_SPINE_BUFFER`), deliberately: a cursor older than the ring, a
+  cursor ahead of the log, or a mismatched `stream_id` gets
+  `409 {"error": "snapshot_required", ...}` — never a silent partial
+  replay. If the ring laps a slow live stream, the stream sends a
+  `snapshot_required` event and closes.
+- `stream_id` is derived from the log's first row: stable across bridge
+  restarts, different if the database is ever replaced (when `seq` alone
+  would silently mean something else). Clients should send it back.
+- Concurrent streams are capped (`BRIDGE_SPINE_MAX_STREAMS`, default 16;
+  beyond it `503`), and a socket write timeout drops a client that stops
+  reading. A disconnected client is noticed by the next heartbeat write.
+- **Scope is only what the store records in `task_events`.** There is no
+  agents table (agent state is derived from tasks and runs), no task
+  `updated_at`, comments are not one-to-one with `commented` events,
+  attachments are schema-only, and document/output files on disk can
+  change with no store record at all. The spine therefore guarantees the
+  board; comments, run detail, and outputs still reconcile through their
+  existing routes, and a snapshot is the recovery path for everything
+  outside the event log. Heartbeat-class events are streamed unfiltered
+  (they are most of the log); clients filter for display.
+
+Configuration: `BRIDGE_SPINE_BUFFER`, `BRIDGE_SPINE_POLL_SECONDS`,
+`BRIDGE_SPINE_HEARTBEAT_SECONDS`, `BRIDGE_SPINE_MAX_STREAMS` (all clamped,
+all optional). Acceptance: `python3 spine_probe.py` — a fixture store
+with the live `task_events` schema, proving header-only auth, snapshot,
+ordered SSE with heartbeats and the stream cap, disconnect/reconnect
+resume with no loss or duplicates, a bridge restart mid-stream, snapshot
++ events reconstructing `GET /api/board` exactly, and explicit
+`snapshot_required` at every dishonest cursor.
+
+## Derived pressure, provenance, add-ons (Argon Phase 1/2 data)
+
+Header-only auth, like the spine. Read-only; existing routes unchanged.
+
+| Method | Path | Behavior |
+|---|---|---|
+| GET | `/api/pressure` | Derived counters per task and agent profile from one read transaction over tasks/runs/events: time-in-state, event counts, runs/outcomes, re-spawns, failure/block counters, active-run heartbeat age — with an explicit `basis`. **No scalar score** and no tool-error/turn/token/thermal telemetry: the kanban store has no such fields, and the bridge does not read the agent's undocumented session store. Intervals the event log cannot name accumulate under `unknown`; each task reports whether the reconstructed status still matches its row. |
+| GET | `/api/task/:id/outputs/:output_id/provenance` | Record-level provenance: every run that recorded the same path (across tasks), origin, last recorder (not proven writer), contributors, and SHA-256 of the bytes as they are now when the file is inside the allowed roots and under the hash cap. Confidence is `verified` only for text held in the store, `partial` for mutable files, `external` outside the roots (not read). No filesystem path and no span-level provenance — no such record exists. |
+| GET | `/api/addons` | Plugins the installer's own metadata marks official-tier and that are present on disk, with manifest name/kind/version. `enabled`/`configured` are `null`: the only source is the agent config, which also holds secrets and which the bridge does not parse. No installer metadata means an honest empty `unknown`, never a hardcoded catalogue. `BRIDGE_PLUGINS_ROOT` overrides the plugins directory for fixtures. |
+
+Queued directives and a plan-only fork are deliberately **not** endpoints:
+no verified mechanism binds or verifies a running worker's compliance (a
+kanban comment is read by a re-spawned worker, which is delivery at the
+next spawn at best, not an active or violated constraint), and none
+hard-blocks a local worker's write tools. A stub that looked like either
+would be a fake control. Acceptance: `python3 argon12_probe.py`.

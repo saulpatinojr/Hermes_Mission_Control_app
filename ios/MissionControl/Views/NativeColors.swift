@@ -54,3 +54,14 @@ extension NativeFeedStatus {
         }
     }
 }
+
+extension EventStreamState {
+    var semanticTint: Color {
+        switch self {
+        case .off: return .clear
+        case .live: return SemanticStatusTone.live.color
+        case .reconnecting: return SemanticStatusTone.cached.color
+        case .checkingRegularly: return SemanticStatusTone.neutral.color
+        }
+    }
+}

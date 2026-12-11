@@ -1,6 +1,26 @@
 import Foundation
 
 enum NativeHumanCopy {
+    static func eventStreamTitle(_ state: EventStreamState) -> String? {
+        switch state {
+        case .off: return nil
+        case .live: return "Live updates on"
+        case .reconnecting: return "Reconnecting…"
+        case .checkingRegularly: return "Checking regularly"
+        }
+    }
+
+    static func eventStreamDetail(_ state: EventStreamState) -> String? {
+        switch state {
+        case .off: return nil
+        case .live: return "Changes will appear here as they happen."
+        case .reconnecting:
+            return "Live updates paused. We're reconnecting — showing the latest we have."
+        case .checkingRegularly:
+            return "Live updates aren't available, so we'll check for changes regularly."
+        }
+    }
+
     static func connectionSummary(_ state: ConnectionState, environmentName: String) -> String {
         switch state {
         case .live: "You're viewing \(environmentName). Everything's up to date."
