@@ -91,6 +91,8 @@ enum BridgeWriteRoute {
 
 enum BridgeReadRoute {
     static let agents = "/api/agents"
+    static let spineSnapshot = EventStreamRoute.snapshot
+    static let spineStream = EventStreamRoute.stream
 
     static func task(_ taskID: String) -> String { "/api/task/\(component(taskID))" }
     static func runs(_ taskID: String) -> String { task(taskID) + "/runs" }
@@ -374,6 +376,11 @@ struct BridgeClient {
         return try Self.collectTasks(payload).map(Self.mapTask)
     }
 
+    func fetchSpineSnapshot(token: String) async throws -> EventStreamSnapshot {
+        let payload = try await fetchJSON(path: BridgeReadRoute.spineSnapshot, token: token)
+        return try Self.mapSpineSnapshotResponse(payload)
+    }
+
     func getTaskDetail(_ taskID: String, token: String) async throws -> HermesTaskDetail? {
         do {
             let payload = try await fetchJSON(path: BridgeReadRoute.task(taskID), token: token)
@@ -414,6 +421,35 @@ struct BridgeClient {
         let payload = try await fetchJSON(path: BridgeReadRoute.agents, token: token)
         return try Self.responseArray(payload, key: "agents", endpoint: "/api/agents")
             .map { Self.mapAgent($0, requests: requests) }
+    }
+
+    static func mapSpineSnapshotResponse(_ payload: Any) throws -> EventStreamSnapshot {
+        guard let record = payload as? [String: Any],
+              record["ok"] as? Bool == true,
+              let streamId = record["stream_id"] as? String,
+              !streamId.isEmpty,
+              let sequence = integerValue(record["seq"]),
+              let oldest = integerValue(record["oldest_seq"]),
+              let head = integerValue(record["head_seq"]),
+              let buffer = integerValue(record["buffer"]),
+              sequence >= 0, oldest >= 0, head >= 0, buffer >= 0,
+              let board = record["board"] as? [String: Any],
+              let rawAgents = record["agents"] as? [Any],
+              rawAgents.allSatisfy({ $0 is [String: Any] }) else {
+            throw BridgeError.malformed("Live update snapshot was incomplete.")
+        }
+        let tasks = try collectTasks(board).map(mapTask)
+        let requests = tasks
+        let agents = (rawAgents as! [[String: Any]])
+            .map { mapAgent($0, requests: requests) }
+        return EventStreamSnapshot(
+            streamId: streamId,
+            seq: Int64(sequence),
+            oldestSeq: Int64(oldest),
+            headSeq: Int64(head),
+            buffer: buffer,
+            tasks: tasks,
+            agents: agents)
     }
 
     func listBoardEvents(token: String, limit: Int = 50, before: String? = nil) async throws -> HermesBoardEventPage {
@@ -681,7 +717,7 @@ struct BridgeClient {
             payloadText: event.payloadText)
     }
 
-    private static func mapAgent(_ value: [String: Any], requests: [HermesRequest]) -> HermesAgent {
+    static func mapAgent(_ value: [String: Any], requests: [HermesRequest]) -> HermesAgent {
         let profile = value["profile"] as? [String: Any] ?? [:]
         let name = displayValue(value["profile"]) ?? nonEmptyString(value["name"]) ?? "unknown"
         let runningRequest = requests.first { $0.assignee == name && $0.status == .running }

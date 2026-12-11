@@ -43,12 +43,59 @@ final class AppState: ObservableObject {
     @Published private(set) var isLoadingAgents = false
     @Published private(set) var isVerifyingReads = false
     @Published private(set) var readVerificationReport: NativeReadVerificationReport?
+    @Published private(set) var eventStreamState: EventStreamState = .off
 
     private let store = RegistryStore()
     private let appearanceStore: AppearancePreferenceStore
     private let notificationCursors = NotificationCursorStore()
+    private let eventStreamCursors = EventStreamCursorStore()
+    private let eventStreamTransport: EventStreamTransport
+    private var eventStreamTask: Task<Void, Never>?
+    private var fallbackRefreshTask: Task<Void, Never>?
+    private var quietBoardRefreshTask: Task<Void, Never>?
+    private var eventBatchFlushTask: Task<Void, Never>?
+    private var eventRefetchTask: Task<Void, Never>?
+    private var eventStreamGeneration = 0
+    private var applicationIsActive = false
+    private var healthReceivedEnvironmentID: String?
+    private var authBlockedEnvironmentIDs: Set<String> = []
+    private var unsupportedEnvironmentIDs: Set<String> = []
+    private var streamConfiguration: EventStreamConfiguration?
+    private var streamCursor: EventStreamCursor?
+    private var lastAppliedStreamSequence: Int64?
+    private var pendingStreamMessages: [EventStreamMessage] = []
+    private var dirtyStreamSurfaces: Set<EventStreamDirtySurface> = []
+    private var streamHelloReceived = false
+    private var streamActivityReceived = false
+    private var streamResyncRequested = false
+    private var cancelCurrentStream: (() -> Void)?
+    private var isRefetchingStreamChanges = false
 
-    init() {
+    private struct EventStreamConfiguration: Equatable {
+        var environmentID: String
+        var bridgeURL: String
+        var token: String
+        var identityID: String?
+    }
+
+    private enum EventStreamConnectionResult {
+        case closed(successfullyStreamed: Bool)
+        case resync
+        case unsupported
+        case unauthorized
+        case transient
+        case stopped
+    }
+
+    private enum EventStreamSnapshotResult {
+        case applied
+        case unsupported
+        case unauthorized
+        case transient
+    }
+
+    init(eventStreamTransport: EventStreamTransport = URLSessionEventStreamTransport()) {
+        self.eventStreamTransport = eventStreamTransport
         let appearanceStore = AppearancePreferenceStore()
         self.appearanceStore = appearanceStore
         self.appearance = appearanceStore.load()
@@ -179,6 +226,7 @@ final class AppState: ObservableObject {
     // MARK: - Source selection
 
     func selectDemo() {
+        stopNativeLiveUpdates()
         source = .demo
         readVerificationReport = nil
         clearWriteFeedback()
@@ -189,6 +237,7 @@ final class AppState: ObservableObject {
 
     func selectEnvironment(id: String) {
         guard let entry = registry.entry(id: id) else { return }
+        stopNativeLiveUpdates()
         source = .environment(id: id)
         readVerificationReport = nil
         registry.activeId = id
@@ -243,6 +292,12 @@ final class AppState: ObservableObject {
         entry.name = name
         entry.bridgeUrl = bridgeUrl
         if endpointChanged {
+            eventStreamCursors.clear(environmentID: id)
+            authBlockedEnvironmentIDs.remove(id)
+            unsupportedEnvironmentIDs.remove(id)
+            if source == .environment(id: id) {
+                stopNativeLiveUpdates()
+            }
             entry.identity = nil
             entry.verifiedCapabilities = nil
             readVerificationReport = nil
@@ -271,6 +326,12 @@ final class AppState: ObservableObject {
     }
 
     func removeEnvironment(id: String) {
+        eventStreamCursors.clear(environmentID: id)
+        authBlockedEnvironmentIDs.remove(id)
+        unsupportedEnvironmentIDs.remove(id)
+        if source == .environment(id: id) {
+            stopNativeLiveUpdates()
+        }
         registry.environments.removeAll { $0.id == id }
         if registry.activeId == id { registry.activeId = nil }
         store.saveRegistry(registry)
@@ -440,6 +501,9 @@ final class AppState: ObservableObject {
                 taskDetailStates[requestID] = detail
             }
         }
+        if report.eventsAvailable, source == .environment(id: report.environmentID) {
+            startEventStreamIfEligible(forceProbe: true)
+        }
     }
 
     func returnToReadOnly() {
@@ -447,6 +511,9 @@ final class AppState: ObservableObject {
               let index = registry.environments.firstIndex(where: { $0.id == entry.id }) else { return }
         registry.environments[index] = NativeCapabilityPosture.revoke(registry.environments[index])
         store.saveRegistry(registry)
+        if source == .environment(id: entry.id), !capabilities.execution.events {
+            stopNativeLiveUpdates()
+        }
     }
 
     private func capabilityVerificationConfigurationIsCurrent(
@@ -1063,9 +1130,20 @@ final class AppState: ObservableObject {
 
     // MARK: - Read path
 
-    func refresh() async {
+    func setApplicationIsActive(_ active: Bool) async {
+        guard applicationIsActive != active else { return }
+        applicationIsActive = active
+        if active {
+            await refresh()
+        } else {
+            stopNativeLiveUpdates()
+        }
+    }
+
+    func refresh(tryEventStream: Bool = true) async {
         switch source {
         case .demo:
+            stopNativeLiveUpdates()
             requests = DemoBoard.requests
             agents = DemoBoard.agents
             agentsFeed = NativeFeedState(status: .demo, fetchedAt: nil, error: nil)
@@ -1077,16 +1155,21 @@ final class AppState: ObservableObject {
             return
         case .environment(let id):
             guard let entry = registry.entry(id: id) else {
+                stopNativeLiveUpdates()
                 requests = []
                 connection = .offline
                 statusDetail = "This environment was removed. Choose another source in Settings."
                 return
             }
             await refreshEnvironment(entry)
+            if tryEventStream {
+                startEventStreamIfEligible(forceProbe: true)
+            }
         }
     }
 
     private func refreshEnvironment(_ entry: EnvironmentEntry) async {
+        healthReceivedEnvironmentID = nil
         isRefreshing = true
         defer { isRefreshing = false }
 
@@ -1104,6 +1187,7 @@ final class AppState: ObservableObject {
         // Health first: the identity handshake rides on it, and it is
         // unauthenticated by design.
         if let health = try? await client.fetchHealth() {
+            healthReceivedEnvironmentID = entry.id
             applyHealth(health, to: entry)
         }
 
@@ -1143,6 +1227,16 @@ final class AppState: ObservableObject {
             store.saveRegistry(registry)
             identityState = classifyIdentity(recorded: reported, reported: reported)
         }
+        if let configuration = streamConfiguration,
+           configuration.environmentID == entry.id,
+           configuration.identityID != registry.entry(id: entry.id)?.identity?.id {
+            eventStreamCursors.clear(environmentID: entry.id)
+            stopNativeLiveUpdates()
+        }
+        if identityState == .mismatch {
+            eventStreamCursors.clear(environmentID: entry.id)
+            stopNativeLiveUpdates()
+        }
         if identityState != .verified {
             readVerificationReport = nil
             boardOutputs = []
@@ -1157,6 +1251,691 @@ final class AppState: ObservableObject {
                 taskDetailStates[requestID] = detail
             }
         }
+    }
+
+    private func startEventStreamIfEligible(forceProbe: Bool) {
+        guard case .environment(let environmentID) = source,
+              let entry = registry.entry(id: environmentID) else {
+            stopNativeLiveUpdates()
+            return
+        }
+        let cleanToken = (KeychainStore.token(for: environmentID) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let eligible = EventStreamSupervisor.canStart(
+            isEnvironment: true,
+            tokenPresent: !cleanToken.isEmpty,
+            eventsEnabled: capabilities.execution.events,
+            appActive: applicationIsActive,
+            boardLive: connection == .live,
+            healthReceivedThisRefresh: healthReceivedEnvironmentID == environmentID,
+            identityMismatch: identityState == .mismatch)
+        guard eligible else {
+            if !applicationIsActive || cleanToken.isEmpty
+                || !capabilities.execution.events || identityState == .mismatch {
+                stopNativeLiveUpdates()
+            }
+            return
+        }
+        guard !authBlockedEnvironmentIDs.contains(environmentID) else {
+            stopNativeLiveUpdates()
+            return
+        }
+        if eventStreamTask != nil { return }
+        if unsupportedEnvironmentIDs.contains(environmentID), !forceProbe {
+            eventStreamState = .checkingRegularly
+            startFallbackRefreshes(
+                configuration: EventStreamConfiguration(
+                    environmentID: environmentID,
+                    bridgeURL: entry.bridgeUrl,
+                    token: cleanToken,
+                    identityID: entry.identity?.id),
+                generation: eventStreamGeneration)
+            return
+        }
+
+        unsupportedEnvironmentIDs.remove(environmentID)
+        fallbackRefreshTask?.cancel()
+        fallbackRefreshTask = nil
+        quietBoardRefreshTask?.cancel()
+        quietBoardRefreshTask = nil
+        eventStreamGeneration += 1
+        let generation = eventStreamGeneration
+        let configuration = EventStreamConfiguration(
+            environmentID: environmentID,
+            bridgeURL: entry.bridgeUrl,
+            token: cleanToken,
+            identityID: entry.identity?.id)
+        streamConfiguration = configuration
+        streamCursor = eventStreamCursors.load(
+            environmentID: environmentID,
+            bridgeIdentityID: configuration.identityID)
+        lastAppliedStreamSequence = streamCursor?.seq
+        pendingStreamMessages = []
+        dirtyStreamSurfaces = []
+        streamHelloReceived = false
+        streamActivityReceived = false
+        streamResyncRequested = false
+        eventStreamState = .reconnecting
+        eventStreamTask = Task { [weak self] in
+            guard let self else { return }
+            await self.runEventStream(configuration: configuration, generation: generation)
+            if EventStreamSupervisor.isCurrentGeneration(generation, current: self.eventStreamGeneration) {
+                self.eventStreamTask = nil
+            }
+        }
+    }
+
+    private func runEventStream(configuration: EventStreamConfiguration, generation: Int) async {
+        var attempt = 0
+        var transientFailures = 0
+        var needsSnapshot = streamCursor == nil
+
+        while isCurrentEventStream(configuration, generation: generation), !Task.isCancelled {
+            if needsSnapshot {
+                switch await fetchAndApplySpineSnapshot(configuration, generation: generation) {
+                case .applied:
+                    needsSnapshot = false
+                case .unsupported:
+                    enterRegularRefreshFallback(
+                        configuration: configuration,
+                        generation: generation,
+                        clearCursor: false)
+                    return
+                case .unauthorized:
+                    authBlockedEnvironmentIDs.insert(configuration.environmentID)
+                    stopNativeLiveUpdates()
+                    return
+                case .transient:
+                    transientFailures += 1
+                    attempt += 1
+                    if EventStreamSupervisor.shouldEnterFallback(transientFailures: transientFailures) {
+                        enterRegularRefreshFallback(
+                            configuration: configuration,
+                            generation: generation,
+                            clearCursor: true)
+                        return
+                    }
+                    eventStreamState = .reconnecting
+                    await waitBeforeReconnect(attempt: attempt - 1)
+                    continue
+                }
+            }
+
+            guard let entry = registry.entry(id: configuration.environmentID) else { return }
+            let request: URLRequest
+            do {
+                request = try EventStreamRequestBuilder.makeStreamRequest(
+                    baseURLString: entry.bridgeUrl,
+                    token: configuration.token,
+                    cursor: streamCursor)
+            } catch {
+                transientFailures += 1
+                attempt += 1
+                if EventStreamSupervisor.shouldEnterFallback(transientFailures: transientFailures) {
+                    enterRegularRefreshFallback(
+                        configuration: configuration,
+                        generation: generation,
+                        clearCursor: true)
+                    return
+                }
+                eventStreamState = .reconnecting
+                await waitBeforeReconnect(attempt: attempt - 1)
+                continue
+            }
+
+            eventStreamState = .reconnecting
+            quietBoardRefreshTask?.cancel()
+            quietBoardRefreshTask = nil
+            let result = await consumeEventStream(
+                request: request,
+                configuration: configuration,
+                generation: generation)
+
+            switch result {
+            case .stopped:
+                return
+            case .unauthorized:
+                authBlockedEnvironmentIDs.insert(configuration.environmentID)
+                stopNativeLiveUpdates()
+                return
+            case .unsupported:
+                enterRegularRefreshFallback(
+                    configuration: configuration,
+                    generation: generation,
+                    clearCursor: false)
+                return
+            case .resync:
+                eventStreamState = .reconnecting
+                needsSnapshot = true
+            case .transient:
+                transientFailures += 1
+                attempt += 1
+                if EventStreamSupervisor.shouldEnterFallback(transientFailures: transientFailures) {
+                    enterRegularRefreshFallback(
+                        configuration: configuration,
+                        generation: generation,
+                        clearCursor: true)
+                    return
+                }
+                eventStreamState = .reconnecting
+                await waitBeforeReconnect(attempt: attempt - 1)
+            case .closed(let successfullyStreamed):
+                if successfullyStreamed {
+                    attempt = 0
+                    transientFailures = 0
+                }
+                attempt += 1
+                eventStreamState = .reconnecting
+                await waitBeforeReconnect(attempt: attempt - 1)
+            }
+        }
+    }
+
+    private func consumeEventStream(
+        request: URLRequest,
+        configuration: EventStreamConfiguration,
+        generation: Int
+    ) async -> EventStreamConnectionResult {
+        let response: EventStreamTransportResponse
+        do {
+            response = try await eventStreamTransport.open(request)
+        } catch {
+            return Task.isCancelled ? .stopped : .transient
+        }
+        guard isCurrentEventStream(configuration, generation: generation) else {
+            response.cancel()
+            return .stopped
+        }
+
+        let decision = EventStreamSupervisor.responseDecision(
+            statusCode: response.statusCode,
+            contentType: response.contentType)
+        guard decision == .accept else {
+            response.cancel()
+            switch decision {
+            case .resync: return .resync
+            case .unsupported: return .unsupported
+            case .unauthorized: return .unauthorized
+            case .accept, .transient: return .transient
+            }
+        }
+
+        var parser = SSEParser()
+        streamHelloReceived = false
+        streamActivityReceived = false
+        streamResyncRequested = false
+        cancelCurrentStream = response.cancel
+        let liveness = response.liveness
+        let watchdog = Task {
+            while !Task.isCancelled {
+                let elapsed = liveness.secondsSinceActivity()
+                let remaining = max(0, EventStreamSupervisor.heartbeatDeadlineSeconds - elapsed)
+                let nanoseconds = UInt64(remaining * 1_000_000_000)
+                try? await Task.sleep(nanoseconds: nanoseconds)
+                guard !Task.isCancelled else { return }
+                if liveness.deadlineExceeded(EventStreamSupervisor.heartbeatDeadlineSeconds) {
+                    liveness.markExpired()
+                    response.cancel()
+                    return
+                }
+            }
+        }
+        defer {
+            watchdog.cancel()
+            cancelCurrentStream = nil
+        }
+
+        do {
+            for try await chunk in response.chunks {
+                guard isCurrentEventStream(configuration, generation: generation) else {
+                    response.cancel()
+                    return .stopped
+                }
+                liveness.recordActivity()
+                for frame in parser.append(chunk) {
+                    let message = try EventStreamFrameDecoder.decode(frame)
+                    guard enqueueStreamMessage(
+                        message,
+                        configuration: configuration,
+                        generation: generation) else {
+                        response.cancel()
+                        return .resync
+                    }
+                    if case .snapshotRequired = message {
+                        _ = flushPendingStreamBatch(configuration: configuration, generation: generation)
+                        response.cancel()
+                        return .resync
+                    }
+                }
+                if streamResyncRequested {
+                    response.cancel()
+                    return .resync
+                }
+            }
+            _ = flushPendingStreamBatch(configuration: configuration, generation: generation)
+            if streamResyncRequested { return .resync }
+            if liveness.expired { return .transient }
+            return .closed(successfullyStreamed: EventStreamSupervisor.streamIsLive(
+                helloReceived: streamHelloReceived,
+                activityReceived: streamActivityReceived))
+        } catch {
+            _ = flushPendingStreamBatch(configuration: configuration, generation: generation)
+            if streamResyncRequested { return .resync }
+            if Task.isCancelled, isCurrentEventStream(configuration, generation: generation) == false {
+                return .stopped
+            }
+            return .transient
+        }
+    }
+
+    private func enqueueStreamMessage(
+        _ message: EventStreamMessage,
+        configuration: EventStreamConfiguration,
+        generation: Int
+    ) -> Bool {
+        guard isCurrentEventStream(configuration, generation: generation) else { return false }
+        guard message != .ignored else { return true }
+        pendingStreamMessages.append(message)
+        if pendingStreamMessages.count >= EventStreamSupervisor.batchMessageLimit {
+            return !flushPendingStreamBatch(configuration: configuration, generation: generation)
+        }
+        if eventBatchFlushTask == nil {
+            eventBatchFlushTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: EventStreamSupervisor.batchIntervalNanoseconds)
+                guard !Task.isCancelled, let self else { return }
+                self.eventBatchFlushTask = nil
+                let resync = self.flushPendingStreamBatch(
+                    configuration: configuration,
+                    generation: generation)
+                if resync {
+                    self.cancelCurrentStream?()
+                }
+            }
+        }
+        return true
+    }
+
+    @discardableResult
+    private func flushPendingStreamBatch(
+        configuration: EventStreamConfiguration,
+        generation: Int
+    ) -> Bool {
+        eventBatchFlushTask?.cancel()
+        eventBatchFlushTask = nil
+        guard isCurrentEventStream(configuration, generation: generation) else {
+            pendingStreamMessages = []
+            return false
+        }
+        let messages = pendingStreamMessages
+        pendingStreamMessages = []
+        guard !messages.isEmpty else { return false }
+
+        var shouldResync = false
+        var cursorAdvanced = false
+        for message in messages {
+            switch message {
+            case .hello(let hello):
+                guard let cursor = streamCursor,
+                      EventStreamSupervisor.streamIDsMatch(
+                        expected: cursor.streamId,
+                        received: hello.streamId) else {
+                    shouldResync = true
+                    break
+                }
+                streamHelloReceived = true
+            case .event(let event), .heartbeat(let event):
+                guard streamHelloReceived,
+                      let cursor = streamCursor,
+                      EventStreamSupervisor.streamIDsMatch(
+                        expected: cursor.streamId,
+                        received: event.streamId) else {
+                    shouldResync = true
+                    break
+                }
+                streamActivityReceived = true
+                guard EventStreamSupervisor.shouldApply(
+                    sequence: event.seq,
+                    lastApplied: lastAppliedStreamSequence) else {
+                    if EventStreamSupervisor.streamIsLive(
+                        helloReceived: streamHelloReceived,
+                        activityReceived: streamActivityReceived) {
+                        markEventStreamLive(configuration: configuration, generation: generation)
+                    }
+                    continue
+                }
+                lastAppliedStreamSequence = event.seq
+                streamCursor = EventStreamCursor(
+                    seq: event.seq,
+                    streamId: event.streamId,
+                    bridgeIdentityId: configuration.identityID,
+                    updatedAt: nowStamp())
+                cursorAdvanced = true
+                if case .event = message {
+                    let openTaskID = event.taskId.flatMap { taskDetailStates[$0] == nil ? nil : $0 }
+                    dirtyStreamSurfaces.formUnion(EventStreamSupervisor.dirtySurfaces(
+                        kind: event.kind,
+                        eventsEnabled: capabilities.execution.events,
+                        agentsAlreadyLoaded: agentsFeed.status == .live || agentsFeed.status == .cached,
+                        outputsEnabledAndLoaded: capabilities.outputs.list
+                            && (outputsFeed.status == .live || outputsFeed.status == .cached),
+                        openTaskID: openTaskID))
+                }
+                if EventStreamSupervisor.streamIsLive(
+                    helloReceived: streamHelloReceived,
+                    activityReceived: streamActivityReceived) {
+                    markEventStreamLive(configuration: configuration, generation: generation)
+                }
+            case .snapshotRequired:
+                shouldResync = true
+            case .ignored:
+                break
+            }
+            if shouldResync { break }
+        }
+
+        if cursorAdvanced, let cursor = streamCursor {
+            eventStreamCursors.save(cursor, environmentID: configuration.environmentID)
+        }
+        if !dirtyStreamSurfaces.isEmpty {
+            scheduleEventStreamRefetch(configuration: configuration, generation: generation)
+        }
+        if shouldResync {
+            streamResyncRequested = true
+            cancelCurrentStream?()
+        }
+        return shouldResync
+    }
+
+    private func markEventStreamLive(
+        configuration: EventStreamConfiguration,
+        generation: Int
+    ) {
+        guard isCurrentEventStream(configuration, generation: generation) else { return }
+        eventStreamState = .live
+        startQuietBoardRefreshes(configuration: configuration, generation: generation)
+    }
+
+    private func fetchAndApplySpineSnapshot(
+        _ configuration: EventStreamConfiguration,
+        generation: Int
+    ) async -> EventStreamSnapshotResult {
+        while isAnyReadOrWriteBusy,
+              isCurrentEventStream(configuration, generation: generation),
+              !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        guard isCurrentEventStream(configuration, generation: generation) else { return .transient }
+        eventRefetchTask?.cancel()
+        eventRefetchTask = nil
+        isRefetchingStreamChanges = true
+        defer { isRefetchingStreamChanges = false }
+        let client: BridgeClient
+        do {
+            client = try BridgeClient(bridgeUrl: configuration.bridgeURL)
+            let snapshot = try await client.fetchSpineSnapshot(token: configuration.token)
+            guard isCurrentEventStream(configuration, generation: generation) else { return .transient }
+            let stamp = nowStamp()
+            requests = snapshot.tasks
+            agents = snapshot.agents
+            connection = .live
+            fetchedAt = stamp
+            statusDetail = "The board for \(activeEnvironmentName) is up to date."
+            agentsFeed = NativeFeedState(status: .live, fetchedAt: stamp, error: nil)
+            store.saveCachedBoard(
+                environmentId: configuration.environmentID,
+                requests: snapshot.tasks,
+                fetchedAt: stamp)
+            store.saveCached(
+                NativeAgentsCache(agents: snapshot.agents, fetchedAt: stamp),
+                bucket: "agents",
+                scope: configuration.environmentID)
+            let cursor = EventStreamCursor(
+                seq: snapshot.seq,
+                streamId: snapshot.streamId,
+                bridgeIdentityId: configuration.identityID,
+                updatedAt: stamp)
+            streamCursor = cursor
+            lastAppliedStreamSequence = snapshot.seq
+            eventStreamCursors.save(cursor, environmentID: configuration.environmentID)
+            if capabilities.execution.events, !isLoadingNotifications {
+                await loadBoardEvents()
+            }
+            dirtyStreamSurfaces.subtract([.board, .events, .agents])
+            if !dirtyStreamSurfaces.isEmpty {
+                scheduleEventStreamRefetch(configuration: configuration, generation: generation)
+            }
+            return .applied
+        } catch {
+            guard isCurrentEventStream(configuration, generation: generation) else { return .transient }
+            if let bridgeError = error as? BridgeError,
+               case .http(let status, _) = bridgeError {
+                switch status {
+                case 401, 403: return .unauthorized
+                case 404: return .unsupported
+                default: return .transient
+                }
+            }
+            return .transient
+        }
+    }
+
+    private func scheduleEventStreamRefetch(
+        configuration: EventStreamConfiguration,
+        generation: Int
+    ) {
+        eventRefetchTask?.cancel()
+        eventRefetchTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: EventStreamSupervisor.quietIntervalNanoseconds)
+            guard !Task.isCancelled, let self,
+                  self.isCurrentEventStream(configuration, generation: generation) else { return }
+            await self.refetchDirtyEventStreamSurfaces(
+                configuration: configuration,
+                generation: generation)
+        }
+    }
+
+    private func refetchDirtyEventStreamSurfaces(
+        configuration: EventStreamConfiguration,
+        generation: Int
+    ) async {
+        guard isCurrentEventStream(configuration, generation: generation),
+              !dirtyStreamSurfaces.isEmpty else { return }
+        guard !isAnyReadOrWriteBusy else {
+            scheduleEventStreamRefetch(configuration: configuration, generation: generation)
+            return
+        }
+        let surfaces = dirtyStreamSurfaces
+        dirtyStreamSurfaces = []
+        isRefetchingStreamChanges = true
+        await refresh(tryEventStream: false)
+        guard isCurrentEventStream(configuration, generation: generation) else {
+            isRefetchingStreamChanges = false
+            return
+        }
+        if surfaces.contains(.events), capabilities.execution.events, !isLoadingNotifications {
+            await loadBoardEvents()
+        }
+        if surfaces.contains(.agents),
+           (agentsFeed.status == .live || agentsFeed.status == .cached),
+           !isLoadingAgents {
+            await loadAgents()
+        }
+        if surfaces.contains(.outputs),
+           capabilities.outputs.list,
+           (outputsFeed.status == .live || outputsFeed.status == .cached),
+           !isLoadingOutputs {
+            await loadBoardOutputs()
+        }
+        let taskIDs = surfaces.compactMap { surface -> String? in
+            if case .taskDetail(let id) = surface { return id }
+            return nil
+        }.sorted()
+        for taskID in taskIDs {
+            guard isCurrentEventStream(configuration, generation: generation) else { break }
+            guard let detail = taskDetailStates[taskID], !detail.isLoading else { continue }
+            await loadTaskDetail(
+                requestID: taskID,
+                initialRequest: requests.first { $0.id == taskID })
+        }
+        isRefetchingStreamChanges = false
+        if !dirtyStreamSurfaces.isEmpty {
+            scheduleEventStreamRefetch(configuration: configuration, generation: generation)
+        }
+    }
+
+    private func startQuietBoardRefreshes(
+        configuration: EventStreamConfiguration,
+        generation: Int
+    ) {
+        guard quietBoardRefreshTask == nil else { return }
+        quietBoardRefreshTask = Task { [weak self] in
+            while !Task.isCancelled {
+                let interval = EventStreamSupervisor.quietBoardRefreshIntervalSeconds
+                    * Double.random(in: 0.9...1.1)
+                try? await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
+                guard !Task.isCancelled, let self,
+                      self.isCurrentEventStream(configuration, generation: generation),
+                      self.eventStreamState == .live else { return }
+                if !self.isAnyReadOrWriteBusy {
+                    await self.refresh(tryEventStream: false)
+                }
+            }
+        }
+    }
+
+    private func enterRegularRefreshFallback(
+        configuration: EventStreamConfiguration,
+        generation: Int,
+        clearCursor: Bool
+    ) {
+        guard isCurrentEventStream(configuration, generation: generation) else { return }
+        if clearCursor {
+            eventStreamCursors.clear(environmentID: configuration.environmentID)
+            streamCursor = nil
+            lastAppliedStreamSequence = nil
+        }
+        unsupportedEnvironmentIDs.insert(configuration.environmentID)
+        eventStreamState = .checkingRegularly
+        quietBoardRefreshTask?.cancel()
+        quietBoardRefreshTask = nil
+        if !dirtyStreamSurfaces.isEmpty {
+            scheduleEventStreamRefetch(configuration: configuration, generation: generation)
+        }
+        startFallbackRefreshes(configuration: configuration, generation: generation)
+    }
+
+    private func startFallbackRefreshes(
+        configuration: EventStreamConfiguration,
+        generation: Int
+    ) {
+        guard fallbackRefreshTask == nil else { return }
+        fallbackRefreshTask = Task { [weak self] in
+            var nextProbeAt = Date().addingTimeInterval(
+                EventStreamSupervisor.streamProbeIntervalSeconds)
+            while !Task.isCancelled {
+                let interval = EventStreamSupervisor.fallbackIntervalSeconds
+                    * Double.random(in: 0.8...1.2)
+                try? await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
+                guard !Task.isCancelled, let self,
+                      self.isCurrentEventStream(configuration, generation: generation) else { return }
+                guard !self.isAnyReadOrWriteBusy else { continue }
+                let probeDue = Date() >= nextProbeAt
+                await self.performBoundedRefresh(
+                    configuration: configuration,
+                    generation: generation)
+                guard self.isCurrentEventStream(configuration, generation: generation) else { return }
+                if probeDue {
+                    nextProbeAt = Date().addingTimeInterval(
+                        EventStreamSupervisor.streamProbeIntervalSeconds)
+                    self.fallbackRefreshTask = nil
+                    self.startEventStreamIfEligible(forceProbe: true)
+                    if self.eventStreamTask != nil { return }
+                    self.eventStreamState = .checkingRegularly
+                    self.startFallbackRefreshes(
+                        configuration: configuration,
+                        generation: generation)
+                    return
+                }
+            }
+        }
+    }
+
+    private func performBoundedRefresh(
+        configuration: EventStreamConfiguration,
+        generation: Int
+    ) async {
+        guard isCurrentEventStream(configuration, generation: generation),
+              !isAnyReadOrWriteBusy else { return }
+        let reloadAgents = agentsFeed.status == .live || agentsFeed.status == .cached
+        let reloadOutputs = capabilities.outputs.list
+            && (outputsFeed.status == .live || outputsFeed.status == .cached)
+        await refresh(tryEventStream: false)
+        guard isCurrentEventStream(configuration, generation: generation) else { return }
+        if capabilities.execution.events, !isLoadingNotifications {
+            await loadBoardEvents()
+        }
+        if reloadAgents, !isLoadingAgents {
+            await loadAgents()
+        }
+        if reloadOutputs, capabilities.outputs.list, !isLoadingOutputs {
+            await loadBoardOutputs()
+        }
+    }
+
+    private func waitBeforeReconnect(attempt: Int) async {
+        let delay = EventStreamSupervisor.backoffDelay(
+            attempt: attempt,
+            randomUnit: Double.random(in: 0...1))
+        guard delay > 0 else { return }
+        try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+    }
+
+    private func isCurrentEventStream(
+        _ configuration: EventStreamConfiguration,
+        generation: Int
+    ) -> Bool {
+        guard EventStreamSupervisor.isCurrentGeneration(generation, current: eventStreamGeneration),
+              applicationIsActive,
+              streamConfiguration == configuration,
+              source == .environment(id: configuration.environmentID),
+              let entry = registry.entry(id: configuration.environmentID),
+              entry.bridgeUrl == configuration.bridgeURL,
+              entry.identity?.id == configuration.identityID,
+              identityState != .mismatch,
+              capabilities.execution.events else { return false }
+        return (KeychainStore.token(for: configuration.environmentID) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines) == configuration.token
+    }
+
+    private var isAnyReadOrWriteBusy: Bool {
+        isRefreshing || isWriting || isLoadingNotifications || isLoadingAgents || isLoadingOutputs
+            || isRefetchingStreamChanges || taskDetailStates.values.contains(where: \.isLoading)
+    }
+
+    private func stopNativeLiveUpdates() {
+        eventStreamGeneration += 1
+        eventStreamTask?.cancel()
+        eventStreamTask = nil
+        fallbackRefreshTask?.cancel()
+        fallbackRefreshTask = nil
+        quietBoardRefreshTask?.cancel()
+        quietBoardRefreshTask = nil
+        eventBatchFlushTask?.cancel()
+        eventBatchFlushTask = nil
+        eventRefetchTask?.cancel()
+        eventRefetchTask = nil
+        cancelCurrentStream?()
+        cancelCurrentStream = nil
+        streamConfiguration = nil
+        streamCursor = nil
+        lastAppliedStreamSequence = nil
+        pendingStreamMessages = []
+        dirtyStreamSurfaces = []
+        streamHelloReceived = false
+        streamActivityReceived = false
+        streamResyncRequested = false
+        isRefetchingStreamChanges = false
+        eventStreamState = .off
     }
 
     private func applyResult<Value>(

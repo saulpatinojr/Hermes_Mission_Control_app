@@ -48,6 +48,21 @@ struct RootView: View {
                             .foregroundStyle(state.identityState == .mismatch ? Color.red : Color.secondary)
                     }
                     .font(.caption)
+                    if let title = NativeHumanCopy.eventStreamTitle(state.eventStreamState),
+                       let detail = NativeHumanCopy.eventStreamDetail(state.eventStreamState) {
+                        HStack(alignment: .top, spacing: 6) {
+                            Circle()
+                                .fill(state.eventStreamState.semanticTint)
+                                .frame(width: 6, height: 6)
+                                .padding(.top, 4)
+                                .accessibilityHidden(true)
+                            Text("\(title). \(detail)")
+                                .font(.caption2)
+                                .foregroundStyle(state.eventStreamState.semanticTint)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .accessibilityElement(children: .combine)
+                    }
                 }
                 .padding(.horizontal)
                 .padding(.vertical, 7)
@@ -87,4 +102,5 @@ struct RootView: View {
             ? Color(red: 1.0, green: 0.66, blue: 0.23)
             : Color(red: 0.58, green: 0.25, blue: 0.02)
     }
+
 }

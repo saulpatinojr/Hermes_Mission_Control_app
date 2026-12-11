@@ -3,6 +3,7 @@ import SwiftUI
 @main
 struct MissionControlApp: App {
     @StateObject private var state = AppState()
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
@@ -10,7 +11,12 @@ struct MissionControlApp: App {
                 .environmentObject(state)
                 .preferredColorScheme(preferredColorScheme)
                 .task {
-                    await state.refresh()
+                    await state.setApplicationIsActive(scenePhase == .active)
+                }
+                .onChange(of: scenePhase) { phase in
+                    Task {
+                        await state.setApplicationIsActive(phase == .active)
+                    }
                 }
         }
     }

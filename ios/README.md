@@ -111,6 +111,14 @@ it does not infer finish times from task creation dates or imply that a
 partially loaded feed is complete. Demo characters come only from Demo data.
 The existing roster and Insights views remain reachable from Office.
 
+## Native live updates
+
+While the app is open, a supported bridge can notify the native app that
+the board changed. The app then reloads the current board and any eligible
+loaded feeds; it does not treat notifications as historical task records.
+If the bridge does not support live updates or the connection is interrupted,
+the app checks regularly while it is open. No background updates are claimed.
+
 ## Later increments
 
 1. Write controls with named confirmations, enabled per environment
