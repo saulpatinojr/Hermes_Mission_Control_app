@@ -4,6 +4,7 @@ import SwiftUI
 struct LivingOfficePulseCard: View {
     @EnvironmentObject private var state: AppState
     let pulse: LivingOfficePulse
+    let onShowTriage: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -49,8 +50,14 @@ struct LivingOfficePulseCard: View {
 
             if !pulse.waitingTasks.isEmpty {
                 VStack(alignment: .leading, spacing: 5) {
-                    Text("Needs your attention · \(pulse.waitingTasks.count) \(pulse.waitingTasks.count == 1 ? "task" : "tasks")")
-                        .font(.subheadline.bold())
+                    Button(action: onShowTriage) {
+                        Label(
+                            "Needs your attention · \(pulse.waitingTasks.count) \(pulse.waitingTasks.count == 1 ? "task" : "tasks")",
+                            systemImage: "hand.raised.fill")
+                            .font(.subheadline.bold())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Opens the list of tasks waiting on you.")
                     ForEach(pulse.waitingTasks.prefix(3)) { task in
                         NavigationLink {
                             RequestDetailView(task: task)
@@ -128,7 +135,7 @@ struct LivingOfficePulseCard: View {
                     }
                 }
             }
-        } else if state.notificationsFeed.status != .capabilityOff {
+        } else if state.source != .demo && state.notificationsFeed.status != .capabilityOff {
             NavigationLink {
                 NotificationsView()
             } label: {
@@ -164,7 +171,7 @@ struct LivingOfficePulseCard: View {
                     }
                 }
             }
-        } else if state.outputsFeed.status != .capabilityOff {
+        } else if state.source != .demo && state.outputsFeed.status != .capabilityOff {
             NavigationLink {
                 OutputsView()
             } label: {
