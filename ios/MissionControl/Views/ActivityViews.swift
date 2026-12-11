@@ -125,7 +125,7 @@ struct AgentsView: View {
             }
             Text(card.callsign.map(NativeHumanCopy.agentDisplayName) ?? card.displayName)
                 .font(.headline)
-                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1, reservesSpace: !dynamicTypeSize.isAccessibilitySize)
+                .nativeReservedLineLimit(1, dynamicTypeSize: dynamicTypeSize)
                 .truncationMode(.tail)
                 .minimumScaleFactor(0.8)
                 .frame(maxWidth: .infinity, alignment: .center)
@@ -133,7 +133,7 @@ struct AgentsView: View {
                 Text(team)
                     .font(.caption2.bold())
                     .foregroundStyle(.secondary)
-                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1, reservesSpace: !dynamicTypeSize.isAccessibilitySize)
+                    .nativeReservedLineLimit(1, dynamicTypeSize: dynamicTypeSize)
                     .truncationMode(.tail)
                     .frame(maxWidth: .infinity, alignment: .center)
             } else {
@@ -146,7 +146,7 @@ struct AgentsView: View {
             Text(card.sourceOrRole)
                 .font(.caption2)
                 .foregroundStyle(.secondary)
-                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2, reservesSpace: !dynamicTypeSize.isAccessibilitySize)
+                .nativeReservedLineLimit(2, dynamicTypeSize: dynamicTypeSize)
                 .truncationMode(.tail)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .center)
@@ -156,7 +156,7 @@ struct AgentsView: View {
                     .frame(width: 7, height: 7)
                 Text(card.workState.label)
                     .font(.caption2)
-                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1, reservesSpace: !dynamicTypeSize.isAccessibilitySize)
+                    .nativeReservedLineLimit(1, dynamicTypeSize: dynamicTypeSize)
                     .truncationMode(.tail)
             }
             .frame(maxWidth: .infinity, alignment: .center)
@@ -164,7 +164,7 @@ struct AgentsView: View {
                 Text(activityNote)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
-                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2, reservesSpace: !dynamicTypeSize.isAccessibilitySize)
+                    .nativeReservedLineLimit(2, dynamicTypeSize: dynamicTypeSize)
                     .truncationMode(.tail)
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: .infinity)
@@ -187,7 +187,7 @@ struct AgentsView: View {
             }
             .font(.caption2.monospaced())
             .foregroundStyle(.secondary)
-            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1, reservesSpace: !dynamicTypeSize.isAccessibilitySize)
+            .nativeReservedLineLimit(1, dynamicTypeSize: dynamicTypeSize)
             .truncationMode(.tail)
             .frame(maxWidth: .infinity)
         }

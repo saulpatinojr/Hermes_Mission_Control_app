@@ -365,7 +365,7 @@ struct OfficeDocumentMarkerList: View {
                 Image(systemName: "doc.text")
                     .accessibilityHidden(true)
                 Text(output.title)
-                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1, reservesSpace: !dynamicTypeSize.isAccessibilitySize)
+                    .nativeReservedLineLimit(1, dynamicTypeSize: dynamicTypeSize)
                     .truncationMode(.tail)
                 Spacer(minLength: 0)
             }
