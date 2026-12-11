@@ -254,6 +254,8 @@ struct OfficeDocumentStack: Equatable {
 }
 
 struct OfficeDocumentPlacement: Equatable {
+    static let defaultLimitPerDesk = 3
+
     var byOccupantID: [String: OfficeDocumentStack]
     var inTray: [HermesOutput]
 
@@ -263,7 +265,7 @@ struct OfficeDocumentPlacement: Equatable {
         outputsLoaded: Bool,
         outputsAllowed: Bool,
         isDemo: Bool,
-        limitPerDesk: Int = 3
+        limitPerDesk: Int = OfficeDocumentPlacement.defaultLimitPerDesk
     ) -> OfficeDocumentPlacement {
         guard outputsLoaded, outputsAllowed, !isDemo else {
             return OfficeDocumentPlacement(byOccupantID: [:], inTray: [])

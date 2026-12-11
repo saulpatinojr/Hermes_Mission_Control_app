@@ -21,12 +21,26 @@ enum NativeHumanCopy {
         }
     }
 
-    static func connectionSummary(_ state: ConnectionState, environmentName: String) -> String {
+    static func connectionSummary(
+        _ state: ConnectionState,
+        environmentName: String,
+        eventStreamState: EventStreamState
+    ) -> String {
         switch state {
-        case .live: "You're viewing \(environmentName). Everything's up to date."
-        case .cached: "We couldn't reach the bridge. Showing the last board we saved."
-        case .offline: "We couldn't reach the bridge. There's no saved board to show yet."
-        case .simulated: "Demo data — not your real board."
+        case .live:
+            switch eventStreamState {
+            case .live:
+                return "You're viewing \(environmentName). Everything's up to date."
+            case .reconnecting:
+                return "You're viewing \(environmentName). Live updates are paused while we reconnect; showing the latest we have."
+            case .checkingRegularly:
+                return "You're viewing \(environmentName). Live updates aren't available, so we'll check for changes regularly."
+            case .off:
+                return "You're viewing \(environmentName). The latest board check succeeded."
+            }
+        case .cached: return "We couldn't reach the bridge. Showing the last board we saved."
+        case .offline: return "We couldn't reach the bridge. There's no saved board to show yet."
+        case .simulated: return "Demo data — not your real board."
         }
     }
 
@@ -37,6 +51,16 @@ enum NativeHumanCopy {
         case .offline: "We couldn't reach the bridge, and nothing has been saved here yet."
         case .demo: "Demo data — not your real board."
         case .capabilityOff: "This part isn't turned on for this environment."
+        }
+    }
+
+    static func feedStatusLabel(_ status: NativeFeedStatus) -> String {
+        switch status {
+        case .live: "UP TO DATE"
+        case .cached: "CACHED"
+        case .offline: "OFFLINE"
+        case .demo: "DEMO"
+        case .capabilityOff: "OFF"
         }
     }
 
@@ -98,5 +122,78 @@ enum NativeHumanCopy {
 
     static func taskAttentionCopy(_ count: Int) -> String {
         count == 1 ? "1 task needs you." : "\(count) tasks need you."
+    }
+}
+
+enum NativeStatusTone: Equatable {
+    case live
+    case cached
+    case offline
+    case neutral
+}
+
+struct NativeStatusPresentation: Equatable {
+    var badgeTitle: String
+    var badgeTone: NativeStatusTone
+    var bannerMessage: String?
+    var bannerTone: NativeStatusTone?
+
+    static func derive(
+        connection: ConnectionState,
+        eventStream: EventStreamState
+    ) -> NativeStatusPresentation {
+        let badge: (title: String, tone: NativeStatusTone)
+        switch connection {
+        case .live:
+            switch eventStream {
+            case .live: badge = ("LIVE", .live)
+            case .reconnecting: badge = ("RECONNECTING", .cached)
+            case .checkingRegularly: badge = ("CHECKING REGULARLY", .neutral)
+            case .off: badge = ("CHECKED", .neutral)
+            }
+        case .cached:
+            badge = ("CACHED", .cached)
+        case .offline:
+            badge = ("OFFLINE", .offline)
+        case .simulated:
+            badge = ("DEMO", .neutral)
+        }
+
+        let bannerTone: NativeStatusTone?
+        switch eventStream {
+        case .off: bannerTone = nil
+        case .live: bannerTone = .live
+        case .reconnecting: bannerTone = .cached
+        case .checkingRegularly: bannerTone = .neutral
+        }
+
+        var detail = NativeHumanCopy.eventStreamDetail(eventStream)
+        if eventStream == .live {
+            switch connection {
+            case .cached:
+                detail = "Live updates are connected, but some board details may still be out of date."
+            case .offline:
+                detail = "Live updates are connected, but no saved board is available yet."
+            case .live, .simulated:
+                break
+            }
+        }
+
+        let bannerMessage: String?
+        if connection == .simulated {
+            bannerMessage = nil
+        } else if let title = NativeHumanCopy.eventStreamTitle(eventStream),
+                  let detail {
+            let separator = title.hasSuffix("…") ? " " : ". "
+            bannerMessage = "\(title)\(separator)\(detail)"
+        } else {
+            bannerMessage = nil
+        }
+
+        return NativeStatusPresentation(
+            badgeTitle: badge.title,
+            badgeTone: badge.tone,
+            bannerMessage: bannerMessage,
+            bannerTone: connection == .simulated ? nil : bannerTone)
     }
 }

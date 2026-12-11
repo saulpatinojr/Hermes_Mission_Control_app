@@ -13,6 +13,7 @@ struct BoardView: View {
         NativeBoardShareSummary.make(
             environmentName: state.source == .demo ? "Demo data" : state.activeEnvironmentName,
             connection: state.connection,
+            eventStreamState: state.eventStreamState,
             requests: state.requests,
             events: state.boardEvents,
             eventsAvailable: model.brief.eventsAvailable,
@@ -21,6 +22,9 @@ struct BoardView: View {
 
     var body: some View {
         let model = state.boardScreenModel(filters: filters)
+        let status = NativeStatusPresentation.derive(
+            connection: state.connection,
+            eventStream: state.eventStreamState)
         NavigationStack {
             List {
                 Section {
@@ -29,14 +33,14 @@ struct BoardView: View {
                             Text(state.activeEnvironmentName)
                                 .font(.headline)
                             Spacer()
-                            Text(state.connection.label)
+                            Text(status.badgeTitle)
                                 .font(.caption.bold())
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 3)
-                                .background(Capsule().fill(badgeColor.opacity(0.16)))
+                                .background(Capsule().fill(status.badgeTone.color.opacity(0.16)))
                                 .foregroundStyle(Color.primary)
                                 .overlay {
-                                    Capsule().strokeBorder(badgeColor.opacity(0.45), lineWidth: 0.75)
+                                    Capsule().strokeBorder(status.badgeTone.color.opacity(0.45), lineWidth: 0.75)
                                 }
                         }
                         if state.source != .demo {
@@ -51,7 +55,8 @@ struct BoardView: View {
                         }
                         Text(NativeHumanCopy.connectionSummary(
                             state.connection,
-                            environmentName: state.activeEnvironmentName))
+                            environmentName: state.activeEnvironmentName,
+                            eventStreamState: state.eventStreamState))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         if state.connection == .cached || state.connection == .offline,
@@ -194,10 +199,6 @@ struct BoardView: View {
                     .environmentObject(state)
             }
         }
-    }
-
-    private var badgeColor: Color {
-        state.connection.semanticTint
     }
 
     private func agentLabel(_ id: String, options: [BoardAgentFilterOption]) -> String {

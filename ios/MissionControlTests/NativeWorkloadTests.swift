@@ -94,6 +94,7 @@ final class NativeWorkloadTests: XCTestCase {
     }
 
     func testDocumentPlacementCapsAtThreeAndKeepsUnknownProducerInTray() throws {
+        XCTAssertEqual(OfficeDocumentPlacement.defaultLimitPerDesk, 3)
         let cards = AgentRoster.makeCards(agents: [], requests: [], isDemo: false)
         let outputs = [
             output("one", task: "task-one", producer: "xavier", createdAt: "2025-01-01T10:00:00Z"),

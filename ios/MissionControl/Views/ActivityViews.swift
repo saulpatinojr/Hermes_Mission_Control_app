@@ -2,7 +2,15 @@ import SwiftUI
 
 struct AgentsView: View {
     @EnvironmentObject private var state: AppState
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var selectedAgent: AgentRosterCard?
+
+    private var rosterGridColumns: [GridItem] {
+        if dynamicTypeSize.isAccessibilitySize {
+            return [GridItem(.flexible(), alignment: .top)]
+        }
+        return [GridItem(.adaptive(minimum: 138), spacing: 10, alignment: .top)]
+    }
 
     var body: some View {
         let roster = state.rosterScreenModel()
@@ -24,7 +32,7 @@ struct AgentsView: View {
                     }
                 }
                 Section(state.source == .demo ? "Sample profiles" : "Agent roster") {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 138), spacing: 10)], alignment: .leading, spacing: 10) {
+                    LazyVGrid(columns: rosterGridColumns, alignment: .leading, spacing: 10) {
                         ForEach(roster.cards) { card in
                             rosterCardLink(card)
                         }
@@ -117,19 +125,30 @@ struct AgentsView: View {
             }
             Text(card.callsign.map(NativeHumanCopy.agentDisplayName) ?? card.displayName)
                 .font(.headline)
-                .lineLimit(1)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1, reservesSpace: !dynamicTypeSize.isAccessibilitySize)
+                .truncationMode(.tail)
                 .minimumScaleFactor(0.8)
                 .frame(maxWidth: .infinity, alignment: .center)
             if let team = card.team {
                 Text(team)
                     .font(.caption2.bold())
                     .foregroundStyle(.secondary)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1, reservesSpace: !dynamicTypeSize.isAccessibilitySize)
+                    .truncationMode(.tail)
                     .frame(maxWidth: .infinity, alignment: .center)
+            } else {
+                Text("Team")
+                    .font(.caption2.bold())
+                    .lineLimit(1, reservesSpace: true)
+                    .hidden()
+                    .accessibilityHidden(true)
             }
             Text(card.sourceOrRole)
                 .font(.caption2)
                 .foregroundStyle(.secondary)
-                .lineLimit(2)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2, reservesSpace: !dynamicTypeSize.isAccessibilitySize)
+                .truncationMode(.tail)
+                .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .center)
             HStack(spacing: 5) {
                 Circle()
@@ -137,23 +156,39 @@ struct AgentsView: View {
                     .frame(width: 7, height: 7)
                 Text(card.workState.label)
                     .font(.caption2)
-                    .lineLimit(1)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1, reservesSpace: !dynamicTypeSize.isAccessibilitySize)
+                    .truncationMode(.tail)
             }
             .frame(maxWidth: .infinity, alignment: .center)
             if let activityNote = card.activityNote {
                 Text(activityNote)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2, reservesSpace: !dynamicTypeSize.isAccessibilitySize)
+                    .truncationMode(.tail)
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: .infinity)
+            } else {
+                Text("Activity note")
+                    .font(.caption2)
+                    .lineLimit(2, reservesSpace: true)
+                    .hidden()
+                    .accessibilityHidden(true)
             }
             HStack(spacing: 6) {
                 if let runs = card.runCount { Text("Runs \(runs)") }
                 if let done = card.doneCount { Text("Done \(done)") }
                 if let failed = card.failedCount { Text("Failed \(failed)") }
+                if card.runCount == nil && card.doneCount == nil && card.failedCount == nil {
+                    Text("Runs 0")
+                        .hidden()
+                        .accessibilityHidden(true)
+                }
             }
-            .font(.system(size: 9, weight: .medium, design: .monospaced))
+            .font(.caption2.monospaced())
             .foregroundStyle(.secondary)
+            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1, reservesSpace: !dynamicTypeSize.isAccessibilitySize)
+            .truncationMode(.tail)
             .frame(maxWidth: .infinity)
         }
         .frame(maxWidth: .infinity, minHeight: 196, alignment: .top)

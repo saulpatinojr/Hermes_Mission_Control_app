@@ -287,13 +287,57 @@ struct WorkloadTaskListSheet: View {
 }
 
 struct OfficeDocumentMarkerList: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let title: String
     let outputs: [HermesOutput]
     let remainingCount: Int
     let onSelect: (HermesOutput) -> Void
+    var reserveDeskSlots = false
 
+    @ViewBuilder
     var body: some View {
-        if !outputs.isEmpty || remainingCount > 0 {
+        if reserveDeskSlots {
+            VStack(alignment: .leading, spacing: 5) {
+                if !outputs.isEmpty || remainingCount > 0 {
+                    Text(title)
+                        .font(.caption.bold())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1, reservesSpace: true)
+                } else {
+                    Text("Documents")
+                        .font(.caption.bold())
+                        .lineLimit(1, reservesSpace: true)
+                        .hidden()
+                        .accessibilityHidden(true)
+                }
+
+                ForEach(0..<OfficeDocumentPlacement.defaultLimitPerDesk, id: \.self) { index in
+                    if outputs.indices.contains(index) {
+                        documentRow(outputs[index])
+                    } else {
+                        Text("Document")
+                            .font(.caption)
+                            .lineLimit(1, reservesSpace: true)
+                            .hidden()
+                            .accessibilityHidden(true)
+                    }
+                }
+
+                if remainingCount > 0 {
+                    Text("+\(remainingCount) more")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1, reservesSpace: true)
+                } else {
+                    Text("+N more")
+                        .font(.caption2)
+                        .lineLimit(1, reservesSpace: true)
+                        .hidden()
+                        .accessibilityHidden(true)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else if !outputs.isEmpty || remainingCount > 0 {
             VStack(alignment: .leading, spacing: 5) {
                 if !title.isEmpty {
                     Text(title)
@@ -301,22 +345,7 @@ struct OfficeDocumentMarkerList: View {
                         .foregroundStyle(.secondary)
                 }
                 ForEach(Array(outputs.enumerated()), id: \.offset) { entry in
-                    let output = entry.element
-                    Button {
-                        onSelect(output)
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "doc.text")
-                                .accessibilityHidden(true)
-                            Text(output.title)
-                                .lineLimit(1)
-                            Spacer(minLength: 0)
-                        }
-                        .font(.caption)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Where this came from: \(output.title)")
+                    documentRow(entry.element)
                 }
                 if remainingCount > 0 {
                     Text("+\(remainingCount) more")
@@ -326,5 +355,24 @@ struct OfficeDocumentMarkerList: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    private func documentRow(_ output: HermesOutput) -> some View {
+        Button {
+            onSelect(output)
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "doc.text")
+                    .accessibilityHidden(true)
+                Text(output.title)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1, reservesSpace: !dynamicTypeSize.isAccessibilitySize)
+                    .truncationMode(.tail)
+                Spacer(minLength: 0)
+            }
+            .font(.caption)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Where this came from: \(output.title)")
     }
 }

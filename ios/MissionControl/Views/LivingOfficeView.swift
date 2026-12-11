@@ -5,6 +5,7 @@ struct LivingOfficeView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var destination: LivingOfficeDestination?
     @State private var isForgetConfirmationPresented = false
     @State private var isListMode = false
@@ -202,7 +203,8 @@ struct LivingOfficeView: View {
                     } description: {
                         Text(NativeHumanCopy.connectionSummary(
                             state.connection,
-                            environmentName: state.activeEnvironmentName))
+                            environmentName: state.activeEnvironmentName,
+                            eventStreamState: state.eventStreamState))
                     } actions: {
                         Button("Try again") {
                             Task { await refreshOffice() }
@@ -219,7 +221,10 @@ struct LivingOfficeView: View {
     }
 
     private var teamAreaColumns: [GridItem] {
-        [GridItem(.adaptive(minimum: 310), spacing: 14)]
+        if dynamicTypeSize.isAccessibilitySize {
+            return [GridItem(.flexible(), alignment: .top)]
+        }
+        return [GridItem(.adaptive(minimum: 310), spacing: 14, alignment: .top)]
     }
 
     private var roomBackdrop: some View {
@@ -473,7 +478,10 @@ struct LivingOfficeView: View {
     }
 
     private var deskColumns: [GridItem] {
-        [GridItem(.adaptive(minimum: 140), spacing: 12)]
+        if dynamicTypeSize.isAccessibilitySize {
+            return [GridItem(.flexible(), alignment: .top)]
+        }
+        return [GridItem(.adaptive(minimum: 140), spacing: 12, alignment: .top)]
     }
 
     private func selectAgent(_ occupant: LivingOfficeOccupant) {

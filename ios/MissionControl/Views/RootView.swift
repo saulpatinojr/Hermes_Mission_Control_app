@@ -69,6 +69,9 @@ struct RootStatusHeader: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
+        let status = NativeStatusPresentation.derive(
+            connection: state.connection,
+            eventStream: state.eventStreamState)
         Group {
             if state.source == .demo {
                 Text("Demo data — not your real board.")
@@ -86,19 +89,19 @@ struct RootStatusHeader: View {
                         Text(state.activeEnvironmentName)
                             .font(.headline)
                         Spacer()
-                        Text(state.identityState == .mismatch ? "IDENTITY MISMATCH" : state.connection.label)
+                        Text(state.identityState == .mismatch ? "IDENTITY MISMATCH" : status.badgeTitle)
                             .font(.caption.bold())
                             .padding(.horizontal, 8)
                             .padding(.vertical, 3)
                             .background(Capsule().fill(state.identityState == .mismatch
                                                         ? Color.red.opacity(0.16)
-                                                        : state.connection.badgeFill))
+                                                        : status.badgeTone.color.opacity(0.16)))
                             .foregroundStyle(state.identityState == .mismatch ? Color.red : Color.primary)
                             .overlay {
                                 Capsule().strokeBorder(
                                     state.identityState == .mismatch
                                         ? Color.red.opacity(0.45)
-                                        : state.connection.semanticTint.opacity(0.45),
+                                        : status.badgeTone.color.opacity(0.45),
                                     lineWidth: 0.75)
                             }
                     }
@@ -111,17 +114,16 @@ struct RootStatusHeader: View {
                             .foregroundStyle(state.identityState == .mismatch ? Color.red : Color.secondary)
                     }
                     .font(.caption)
-                    if let title = NativeHumanCopy.eventStreamTitle(state.eventStreamState),
-                       let detail = NativeHumanCopy.eventStreamDetail(state.eventStreamState) {
+                    if let message = status.bannerMessage, let bannerTone = status.bannerTone {
                         HStack(alignment: .top, spacing: 6) {
                             Circle()
-                                .fill(state.eventStreamState.semanticTint)
+                                .fill(bannerTone.color)
                                 .frame(width: 6, height: 6)
                                 .padding(.top, 4)
                                 .accessibilityHidden(true)
-                            Text("\(title). \(detail)")
+                            Text(message)
                                 .font(.caption2)
-                                .foregroundStyle(state.eventStreamState.semanticTint)
+                                .foregroundStyle(bannerTone.color)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         .accessibilityElement(children: .combine)

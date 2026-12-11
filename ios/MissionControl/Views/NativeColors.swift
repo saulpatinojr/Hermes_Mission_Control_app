@@ -9,12 +9,7 @@ extension Color {
     }
 }
 
-private enum SemanticStatusTone {
-    case live
-    case cached
-    case offline
-    case neutral
-
+extension NativeStatusTone {
     var color: Color {
         switch self {
         case .live: .green
@@ -30,7 +25,7 @@ extension ConnectionState {
         statusTone.color
     }
 
-    private var statusTone: SemanticStatusTone {
+    private var statusTone: NativeStatusTone {
         switch self {
         case .live: .live
         case .cached: .cached
@@ -47,10 +42,10 @@ extension ConnectionState {
 extension NativeFeedStatus {
     var semanticTint: Color {
         switch self {
-        case .live: SemanticStatusTone.live.color
-        case .cached: SemanticStatusTone.cached.color
-        case .offline: SemanticStatusTone.offline.color
-        case .demo, .capabilityOff: SemanticStatusTone.neutral.color
+        case .live: NativeStatusTone.live.color
+        case .cached: NativeStatusTone.cached.color
+        case .offline: NativeStatusTone.offline.color
+        case .demo, .capabilityOff: NativeStatusTone.neutral.color
         }
     }
 }
@@ -59,9 +54,9 @@ extension EventStreamState {
     var semanticTint: Color {
         switch self {
         case .off: return .clear
-        case .live: return SemanticStatusTone.live.color
-        case .reconnecting: return SemanticStatusTone.cached.color
-        case .checkingRegularly: return SemanticStatusTone.neutral.color
+        case .live: return NativeStatusTone.live.color
+        case .reconnecting: return NativeStatusTone.cached.color
+        case .checkingRegularly: return NativeStatusTone.neutral.color
         }
     }
 }

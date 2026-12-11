@@ -136,6 +136,7 @@ final class HumanExperienceTests: XCTestCase {
         let summary = NativeBoardShareSummary.make(
             environmentName: "Surface",
             connection: .cached,
+            eventStreamState: .off,
             requests: tasks,
             events: events,
             eventsAvailable: true,
@@ -183,7 +184,10 @@ final class HumanExperienceTests: XCTestCase {
         XCTAssertEqual(NativeHumanCopy.assigneeDisplayName("cap"), "Cap")
         XCTAssertEqual(NativeHumanCopy.assigneeDisplayName("strategist"), "Cap")
         XCTAssertEqual(
-            NativeHumanCopy.connectionSummary(.live, environmentName: "Surface"),
+            NativeHumanCopy.connectionSummary(
+                .live,
+                environmentName: "Surface",
+                eventStreamState: .live),
             "You're viewing Surface. Everything's up to date.")
         XCTAssertEqual(
             NativeHumanCopy.feedExplanation(.cached),

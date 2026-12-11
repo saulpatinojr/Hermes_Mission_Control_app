@@ -258,6 +258,7 @@ enum NativeBoardShareSummary {
     static func make(
         environmentName: String,
         connection: ConnectionState,
+        eventStreamState: EventStreamState,
         requests: [HermesRequest],
         events: [HermesBoardEvent],
         eventsAvailable: Bool,
@@ -270,9 +271,12 @@ enum NativeBoardShareSummary {
             events: events,
             eventsAvailable: eventsAvailable)
         let doneCount = requests.filter { $0.status == .done }.count
+        let statusLabel = NativeStatusPresentation.derive(
+            connection: connection,
+            eventStream: eventStreamState).badgeTitle
         var lines = [
             "Mission Control status",
-            "\(environmentName) · \(connection.label)",
+            "\(environmentName) · \(statusLabel)",
             needsLine(boardBrief.needsAttentionCount),
             doneLine(doneCount),
         ]

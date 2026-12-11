@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct LivingOfficeTeamArea: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let summary: LivingOfficeTeamSummary
     let occupants: [LivingOfficeOccupant]
     let reducedMotion: Bool
@@ -14,7 +15,10 @@ struct LivingOfficeTeamArea: View {
     let onSelectDocument: (HermesOutput) -> Void
 
     private var deskColumns: [GridItem] {
-        [GridItem(.adaptive(minimum: 140), spacing: 12)]
+        if dynamicTypeSize.isAccessibilitySize {
+            return [GridItem(.flexible(), alignment: .top)]
+        }
+        return [GridItem(.adaptive(minimum: 140), spacing: 12, alignment: .top)]
     }
 
     var body: some View {
@@ -76,6 +80,7 @@ struct LivingOfficeTeamArea: View {
 }
 
 struct LivingOfficeDesk: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let occupant: LivingOfficeOccupant
     let reduceMotion: Bool
     let isDemo: Bool
@@ -109,26 +114,12 @@ struct LivingOfficeDesk: View {
     }
 
     var body: some View {
-        VStack(spacing: 6) {
+        VStack(spacing: 8) {
             Button(action: action) {
                 deskContent
                     .padding(10)
-                    .frame(maxWidth: .infinity, minHeight: 252, alignment: .top)
-                    .background {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 14)
-                                .fill(Color.primary.opacity(0.035))
-                            RoundedRectangle(cornerRadius: 14)
-                                .fill(Color.accentColor.opacity(
-                                    NativeDeskWear.tintOpacity(
-                                        focusCount: frequentlyOpenedRecord?.count ?? 0)))
-                        }
-                    }
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 14)
-                            .strokeBorder(Color.primary.opacity(0.10), lineWidth: 1)
-                    }
-                    .contentShape(RoundedRectangle(cornerRadius: 14))
+                    .frame(maxWidth: .infinity, alignment: .top)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(accessibleDescription)
@@ -140,22 +131,51 @@ struct LivingOfficeDesk: View {
                 Button(action: onNeedsAttention) {
                     Label("Stuck — needs a look", systemImage: "flag.fill")
                         .font(.caption.bold())
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1, reservesSpace: !dynamicTypeSize.isAccessibilitySize)
+                        .truncationMode(.tail)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 5)
                         .background(Color.orange.opacity(0.14), in: Capsule())
                 }
                 .buttonStyle(.plain)
                 .accessibilityHidden(true)
+                .padding(.horizontal, 10)
+            } else {
+                Text("Stuck — needs a look")
+                    .font(.caption.bold())
+                    .lineLimit(1, reservesSpace: true)
+                    .padding(.vertical, 5)
+                    .padding(.horizontal, 10)
+                    .background(Color.clear, in: Capsule())
+                    .hidden()
+                    .accessibilityHidden(true)
             }
 
-            if let documentStack {
-                OfficeDocumentMarkerList(
-                    title: "Documents",
-                    outputs: documentStack.outputs,
-                    remainingCount: documentStack.remainingCount,
-                    onSelect: onSelectDocument)
+            OfficeDocumentMarkerList(
+                title: "Documents",
+                outputs: documentStack?.outputs ?? [],
+                remainingCount: documentStack?.remainingCount ?? 0,
+                onSelect: onSelectDocument,
+                reserveDeskSlots: true)
+                .padding(.horizontal, 10)
+                .padding(.bottom, 10)
+        }
+        .frame(maxWidth: .infinity, alignment: .top)
+        .background {
+            ZStack {
+                RoundedRectangle(cornerRadius: 14)
+                    .fill(Color.primary.opacity(0.035))
+                RoundedRectangle(cornerRadius: 14)
+                    .fill(Color.accentColor.opacity(
+                        NativeDeskWear.tintOpacity(
+                            focusCount: frequentlyOpenedRecord?.count ?? 0)))
             }
         }
+        .overlay {
+            RoundedRectangle(cornerRadius: 14)
+                .strokeBorder(Color.primary.opacity(0.10), lineWidth: 1)
+        }
+        .contentShape(RoundedRectangle(cornerRadius: 14))
         .opacity(isDimmed ? 0.38 : 1)
         .onAppear { bobbing = shouldAnimate }
         .onChange(of: shouldAnimate) { _, allowed in bobbing = allowed }
@@ -173,16 +193,19 @@ struct LivingOfficeDesk: View {
 
             Text(displayName)
                 .font(.headline)
-                .lineLimit(1)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1, reservesSpace: !dynamicTypeSize.isAccessibilitySize)
+                .truncationMode(.tail)
                 .minimumScaleFactor(0.8)
                 .frame(maxWidth: .infinity, alignment: .center)
 
             Text(role)
                 .font(.caption)
                 .foregroundStyle(.secondary)
-                .lineLimit(2)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2, reservesSpace: !dynamicTypeSize.isAccessibilitySize)
+                .truncationMode(.tail)
                 .multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity, minHeight: 30, alignment: .top)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .top)
 
             if occupant.state != .blocked {
                 HStack(spacing: 4) {
@@ -192,46 +215,70 @@ struct LivingOfficeDesk: View {
                         .foregroundStyle(.primary)
                 }
                 .font(.caption2.bold())
-                .lineLimit(2)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1, reservesSpace: !dynamicTypeSize.isAccessibilitySize)
+                .truncationMode(.tail)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: .infinity)
+            } else {
+                Text("Working")
+                    .font(.caption2.bold())
+                    .lineLimit(1, reservesSpace: true)
+                    .hidden()
+                    .accessibilityHidden(true)
             }
 
             if let task = occupant.representativeTask {
                 Text(task.title)
                     .font(.caption)
                     .foregroundStyle(.primary)
-                    .lineLimit(2)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2, reservesSpace: !dynamicTypeSize.isAccessibilitySize)
+                    .truncationMode(.tail)
                     .multilineTextAlignment(.center)
-                    .frame(maxWidth: .infinity)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .top)
                 Text("Created \(HumanTimeFormatter.label(task.createdAt))")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1, reservesSpace: !dynamicTypeSize.isAccessibilitySize)
+                    .truncationMode(.tail)
                     .frame(maxWidth: .infinity)
             } else {
                 Text("No task is assigned.")
-                    .font(.caption2)
+                    .font(.caption)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2, reservesSpace: !dynamicTypeSize.isAccessibilitySize)
+                Text("Created")
+                    .font(.caption2)
+                    .lineLimit(1, reservesSpace: true)
+                    .hidden()
+                    .accessibilityHidden(true)
             }
 
-            if !occupant.counts.nonzeroSummary.isEmpty {
-                Text(occupant.counts.nonzeroSummary)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: .infinity)
-            }
+            Text(occupant.counts.nonzeroSummary.isEmpty ? " " : occupant.counts.nonzeroSummary)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1, reservesSpace: !dynamicTypeSize.isAccessibilitySize)
+                .truncationMode(.tail)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+                .accessibilityHidden(occupant.counts.nonzeroSummary.isEmpty)
 
             if let record = frequentlyOpenedRecord {
                 let unit = record.count == 1 ? "time" : "times"
                 Text("Focused \(record.count) \(unit) · last \(HumanTimeFormatter.label(record.lastFocusedAt))")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1, reservesSpace: !dynamicTypeSize.isAccessibilitySize)
+                    .truncationMode(.tail)
                     .minimumScaleFactor(0.75)
                     .frame(maxWidth: .infinity)
+            } else {
+                Text("Focused")
+                    .font(.caption2)
+                    .lineLimit(1, reservesSpace: true)
+                    .hidden()
+                    .accessibilityHidden(true)
             }
         }
     }

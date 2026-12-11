@@ -57,7 +57,11 @@ struct SettingsView: View {
                 if let entry = state.activeEnvironment {
                     Section("Controls for \(entry.name)") {
                         LabeledContent("Bridge URL", value: entry.bridgeUrl)
-                        LabeledContent("Connection", value: state.connection.label)
+                        LabeledContent(
+                            "Connection",
+                            value: NativeStatusPresentation.derive(
+                                connection: state.connection,
+                                eventStream: state.eventStreamState).badgeTitle)
                         LabeledContent("Saved token", value: state.hasToken(for: entry.id) ? "Present" : "Missing")
                         if let identity = state.bridgeIdentity {
                             LabeledContent("Bridge identity", value: identity.name)

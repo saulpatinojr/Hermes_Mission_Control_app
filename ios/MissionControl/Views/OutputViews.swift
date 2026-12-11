@@ -239,13 +239,7 @@ struct FeedStatusView: View {
     }
 
     private var statusLabel: String {
-        switch feed.status {
-        case .live: "LIVE"
-        case .cached: "CACHED"
-        case .offline: "OFFLINE"
-        case .demo: "DEMO"
-        case .capabilityOff: "OFF"
-        }
+        NativeHumanCopy.feedStatusLabel(feed.status)
     }
 
     private var statusColor: Color {

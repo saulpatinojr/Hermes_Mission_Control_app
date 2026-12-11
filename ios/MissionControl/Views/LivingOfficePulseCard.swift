@@ -21,7 +21,8 @@ struct LivingOfficePulseCard: View {
 
             Text(NativeHumanCopy.connectionSummary(
                 state.connection,
-                environmentName: state.activeEnvironmentName))
+                environmentName: state.activeEnvironmentName,
+                eventStreamState: state.eventStreamState))
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
