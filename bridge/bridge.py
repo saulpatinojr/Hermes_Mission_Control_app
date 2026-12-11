@@ -1,12 +1,55 @@
-import json, os, re, sqlite3, subprocess, threading, time
+import base64, binascii, json, os, re, sqlite3, subprocess, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, unquote
 
 HOME = os.path.expandvars(r"%LOCALAPPDATA%\hermes")
 DB = os.environ.get("BRIDGE_DB", "").strip() or os.path.join(HOME, "kanban.db")
 TOKEN = os.environ.get("BRIDGE_TOKEN", "")
-PORT = 8791
+try:
+    PORT = int(os.environ.get("BRIDGE_PORT", "").strip() or 8791)
+except ValueError:
+    PORT = 8791
 STATUS_ORDER = ["triage", "todo", "ready", "running", "blocked", "review", "done", "archived"]
+
+# ---------------------------------------------------------------- Phase 4
+# Environment identity (deliverable 19 SS3.6): operator-set labels from
+# the bridge host's environment, served additively in /api/health and
+# shown on the built-in board page so the app can verify it is talking
+# to the environment the user selected. All three variables are
+# optional; when none is set the bridge reports NO identity — absence
+# is honest, never a fabricated default. Labels only: names and roles
+# are operator-chosen, not secrets, and nothing else about the host's
+# configuration is exposed.
+from html import escape as _html_escape
+
+ENV_ID = os.environ.get("BRIDGE_ENV_ID", "").strip()
+ENV_NAME = os.environ.get("BRIDGE_ENV_NAME", "").strip()
+ENV_ROLE = os.environ.get("BRIDGE_ENV_ROLE", "").strip()
+
+def environment_identity():
+    if not (ENV_ID or ENV_NAME or ENV_ROLE):
+        return None
+    return {"id": ENV_ID, "name": ENV_NAME, "role": ENV_ROLE}
+
+def health_payload(counts):
+    payload = {"ok": True, "service": "mission-control-bridge",
+               "counts": counts}
+    ident = environment_identity()
+    if ident is not None:
+        payload["environment"] = ident
+    return payload
+
+def env_label_html():
+    """The board page's identity label (name + role), or "" when the
+    bridge carries no identity — the page then reads exactly as it
+    did before Phase 4."""
+    ident = environment_identity()
+    if ident is None:
+        return ""
+    label = _html_escape(ident["name"] or ident["id"])
+    if ident["role"]:
+        label += f" ({_html_escape(ident['role'])})"
+    return f" &middot; {label}"
 
 def board():
     con = sqlite3.connect(f"file:{DB}?mode=ro", uri=True)
@@ -508,6 +551,144 @@ def output_content(task_id, output_id):
     con.close()
     return 404, {"ok": False, "error": "output not found"}
 
+# ---------------------------------------------------------------- S3-05
+# Web Push (deliverable 18 SS4.5 follow-on; decision D-06, approved by
+# the project owner Dec 9, 2026). The bridge's one store of its own:
+# push subscriptions in a bridge-owned SQLite file next to the kanban
+# store. The kanban store stays read-only — nothing in this section
+# writes to it. The VAPID public key is served here so the app
+# fetches it instead of hardcoding it; the private key never enters
+# this process — it lives on-host with the push sender
+# (push_sender.py), the only component that signs.
+
+PUSH_DB = os.environ.get("BRIDGE_PUSH_DB", "").strip() or \
+    os.path.join(os.path.dirname(DB), "bridge-push.db")
+VAPID_PUBLIC_KEY = os.environ.get("BRIDGE_VAPID_PUBLIC_KEY", "").strip()
+_push_lock = threading.Lock()
+
+def _push_con():
+    con = sqlite3.connect(PUSH_DB, timeout=10)
+    con.row_factory = sqlite3.Row
+    con.execute(
+        "CREATE TABLE IF NOT EXISTS push_subscriptions ("
+        " endpoint TEXT PRIMARY KEY, p256dh TEXT NOT NULL,"
+        " auth TEXT NOT NULL, created_at INTEGER NOT NULL,"
+        " updated_at INTEGER NOT NULL)")
+    return con
+
+def push_count():
+    if not os.path.exists(PUSH_DB):
+        return 0
+    with _push_lock:
+        con = _push_con()
+        try:
+            return con.execute(
+                "SELECT COUNT(*) FROM push_subscriptions").fetchone()[0]
+        finally:
+            con.close()
+
+def push_subscriptions():
+    """All stored subscriptions (the push sender's input)."""
+    if not os.path.exists(PUSH_DB):
+        return []
+    with _push_lock:
+        con = _push_con()
+        try:
+            return [dict(r) for r in con.execute(
+                "SELECT endpoint, p256dh, auth FROM push_subscriptions"
+                " ORDER BY created_at")]
+        finally:
+            con.close()
+
+def push_subscribe(endpoint, p256dh, auth):
+    """Insert or refresh one subscription (a browser re-subscribing
+    the same endpoint updates its keys). Returns (created, count)."""
+    now = int(time.time())
+    with _push_lock:
+        con = _push_con()
+        try:
+            existed = con.execute(
+                "SELECT 1 FROM push_subscriptions WHERE endpoint = ?",
+                (endpoint,)).fetchone() is not None
+            con.execute(
+                "INSERT INTO push_subscriptions"
+                " (endpoint, p256dh, auth, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?)"
+                " ON CONFLICT(endpoint) DO UPDATE SET"
+                " p256dh = excluded.p256dh, auth = excluded.auth,"
+                " updated_at = excluded.updated_at",
+                (endpoint, p256dh, auth, now, now))
+            con.commit()
+            n = con.execute(
+                "SELECT COUNT(*) FROM push_subscriptions").fetchone()[0]
+            return (not existed), n
+        finally:
+            con.close()
+
+def push_remove(endpoint):
+    """Delete one subscription — unsubscribe, or the sender pruning
+    a dead endpoint. Returns (removed, count)."""
+    if not os.path.exists(PUSH_DB):
+        return False, 0
+    with _push_lock:
+        con = _push_con()
+        try:
+            cur = con.execute(
+                "DELETE FROM push_subscriptions WHERE endpoint = ?",
+                (endpoint,))
+            con.commit()
+            n = con.execute(
+                "SELECT COUNT(*) FROM push_subscriptions").fetchone()[0]
+            return cur.rowcount > 0, n
+        finally:
+            con.close()
+
+def _b64url_bytes(value):
+    """Decoded bytes of a base64url string, or None when malformed."""
+    if not isinstance(value, str) or not value or len(value) > 512:
+        return None
+    if re.fullmatch(r"[A-Za-z0-9_-]+={0,2}", value) is None:
+        return None
+    try:
+        return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
+    except (binascii.Error, ValueError):
+        return None
+
+def validate_subscription(body):
+    """Validate a Web Push subscription in the shape
+    PushSubscription.toJSON() produces — {endpoint, keys: {p256dh,
+    auth}} — optionally wrapped in a 'subscription' member.
+    Returns (endpoint, p256dh, auth, error); error is None on
+    success. p256dh must be the 65-byte uncompressed EC point and
+    auth at least 16 bytes, per RFC 8291."""
+    if not isinstance(body, dict):
+        return None, None, None, "invalid JSON body"
+    sub = body.get("subscription")
+    if not isinstance(sub, dict):
+        sub = body
+    endpoint = sub.get("endpoint")
+    keys = sub.get("keys")
+    if not isinstance(keys, dict):
+        keys = {}
+    if not isinstance(endpoint, str) \
+            or not endpoint.startswith("https://") \
+            or len(endpoint) > 2048 \
+            or any(ch.isspace() for ch in endpoint):
+        return None, None, None, \
+            "subscription endpoint must be an https URL"
+    p256dh_raw = _b64url_bytes(keys.get("p256dh"))
+    if p256dh_raw is None or len(p256dh_raw) != 65 \
+            or p256dh_raw[0] != 0x04:
+        return None, None, None, \
+            "subscription keys.p256dh must be a base64url" \
+            " uncompressed EC point"
+    auth_raw = _b64url_bytes(keys.get("auth"))
+    if auth_raw is None or len(auth_raw) < 16:
+        return None, None, None, \
+            "subscription keys.auth must be base64url," \
+            " at least 16 bytes"
+    return endpoint, keys["p256dh"], keys["auth"], None
+
 def run_kanban(args, timeout=90):
     """Run a supported `hermes kanban` CLI verb (argv form, never a shell
     string, so task titles and comment text cannot become shell syntax).
@@ -640,6 +821,245 @@ def agents():
     con.close()
     return rows
 
+# ---------------------------------------------------------------- Argon 0
+# Ordered, resumable event spine. Discovery verdict (live store study,
+# Dec 10, 2026): the kanban store already carries a native audit table,
+# task_events, whose id is INTEGER PRIMARY KEY AUTOINCREMENT -- durable,
+# monotonic, and never reused within the life of that database. The spine
+# therefore uses that id directly as `seq`; no bridge-minted sequence and
+# no bridge state file exist to drift from the store, and a bridge restart
+# resumes from the store itself. What the store does NOT provide is a
+# change notification, so one bridge thread polls the read-only store for
+# id > head (polling-derived delivery over a native log -- delivery
+# latency is bounded by the poll interval, ordering is not).
+#
+# Honest scope: only mutations the store records in task_events are
+# streamed. There is no agents table (agent state is derived from tasks
+# and runs), no task updated_at, comments are not one-to-one with
+# `commented` events, and document/output files on disk can change with
+# no store record at all. A snapshot is the reconciliation path for
+# everything outside the event log; see the bridge README.
+#
+# Each streamed event carries the owning task's board row as observed
+# when the bridge first saw the event (null when the row is gone), so a
+# client that starts from a snapshot and applies events in seq order
+# converges on the board. That row is observation-time state, not a
+# historical record of the task at the event's own timestamp: several
+# events first seen in one poll carry the same, latest row. Applying an
+# event is an idempotent upsert (or removal when task is null), so
+# replaying an already-applied seq changes nothing.
+import hashlib as _hashlib
+import hmac as _hmac
+from collections import deque as _deque
+
+def _spine_env_int(name, default, lo, hi):
+    try:
+        return max(lo, min(hi, int(os.environ.get(name, "").strip() or default)))
+    except ValueError:
+        return default
+
+def _spine_env_float(name, default, lo, hi):
+    try:
+        return max(lo, min(hi, float(os.environ.get(name, "").strip() or default)))
+    except ValueError:
+        return default
+
+SPINE_BUFFER = _spine_env_int("BRIDGE_SPINE_BUFFER", 5000, 10, 50000)
+SPINE_POLL_SECONDS = _spine_env_float("BRIDGE_SPINE_POLL_SECONDS", 0.5, 0.05, 30.0)
+SPINE_HEARTBEAT_SECONDS = _spine_env_float(
+    "BRIDGE_SPINE_HEARTBEAT_SECONDS", 15.0, 0.1, 120.0)
+SPINE_MAX_STREAMS = _spine_env_int("BRIDGE_SPINE_MAX_STREAMS", 16, 1, 128)
+
+_SPINE_SELECT = (
+    "SELECT e.*, t.id AS _t_id, t.title AS _t_title,"
+    " t.status AS _t_status, t.assignee AS _t_assignee,"
+    " t.tenant AS _t_tenant, t.created_at AS _t_created_at"
+    " FROM task_events e LEFT JOIN tasks t ON t.id = e.task_id")
+
+def _spine_event(row, stream_id):
+    r = dict(row)
+    task = None
+    if r.get("_t_id") is not None:
+        task = {"id": r["_t_id"], "title": r["_t_title"],
+                "status": r["_t_status"], "assignee": r["_t_assignee"],
+                "tenant": r["_t_tenant"], "created_at": r["_t_created_at"]}
+    try:
+        payload = json.loads(r["payload"]) if r.get("payload") else None
+    except (ValueError, TypeError):
+        payload = r.get("payload")
+    return {"seq": r["id"], "stream_id": stream_id, "kind": r["kind"],
+            "task_id": r["task_id"], "run_id": r.get("run_id"),
+            "created_at": r["created_at"], "payload": payload,
+            "task": task}
+
+class EventSpine:
+    """Bounded in-memory ring over the store's native event log.
+
+    Retention is the ring, deliberately: a cursor older than the ring
+    gets an explicit snapshot_required instead of a silent partial
+    replay, even though the store itself still holds the rows. That
+    keeps one resume contract for live, restarted, and long-absent
+    clients, and bounds bridge memory whatever the store grows to."""
+
+    def __init__(self):
+        self.cond = threading.Condition()
+        self.ring = _deque(maxlen=SPINE_BUFFER)
+        self.head = 0
+        self.stream_id = None
+        self.loaded = False
+        self.last_error = None
+        self._started = False
+        self.stream_slots = threading.BoundedSemaphore(SPINE_MAX_STREAMS)
+
+    def _stream_id(self, con):
+        """Identity of this event log, derived from its first row, so it
+        is stable across bridge restarts and changes if the database is
+        ever replaced (when seq alone would silently mean something
+        else). An empty log reports "empty"; the first event changes the
+        id, which correctly forces early clients back to a snapshot."""
+        row = con.execute(
+            "SELECT id, task_id, created_at FROM task_events"
+            " ORDER BY id LIMIT 1").fetchone()
+        if row is None:
+            return "empty"
+        raw = f"task_events:{row[0]}:{row[1]}:{row[2]}".encode()
+        return _hashlib.sha256(raw).hexdigest()[:16]
+
+    def poll_once(self):
+        """Load the ring on first use, then append every event past the
+        head. Returns the number of new events; store errors are
+        recorded, not raised, so a transient lock cannot kill the
+        poller or a request."""
+        with self.cond:
+            try:
+                con = _con()
+                try:
+                    sid = self._stream_id(con)
+                    if not self.loaded or sid != self.stream_id:
+                        # First load, or the database was replaced under
+                        # us: start the ring again from the new log.
+                        rows = con.execute(
+                            _SPINE_SELECT + " ORDER BY e.id DESC LIMIT ?",
+                            (SPINE_BUFFER,)).fetchall()
+                        self.ring.clear()
+                        self.ring.extend(
+                            _spine_event(r, sid) for r in reversed(rows))
+                        self.head = self.ring[-1]["seq"] if self.ring else 0
+                        self.stream_id = sid
+                        self.loaded = True
+                        self.last_error = None
+                        self.cond.notify_all()
+                        return len(self.ring)
+                    added = 0
+                    while True:
+                        rows = con.execute(
+                            _SPINE_SELECT
+                            + " WHERE e.id > ? ORDER BY e.id LIMIT 1000",
+                            (self.head,)).fetchall()
+                        if not rows:
+                            break
+                        for r in rows:
+                            ev = _spine_event(r, sid)
+                            self.ring.append(ev)
+                            self.head = ev["seq"]
+                        added += len(rows)
+                        if len(rows) < 1000:
+                            break
+                    self.last_error = None
+                    if added:
+                        self.cond.notify_all()
+                    return added
+                finally:
+                    con.close()
+            except Exception as e:  # store briefly unavailable, etc.
+                self.last_error = str(e)
+                return 0
+
+    def ensure_started(self):
+        with self.cond:
+            if self._started:
+                return
+            self._started = True
+        self.poll_once()
+        def loop():
+            while True:
+                time.sleep(SPINE_POLL_SECONDS)
+                self.poll_once()
+        threading.Thread(target=loop, daemon=True,
+                         name="event-spine-poller").start()
+
+    def bounds(self):
+        with self.cond:
+            return {"stream_id": self.stream_id,
+                    "oldest_seq": self.ring[0]["seq"] if self.ring else None,
+                    "head_seq": self.head, "buffer": SPINE_BUFFER}
+
+    def cursor_problem(self, after, stream_id):
+        """None when `after` can be resumed from the ring, else the
+        snapshot_required payload. Conservative at the ring edge: a
+        cursor that might have missed an evicted event is refused."""
+        with self.cond:
+            b = {"stream_id": self.stream_id,
+                 "oldest_seq": self.ring[0]["seq"] if self.ring else None,
+                 "head_seq": self.head, "buffer": SPINE_BUFFER}
+            reason = None
+            if stream_id and stream_id != self.stream_id:
+                reason = "stream_id does not match this event log"
+            elif after > self.head:
+                reason = "cursor is ahead of the event log"
+            elif self.ring and after < self.ring[0]["seq"] - 1:
+                reason = "cursor is older than the retained event buffer"
+            elif not self.ring and after != 0:
+                reason = "cursor does not match an empty event log"
+            if reason is None:
+                return None
+            return {"ok": False, "error": "snapshot_required",
+                    "reason": reason, **b}
+
+    def events_after(self, after, limit):
+        with self.cond:
+            out = [e for e in self.ring if e["seq"] > after][:limit]
+            return out
+
+    def snapshot(self):
+        """Board + agents + seq read in ONE store transaction, so the
+        seq names exactly the state returned: applying every event with
+        a greater seq converges on the live board."""
+        self.poll_once()
+        con = _con()
+        try:
+            con.execute("BEGIN")
+            seq = con.execute(
+                "SELECT COALESCE(MAX(id), 0) FROM task_events").fetchone()[0]
+            sid = self._stream_id(con)
+            tasks = [dict(r) for r in con.execute(
+                "SELECT id, title, status, assignee, tenant, created_at"
+                " FROM tasks ORDER BY created_at")]
+            agent_rows = [dict(r) for r in con.execute(
+                """SELECT profile,
+                          COUNT(*) AS runs,
+                          SUM(CASE WHEN outcome = 'done' OR status = 'done' THEN 1 ELSE 0 END) AS done,
+                          SUM(CASE WHEN outcome = 'failed' OR status = 'failed' THEN 1 ELSE 0 END) AS failed,
+                          MAX(COALESCE(ended_at, last_heartbeat_at, started_at)) AS last_active
+                   FROM task_runs GROUP BY profile ORDER BY profile""")]
+            con.execute("COMMIT")
+        finally:
+            con.close()
+        # Catch the ring up to at least the snapshot seq, so the client
+        # can resume from it immediately.
+        self.poll_once()
+        counts = {}
+        for t in tasks:
+            counts[t["status"]] = counts.get(t["status"], 0) + 1
+        return {"ok": True, "stream_id": sid, "seq": seq,
+                **{k: v for k, v in self.bounds().items()
+                   if k != "stream_id"},
+                "board": {"tasks": tasks, "counts": counts,
+                          "status_order": STATUS_ORDER},
+                "agents": agent_rows}
+
+SPINE = EventSpine()
+
 PAGE = """<!DOCTYPE html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Hermes Mission Control</title>
@@ -656,7 +1076,7 @@ button{background:#2f81f7;color:#fff;border:0;border-radius:8px;padding:9px 14px
 .dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#3fb950;margin-right:6px}
 </style></head><body>
 <h1><span class="dot"></span>Hermes Mission Control</h1>
-<div class="sub">Phase 0 spike &middot; live from the Hermes host over Tailscale &middot; <span id="upd">loading</span></div>
+<div class="sub">Phase 0 spike &middot; live from the Hermes host over Tailscale__ENV_LABEL__ &middot; <span id="upd">loading</span></div>
 <button id="nudge">Nudge dispatcher</button> <span id="msg" style="font-size:12px;color:#8b94a3"></span>
 <div class="cols" id="cols" style="margin-top:14px"></div>
 <script>
@@ -693,7 +1113,7 @@ class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def _cors(self):
         self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Headers", "X-Bridge-Token, Content-Type")
+        self.send_header("Access-Control-Allow-Headers", "X-Bridge-Token, Content-Type, Last-Event-ID")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Max-Age", "86400")
     def do_OPTIONS(self):
@@ -715,15 +1135,139 @@ class H(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+    def _spine(self, u, q):
+        """Argon Phase 0 event spine routes. Header-only auth, on
+        purpose: a stream URL is long-lived and gets logged, cached and
+        copied, so the bridge token never travels in one. The older
+        routes keep their existing auth forms unchanged."""
+        if "token" in q:
+            return self._json(
+                {"ok": False,
+                 "error": "spine routes take the token in the "
+                          "X-Bridge-Token header, never in the URL"}, 400)
+        got = self.headers.get("X-Bridge-Token") or ""
+        if not TOKEN or not _hmac.compare_digest(got, TOKEN):
+            return self._json({"ok": False, "error": "unauthorized"}, 401)
+        SPINE.ensure_started()
+        SPINE.poll_once()
+        if not SPINE.loaded:
+            return self._json(
+                {"ok": False, "error": "event store unavailable",
+                 "detail": SPINE.last_error}, 503)
+        if u.path == "/api/spine/snapshot":
+            return self._json(SPINE.snapshot())
+        if u.path not in ("/api/spine/events", "/api/spine/stream"):
+            return self._json({"ok": False, "error": "not found"}, 404)
+        # Cursor: Last-Event-ID (the SSE resume header) wins over ?after=.
+        raw = self.headers.get("Last-Event-ID")
+        if raw is None or raw == "":
+            raw = q.get("after", [""])[0]
+        if raw == "" and u.path == "/api/spine/stream":
+            after = SPINE.bounds()["head_seq"]  # live only; see hello
+        else:
+            try:
+                after = int(raw)
+            except (TypeError, ValueError):
+                return self._json(
+                    {"ok": False,
+                     "error": "after / Last-Event-ID must be an integer "
+                              "seq"}, 400)
+            if after < 0:
+                return self._json(
+                    {"ok": False, "error": "seq must not be negative"}, 400)
+        problem = SPINE.cursor_problem(after, q.get("stream_id", [""])[0])
+        if problem is not None:
+            return self._json(problem, 409)
+        if u.path == "/api/spine/events":
+            try:
+                limit = int(q.get("limit", ["500"])[0])
+            except ValueError:
+                limit = 500
+            limit = max(1, min(limit, 1000))
+            events = SPINE.events_after(after, limit)
+            b = SPINE.bounds()
+            return self._json(
+                {"ok": True, **b, "events": events,
+                 "next_after": events[-1]["seq"] if events else after,
+                 "has_more": bool(events)
+                 and events[-1]["seq"] < b["head_seq"]})
+        return self._spine_stream(after)
+    def _spine_stream(self, after):
+        """Server-Sent Events over the ring. Bounded on every side: a
+        capped number of concurrent streams, a socket write timeout so
+        a client that stops reading is dropped, and an explicit
+        snapshot_required (then close) if the ring ever laps a slow
+        client -- never a silent gap."""
+        if not SPINE.stream_slots.acquire(blocking=False):
+            return self._json(
+                {"ok": False, "error": "too many event streams"}, 503)
+        try:
+            self.connection.settimeout(10)
+            self.send_response(200)
+            self._cors()
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("X-Accel-Buffering", "no")
+            self.end_headers()
+            def send(text):
+                self.wfile.write(text.encode())
+                self.wfile.flush()
+            def send_event(name, obj, seq=None):
+                lines = []
+                if seq is not None:
+                    lines.append(f"id: {seq}")
+                lines.append(f"event: {name}")
+                lines.append("data: " + json.dumps(obj))
+                send("\n".join(lines) + "\n\n")
+            send_event("hello", {"ok": True, **SPINE.bounds(),
+                                 "after": after,
+                                 "heartbeat_seconds":
+                                     SPINE_HEARTBEAT_SECONDS})
+            last_write = time.monotonic()
+            while True:
+                with SPINE.cond:
+                    problem = None
+                    if SPINE.ring and after < SPINE.ring[0]["seq"] - 1:
+                        problem = {"ok": False,
+                                   "error": "snapshot_required",
+                                   "reason": "the retained event buffer "
+                                             "lapped this stream"}
+                    events = [e for e in SPINE.ring
+                              if e["seq"] > after][:500]
+                    if not events and problem is None:
+                        SPINE.cond.wait(timeout=min(
+                            SPINE_HEARTBEAT_SECONDS, 1.0))
+                        events = [e for e in SPINE.ring
+                                  if e["seq"] > after][:500]
+                if problem is not None:
+                    send_event("snapshot_required",
+                               {**problem, **SPINE.bounds()})
+                    return
+                for ev in events:
+                    send_event("kanban", ev, seq=ev["seq"])
+                    after = ev["seq"]
+                    last_write = time.monotonic()
+                if not events and \
+                        time.monotonic() - last_write \
+                        >= SPINE_HEARTBEAT_SECONDS:
+                    send(f": heartbeat {after}\n\n")
+                    last_write = time.monotonic()
+        except (BrokenPipeError, ConnectionResetError, TimeoutError,
+                OSError):
+            return  # client went away or stopped reading; slot freed below
+        finally:
+            SPINE.stream_slots.release()
     def do_GET(self):
         u = urlparse(self.path); q = parse_qs(u.query)
         if u.path == "/api/health":
             b = board()
-            return self._json({"ok": True, "service": "mission-control-bridge", "counts": b["counts"]})
+            return self._json(health_payload(b["counts"]))
+        if u.path.startswith("/api/spine/"):
+            return self._spine(u, q)
         if not self._auth(q):
             return self._json({"ok": False, "error": "unauthorized"}, 401)
         if u.path == "/":
-            body = PAGE.encode()
+            body = PAGE.replace("__ENV_LABEL__", env_label_html()).encode()
             self.send_response(200)
             self._cors()
             self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -732,6 +1276,15 @@ class H(BaseHTTPRequestHandler):
             self.wfile.write(body)
         elif u.path == "/api/board":
             self._json({"ok": True, **board()})
+        elif u.path == "/api/push/key":
+            if not VAPID_PUBLIC_KEY:
+                self._json({"ok": False,
+                            "error": "push is not configured on this bridge"}, 503)
+            else:
+                self._json({"ok": True, "vapid_public_key": VAPID_PUBLIC_KEY})
+        elif u.path == "/api/push/status":
+            self._json({"ok": True, "subscriptions": push_count(),
+                        "vapid_configured": bool(VAPID_PUBLIC_KEY)})
         elif u.path == "/api/agents":
             self._json({"ok": True, "agents": agents()})
         elif u.path == "/api/events":
@@ -798,7 +1351,7 @@ class H(BaseHTTPRequestHandler):
                 self._json({"ok": False, "error": "not found"}, 404)
         elif u.path == "/api/health":
             b = board()
-            self._json({"ok": True, "service": "mission-control-bridge", "counts": b["counts"]})
+            self._json(health_payload(b["counts"]))
         else:
             self._json({"ok": False, "error": "not found"}, 404)
     def _read_json(self):
@@ -816,6 +1369,26 @@ class H(BaseHTTPRequestHandler):
         except (ValueError, UnicodeDecodeError):
             return None
         return data if isinstance(data, dict) else None
+    def _push_subscribe(self):
+        body = self._read_json()
+        if body is None:
+            return self._json({"ok": False, "error": "invalid JSON body"}, 400)
+        endpoint, p256dh, auth, err = validate_subscription(body)
+        if err:
+            return self._json({"ok": False, "error": err}, 400)
+        created, n = push_subscribe(endpoint, p256dh, auth)
+        return self._json({"ok": True, "created": created,
+                           "subscriptions": n})
+    def _push_unsubscribe(self):
+        body = self._read_json()
+        if body is None:
+            return self._json({"ok": False, "error": "invalid JSON body"}, 400)
+        endpoint = body.get("endpoint")
+        if not isinstance(endpoint, str) or not endpoint:
+            return self._json({"ok": False, "error": "endpoint is required"}, 400)
+        removed, n = push_remove(endpoint)
+        return self._json({"ok": True, "removed": removed,
+                           "subscriptions": n})
     def _create_task(self):
         body = self._read_json()
         if body is None:
@@ -970,6 +1543,10 @@ class H(BaseHTTPRequestHandler):
                 self._json({"ok": False, "error": str(e)}, 500)
         elif u.path == "/api/tasks":
             self._create_task()
+        elif u.path == "/api/push/subscribe":
+            self._push_subscribe()
+        elif u.path == "/api/push/unsubscribe":
+            self._push_unsubscribe()
         else:
             m = re.fullmatch(r"/api/tasks/([^/]+)/(comment|block|unblock|assign|archive|stop)", u.path)
             if m and m.group(2) == "stop":
@@ -980,6 +1557,7 @@ class H(BaseHTTPRequestHandler):
                 self._json({"ok": False, "error": "not found"}, 404)
 
 if __name__ == "__main__":
+    SPINE.ensure_started()
     servers = []
     hosts = ["127.0.0.1"]
     tailnet_ip = os.environ.get("BRIDGE_TAILNET_IP", "").strip()
