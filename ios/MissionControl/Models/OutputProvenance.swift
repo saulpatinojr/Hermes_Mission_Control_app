@@ -187,9 +187,7 @@ struct OutputProvenanceSummary: Equatable {
                 relativeTo: now,
                 timeZone: timeZone))")
         }
-        if let kind = output.kind.humanLabel {
-            badges.append(kind)
-        }
+        badges.append(output.kind.humanLabel)
         if let size = output.size ?? provenance?.size {
             badges.append(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file))
         }

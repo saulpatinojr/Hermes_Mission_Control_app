@@ -61,6 +61,7 @@ final class NativeWorkloadTests: XCTestCase {
         XCTAssertEqual(
             derive([
                 task("working", assignee: "storm", status: .running),
+                task("working-two", assignee: "sage", status: .running),
                 task("unassigned", assignee: "", status: .ready),
             ]).level,
             .needsYou,
