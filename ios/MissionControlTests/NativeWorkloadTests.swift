@@ -145,7 +145,9 @@ final class NativeWorkloadTests: XCTestCase {
             task: nil,
             provenance: nil,
             content: nil)
-        XCTAssertTrue(missing.badges.contains("Task isn't on the current board"))
+        XCTAssertEqual(
+            missing.badges.filter { $0.hasPrefix("This task") },
+            ["This task isn’t on the current board"])
         XCTAssertFalse(missing.badges.contains("Work session recorded"))
         XCTAssertNil(missing.sizeLabel)
         XCTAssertEqual(missing.availability, .unavailable)

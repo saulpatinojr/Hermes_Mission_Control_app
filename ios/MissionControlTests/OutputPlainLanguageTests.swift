@@ -69,7 +69,7 @@ final class OutputPlainLanguageTests: XCTestCase {
         XCTAssertEqual(summary.whatItMeans, "The second option needs less setup.")
         XCTAssertEqual(
             summary.needsYou,
-            "Being worked on; the current board doesn’t mark this task as stuck or waiting for review.")
+            "Being worked on; the current board doesn’t mark it as stuck or waiting for review.")
         XCTAssertEqual(summary.documentNeedsYouNote, "Choose which option to use.")
     }
 
@@ -138,14 +138,30 @@ final class OutputPlainLanguageTests: XCTestCase {
     }
 
     func testNeedsYouComesFromCurrentTaskStatus() {
-        XCTAssertTrue(summary(status: .blocked).needsYou.contains("marked this task as stuck"))
-        XCTAssertTrue(summary(status: .review).needsYou.contains("waiting for review"))
-        XCTAssertTrue(summary(status: .triage).needsYou.contains("needs sorting"))
-        XCTAssertTrue(summary(status: .todo).needsYou.contains("Not started"))
-        XCTAssertTrue(summary(status: .ready).needsYou.contains("Ready to start"))
-        XCTAssertTrue(summary(status: .running).needsYou.contains("Being worked on"))
-        XCTAssertTrue(summary(status: .done).needsYou.contains("marks this task as done"))
-        XCTAssertTrue(summary(status: .archived).needsYou.contains("put away"))
+        XCTAssertEqual(
+            summary(status: .blocked).needsYou,
+            "The current board marks this task as stuck.")
+        XCTAssertEqual(
+            summary(status: .review).needsYou,
+            "The current board says this task is waiting for review.")
+        XCTAssertEqual(
+            summary(status: .triage).needsYou,
+            "The current board says this task needs sorting.")
+        XCTAssertEqual(
+            summary(status: .todo).needsYou,
+            "Not started; the current board doesn’t mark it as stuck or waiting for review.")
+        XCTAssertEqual(
+            summary(status: .ready).needsYou,
+            "Ready to start; the current board doesn’t mark it as stuck or waiting for review.")
+        XCTAssertEqual(
+            summary(status: .running).needsYou,
+            "Being worked on; the current board doesn’t mark it as stuck or waiting for review.")
+        XCTAssertEqual(
+            summary(status: .done).needsYou,
+            "The current board marks this task as done.")
+        XCTAssertEqual(
+            summary(status: .archived).needsYou,
+            "The current board marks this task as put away.")
     }
 
     func testFirstLevelStatusAndEventLabelsAvoidTechnicalTerms() {
