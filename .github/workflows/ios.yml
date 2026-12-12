@@ -63,15 +63,44 @@ jobs:
           XCODE_STATUS=${PIPESTATUS[0]}
           set -e
           if [ "$XCODE_STATUS" -ne 0 ]; then
-            awk '/error:/ || /XCTAssert/ || /Test Case .* failed/ || /Test Suite .* failed/ || /Executed .* with .* failures/ {
-              if (shown < 30) { print; shown++ }
-            }' "$LOG_FILE" | sed -E 's#^.*[/]ios/#ios/#' | while IFS= read -r line; do
+            awk '
+              function emit(line, local) {
+                if (!(line in emitted) && shown < 30) {
+                  print line
+                  emitted[line] = 1
+                  shown++
+                }
+              }
+              {
+                lower = tolower($0)
+                if (lower ~ /test suite .* started|test case .* (started|passed|failed)/) {
+                  context[++contextCount] = $0
+                  if (contextCount > 12) delete context[contextCount - 12]
+                }
+                if (lower ~ /test suite .* started/) emit($0)
+                if (lower ~ /error:|xctassert|test case .* failed|test suite .* failed|executed .* with .* failures|crash|fatal error|signal|terminated|timed out|timeout|restarting after unexpected exit|failed to launch/) {
+                  first = contextCount - 11
+                  if (first < 1) first = 1
+                  for (i = first; i <= contextCount; i++) {
+                    if (i in context) emit(context[i])
+                  }
+                  emit($0)
+                }
+              }
+              END {
+                first = contextCount - 11
+                if (first < 1) first = 1
+                for (i = first; i <= contextCount; i++) {
+                  if (i in context) emit(context[i])
+                }
+              }
+            ' "$LOG_FILE" | sed -E 's#^.*[/]ios/#ios/#' | while IFS= read -r line; do
               line="${line//'%'/'%25'}"
               line="${line//$'\r'/'%0D'}"
               line="${line//$'\n'/'%0A'}"
               printf '::error::%s\n' "$line"
             done
-            if ! grep -Eq 'error:|XCTAssert|Test Case .* failed|Test Suite .* failed|Executed .* with .* failures' "$LOG_FILE"; then
+            if ! grep -Eiq 'error:|XCTAssert|Test Case .* failed|Test Suite .* failed|Executed .* with .* failures|crash|fatal error|signal|terminated|timed out|timeout|restarting after unexpected exit|failed to launch' "$LOG_FILE"; then
               echo "::error::xcodebuild failed with exit code $XCODE_STATUS; see the step output."
             fi
             exit "$XCODE_STATUS"
@@ -95,15 +124,44 @@ jobs:
           XCODE_STATUS=${PIPESTATUS[0]}
           set -e
           if [ "$XCODE_STATUS" -ne 0 ]; then
-            awk '/error:/ || /XCTAssert/ || /Test Case .* failed/ || /Test Suite .* failed/ || /Executed .* with .* failures/ {
-              if (shown < 30) { print; shown++ }
-            }' "$LOG_FILE" | sed -E 's#^.*[/]ios/#ios/#' | while IFS= read -r line; do
+            awk '
+              function emit(line, local) {
+                if (!(line in emitted) && shown < 30) {
+                  print line
+                  emitted[line] = 1
+                  shown++
+                }
+              }
+              {
+                lower = tolower($0)
+                if (lower ~ /test suite .* started|test case .* (started|passed|failed)/) {
+                  context[++contextCount] = $0
+                  if (contextCount > 12) delete context[contextCount - 12]
+                }
+                if (lower ~ /test suite .* started/) emit($0)
+                if (lower ~ /error:|xctassert|test case .* failed|test suite .* failed|executed .* with .* failures|crash|fatal error|signal|terminated|timed out|timeout|restarting after unexpected exit|failed to launch/) {
+                  first = contextCount - 11
+                  if (first < 1) first = 1
+                  for (i = first; i <= contextCount; i++) {
+                    if (i in context) emit(context[i])
+                  }
+                  emit($0)
+                }
+              }
+              END {
+                first = contextCount - 11
+                if (first < 1) first = 1
+                for (i = first; i <= contextCount; i++) {
+                  if (i in context) emit(context[i])
+                }
+              }
+            ' "$LOG_FILE" | sed -E 's#^.*[/]ios/#ios/#' | while IFS= read -r line; do
               line="${line//'%'/'%25'}"
               line="${line//$'\r'/'%0D'}"
               line="${line//$'\n'/'%0A'}"
               printf '::error::%s\n' "$line"
             done
-            if ! grep -Eq 'error:|XCTAssert|Test Case .* failed|Test Suite .* failed|Executed .* with .* failures' "$LOG_FILE"; then
+            if ! grep -Eiq 'error:|XCTAssert|Test Case .* failed|Test Suite .* failed|Executed .* with .* failures|crash|fatal error|signal|terminated|timed out|timeout|restarting after unexpected exit|failed to launch' "$LOG_FILE"; then
               echo "::error::xcodebuild failed with exit code $XCODE_STATUS; see the step output."
             fi
             exit "$XCODE_STATUS"
@@ -127,15 +185,44 @@ jobs:
           XCODE_STATUS=${PIPESTATUS[0]}
           set -e
           if [ "$XCODE_STATUS" -ne 0 ]; then
-            awk '/error:/ || /XCTAssert/ || /Test Case .* failed/ || /Test Suite .* failed/ || /Executed .* with .* failures/ {
-              if (shown < 30) { print; shown++ }
-            }' "$LOG_FILE" | sed -E 's#^.*[/]ios/#ios/#' | while IFS= read -r line; do
+            awk '
+              function emit(line, local) {
+                if (!(line in emitted) && shown < 30) {
+                  print line
+                  emitted[line] = 1
+                  shown++
+                }
+              }
+              {
+                lower = tolower($0)
+                if (lower ~ /test suite .* started|test case .* (started|passed|failed)/) {
+                  context[++contextCount] = $0
+                  if (contextCount > 12) delete context[contextCount - 12]
+                }
+                if (lower ~ /test suite .* started/) emit($0)
+                if (lower ~ /error:|xctassert|test case .* failed|test suite .* failed|executed .* with .* failures|crash|fatal error|signal|terminated|timed out|timeout|restarting after unexpected exit|failed to launch/) {
+                  first = contextCount - 11
+                  if (first < 1) first = 1
+                  for (i = first; i <= contextCount; i++) {
+                    if (i in context) emit(context[i])
+                  }
+                  emit($0)
+                }
+              }
+              END {
+                first = contextCount - 11
+                if (first < 1) first = 1
+                for (i = first; i <= contextCount; i++) {
+                  if (i in context) emit(context[i])
+                }
+              }
+            ' "$LOG_FILE" | sed -E 's#^.*[/]ios/#ios/#' | while IFS= read -r line; do
               line="${line//'%'/'%25'}"
               line="${line//$'\r'/'%0D'}"
               line="${line//$'\n'/'%0A'}"
               printf '::error::%s\n' "$line"
             done
-            if ! grep -Eq 'error:|XCTAssert|Test Case .* failed|Test Suite .* failed|Executed .* with .* failures' "$LOG_FILE"; then
+            if ! grep -Eiq 'error:|XCTAssert|Test Case .* failed|Test Suite .* failed|Executed .* with .* failures|crash|fatal error|signal|terminated|timed out|timeout|restarting after unexpected exit|failed to launch' "$LOG_FILE"; then
               echo "::error::xcodebuild failed with exit code $XCODE_STATUS; see the step output."
             fi
             exit "$XCODE_STATUS"
@@ -154,15 +241,44 @@ jobs:
           XCODE_STATUS=${PIPESTATUS[0]}
           set -e
           if [ "$XCODE_STATUS" -ne 0 ]; then
-            awk '/error:/ || /XCTAssert/ || /Test Case .* failed/ || /Test Suite .* failed/ || /Executed .* with .* failures/ {
-              if (shown < 30) { print; shown++ }
-            }' "$LOG_FILE" | sed -E 's#^.*[/]ios/#ios/#' | while IFS= read -r line; do
+            awk '
+              function emit(line, local) {
+                if (!(line in emitted) && shown < 30) {
+                  print line
+                  emitted[line] = 1
+                  shown++
+                }
+              }
+              {
+                lower = tolower($0)
+                if (lower ~ /test suite .* started|test case .* (started|passed|failed)/) {
+                  context[++contextCount] = $0
+                  if (contextCount > 12) delete context[contextCount - 12]
+                }
+                if (lower ~ /test suite .* started/) emit($0)
+                if (lower ~ /error:|xctassert|test case .* failed|test suite .* failed|executed .* with .* failures|crash|fatal error|signal|terminated|timed out|timeout|restarting after unexpected exit|failed to launch/) {
+                  first = contextCount - 11
+                  if (first < 1) first = 1
+                  for (i = first; i <= contextCount; i++) {
+                    if (i in context) emit(context[i])
+                  }
+                  emit($0)
+                }
+              }
+              END {
+                first = contextCount - 11
+                if (first < 1) first = 1
+                for (i = first; i <= contextCount; i++) {
+                  if (i in context) emit(context[i])
+                }
+              }
+            ' "$LOG_FILE" | sed -E 's#^.*[/]ios/#ios/#' | while IFS= read -r line; do
               line="${line//'%'/'%25'}"
               line="${line//$'\r'/'%0D'}"
               line="${line//$'\n'/'%0A'}"
               printf '::error::%s\n' "$line"
             done
-            if ! grep -Eq 'error:|XCTAssert|Test Case .* failed|Test Suite .* failed|Executed .* with .* failures' "$LOG_FILE"; then
+            if ! grep -Eiq 'error:|XCTAssert|Test Case .* failed|Test Suite .* failed|Executed .* with .* failures|crash|fatal error|signal|terminated|timed out|timeout|restarting after unexpected exit|failed to launch' "$LOG_FILE"; then
               echo "::error::xcodebuild failed with exit code $XCODE_STATUS; see the step output."
             fi
             exit "$XCODE_STATUS"
