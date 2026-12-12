@@ -79,7 +79,7 @@ describe('Phase 2 control visibility', () => {
     }));
 
     expect(html).toContain('phase2-identity-mismatch-note');
-    expect(html).toContain('Writes are disabled because the bridge reports a different identity than expected.');
+    expect(html).toContain('Controls are off because this connection doesn’t match the saved connection details.');
     expect(html).not.toContain('phase2-action-hold');
   });
 
@@ -216,7 +216,7 @@ describe('Phase 2 control visibility', () => {
       perform,
     }));
 
-    expect(html).toContain('Awaiting review');
+    expect(html).toContain('Waiting for your review');
     expect(html).toContain('phase2-action-comment');
     expect(html).not.toContain('phase2-action-approve-resume');
     expect(html).not.toContain('phase2-action-stop');
@@ -304,7 +304,7 @@ describe('Phase 2 control visibility', () => {
       perform,
     }));
 
-    expect(html).toContain('Awaiting review');
+    expect(html).toContain('Waiting for your review');
     expect(html).toContain('Owner approval is needed.');
     expect(html).toContain('phase2-action-comment');
     expect(html).toContain('phase2-action-approve-resume');
@@ -350,6 +350,6 @@ describe('Phase 2 control visibility', () => {
     expect(blockedHtml).toContain('phase2-action-retry');
     expect(reviewHtml).toContain('phase2-action-approve-resume');
     expect(createHtml).toContain('phase2-new-request');
-    expect(createHtml).toContain('New request');
+    expect(createHtml).toContain('New task');
   });
 });

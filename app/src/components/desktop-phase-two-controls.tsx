@@ -37,7 +37,7 @@ type DesktopPhaseTwoControlsProps = {
 export function DesktopPhaseTwoControls({
   source,
   isLive,
-  environmentName = 'Desktop',
+  environmentName = 'Your agents',
   identityMismatch = false,
   stopEnabled,
   capabilities,
@@ -86,7 +86,7 @@ export function DesktopPhaseTwoControls({
     const result = await runAction(
       () => adapter.comment(requestId, comment, 'Mission Control'),
       buildEnvironmentWriteConfirmation('Add this comment to the task', environmentName),
-      'Comment added; bridge state refreshed.',
+      'Comment added. Task updated.',
     );
     if (result === 'success') setComment('');
   };
@@ -97,7 +97,7 @@ export function DesktopPhaseTwoControls({
     await runAction(
       () => adapter.block(requestId, holdReason),
       `${buildEnvironmentWriteConfirmation('Hold this task', environmentName)} Reason: ${holdReason.trim()}`,
-      'Task held; bridge state refreshed.',
+      'Task put on hold.',
     );
   };
 
@@ -107,13 +107,13 @@ export function DesktopPhaseTwoControls({
     await runAction(
       () => adapter.assign(requestId, assignee),
       buildEnvironmentWriteConfirmation(`Reassign this task to ${assignee}`, environmentName),
-      'Assignment updated; bridge state refreshed.',
+      'Assigned agent updated.',
     );
   };
 
   if (source !== 'desktop') return null;
   if (identityMismatch) return <section className="panel phase-two-controls phase-two-identity-note" data-testid="phase2-identity-mismatch-note" role="status">
-    <strong>Writes are disabled because the bridge reports a different identity than expected.</strong>
+    <strong>Controls are off because this connection doesn’t match the saved connection details.</strong>
   </section>;
   if (!isLive || !adapter || !hasActions) return null;
 
@@ -122,8 +122,8 @@ export function DesktopPhaseTwoControls({
       {awaitingReview ? (
         <>
           <div className="panel-heading">
-            <div className="panel-title">Awaiting review</div>
-            <span className="status-badge status-blocked">REVIEW REQUIRED</span>
+            <div className="panel-title">Waiting for your review</div>
+            <span className="status-badge status-blocked">NEEDS YOUR REVIEW</span>
           </div>
           <div className="panel-content">
             <p className="review-reason" data-testid="phase2-review-reason">{reviewReason}</p>
@@ -134,30 +134,30 @@ export function DesktopPhaseTwoControls({
               disabled={busy}
               onClick={() => void runAction(
                 () => adapter.unblock(requestId),
-                buildEnvironmentWriteConfirmation('Approve this review and resume the task', environmentName),
-                'Task approved for resume; bridge state refreshed.',
+                buildEnvironmentWriteConfirmation('Approve this review and continue the task', environmentName),
+                'Review approved.',
               )}
               data-testid="phase2-action-approve-resume"
-            ><CheckCircle2 size={14} /> Approve &amp; resume</button>}
+            ><CheckCircle2 size={14} /> Approve and continue</button>}
           </div>
         </>
       ) : (
         <>
-          <div className="panel-heading"><div className="panel-title">Operational controls</div><ShieldAlert size={14} color="#d8ad71" /></div>
+          <div className="panel-heading"><div className="panel-title">Task controls</div><ShieldAlert size={14} color="#d8ad71" /></div>
           <div className="panel-content phase-two-action-list">
             {canHold && <form onSubmit={submitHold} className="phase-two-inline-form">
-              <label className="section-label" htmlFor={`phase2-hold-reason-${requestId}`}>Hold reason</label>
+              <label className="section-label" htmlFor={`phase2-hold-reason-${requestId}`}>Why should this task wait?</label>
               <input
                 id={`phase2-hold-reason-${requestId}`}
                 className="input"
                 value={holdReason}
                 onChange={(event) => setHoldReason(event.target.value)}
-                placeholder="Why should this task wait?"
+                placeholder="Add a short reason"
                 required
                 data-testid="phase2-hold-reason"
               />
               <button className="btn" type="submit" disabled={busy || !holdReason.trim()} data-testid="phase2-action-hold">
-                <ShieldAlert size={14} /> Hold
+                <ShieldAlert size={14} /> Put on hold
               </button>
             </form>}
             {requestStatus === 'running' && stopEnabled && <button
@@ -166,38 +166,38 @@ export function DesktopPhaseTwoControls({
               disabled={busy}
               onClick={() => void runAction(
                 () => adapter.stop(requestId),
-                `${buildEnvironmentWriteConfirmation('Stop this running worker', environmentName)} Stop terminates the running worker; Hold only pauses the task and does not stop the worker.`,
+                `${buildEnvironmentWriteConfirmation('Stop work on this task', environmentName)} This stops the agent. Put on hold only pauses the task.`,
                 (result) => {
                   const evidence = result as DesktopStopEvidence;
-                  return `Stop evidence: termination method ${evidence.terminationMethod}; final status ${evidence.finalStatus}.`;
+                  return `Work stopped. Details: the connection reported ${evidence.finalStatus}; stop method ${evidence.terminationMethod}.`;
                 },
               )}
               data-testid="phase2-action-stop"
-            ><Square size={13} fill="currentColor" /> Stop worker</button>}
+            ><Square size={13} fill="currentColor" /> Stop work</button>}
             {canRetry && <button
               className="btn"
               type="button"
               disabled={busy}
               onClick={() => void runAction(
                 () => adapter.unblock(requestId),
-                buildEnvironmentWriteConfirmation('Retry this blocked task by resuming it', environmentName),
-                'Task resumed; bridge state refreshed.',
+                buildEnvironmentWriteConfirmation('Try this stuck task again', environmentName),
+                'Task resumed.',
               )}
               data-testid="phase2-action-retry"
-            ><RotateCcw size={14} /> Retry</button>}
+            ><RotateCcw size={14} /> Try again</button>}
             {canWithdraw && <button
               className="btn btn-danger"
               type="button"
               disabled={busy}
               onClick={() => void runAction(
                 () => adapter.archive(requestId),
-                buildEnvironmentWriteConfirmation('Withdraw this task by archiving it', environmentName),
-                'Task withdrawn; bridge state refreshed.',
+                buildEnvironmentWriteConfirmation('Put this task away', environmentName),
+                'Task put away.',
               )}
               data-testid="phase2-action-withdraw"
-            ><Archive size={14} /> Withdraw</button>}
+            ><Archive size={14} /> Put away</button>}
             {canReassign && <form onSubmit={submitAssignment} className="phase-two-inline-form">
-              <label className="section-label" htmlFor={`phase2-assignee-${requestId}`}>Reassign to</label>
+              <label className="section-label" htmlFor={`phase2-assignee-${requestId}`}>Assigned agent</label>
               <select
                 id={`phase2-assignee-${requestId}`}
                 className="select"
@@ -209,7 +209,7 @@ export function DesktopPhaseTwoControls({
                 {agents.map((agent) => <option key={agent.name} value={agent.name}>{agent.name} · {agent.role}</option>)}
               </select>
               <button className="btn" type="submit" disabled={busy || assignee === requestAssignee} data-testid="phase2-action-reassign">
-                <UserRound size={14} /> Reassign
+                <UserRound size={14} /> Change agent
               </button>
             </form>}
             {canComment && <CommentComposer value={comment} onChange={setComment} onSubmit={submitComment} disabled={busy} />}
@@ -262,7 +262,7 @@ type DesktopNewRequestFormProps = {
 export function DesktopNewRequestForm({
   source,
   isLive,
-  environmentName = 'Desktop',
+  environmentName = 'Your agents',
   canCreate,
   agents,
   adapter,
@@ -308,19 +308,19 @@ export function DesktopNewRequestForm({
       const result = await perform(
         () => adapter.createTask(input),
         `Create “${input.title}” assigned to ${input.assignee}?`,
-        'Request created; bridge state refreshed.',
+        'Task created. Connection updated.',
       );
       if (result === 'success') {
         reset();
       } else if (result === 'failed') {
         setAttempted(true);
-        setError('Submission did not complete. Retry will reuse the same idempotency key.');
+        setError('The task may have been created. Try again to avoid making a duplicate.');
       } else {
         if (!attempted) keyLease.reset();
       }
     } catch (reason) {
       setAttempted(true);
-      setError(reason instanceof Error ? reason.message : 'Unable to create the task.');
+      setError(reason instanceof Error ? reason.message : 'The task couldn’t be created.');
     } finally {
       setBusy(false);
     }
@@ -328,15 +328,15 @@ export function DesktopNewRequestForm({
 
   return <>
     <button className="btn btn-primary" type="button" onClick={() => setOpen(true)} data-testid="phase2-new-request">
-      New request
+      New task
     </button>
     {open && <div className="dialog-backdrop" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && setOpen(false)}>
       <form className="dialog" onSubmit={submit} aria-labelledby="phase2-create-title" data-testid="phase2-new-request-form">
         <div className="dialog-head">
-          <div><div className="eyebrow">Desktop intake · idempotent submission</div><h2 className="dialog-title" id="phase2-create-title">New request</h2></div>
+          <div><div className="eyebrow">New task · connected agents</div><h2 className="dialog-title" id="phase2-create-title">New task</h2></div>
           <button type="button" className="btn btn-quiet btn-sm" onClick={() => setOpen(false)} aria-label="Close request form" data-testid="phase2-close-new-request">×</button>
         </div>
-        <p className="tiny muted" data-testid="phase2-create-target">Target environment: <strong>{environmentName}</strong></p>
+        <p className="tiny muted" data-testid="phase2-create-target">Connection: <strong>{environmentName}</strong></p>
         <div className="field">
           <label htmlFor="phase2-task-title">Title</label>
           <input
@@ -352,7 +352,7 @@ export function DesktopNewRequestForm({
           />
         </div>
         <div className="field">
-          <label htmlFor="phase2-task-assignee">Assignee</label>
+          <label htmlFor="phase2-task-assignee">Assigned agent</label>
           <select
             id="phase2-task-assignee"
             className="select"
@@ -367,12 +367,12 @@ export function DesktopNewRequestForm({
         </div>
         {error && <div className="settings-error" role="alert" data-testid="phase2-create-error">{error}</div>}
         {attempted && <button className="btn btn-quiet btn-sm" type="button" onClick={() => {
-          if (window.confirm('Discard this uncertain submission? If the bridge accepted it, a new key could create a duplicate.')) reset();
+          if (window.confirm('Discard this uncertain task? If the connection accepted it, starting over could create a duplicate.')) reset();
         }} data-testid="phase2-discard-submission">Discard and start over</button>}
         <div className="dialog-actions">
           <button type="button" className="btn" onClick={() => setOpen(false)} disabled={busy}>Cancel</button>
           <button type="submit" className="btn btn-primary" disabled={busy || !title.trim() || !assignee || !agents.length} data-testid="phase2-submit-request">
-            {busy ? 'Submitting…' : attempted ? 'Retry same request' : 'Create request'}
+            {busy ? 'Sending…' : attempted ? 'Try again' : 'Create task'}
           </button>
         </div>
       </form>

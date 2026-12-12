@@ -229,10 +229,13 @@ describe('Settings environment registry rendering', () => {
     expect(html).toContain('Surface primary');
     expect(html).toContain('Fixture second');
     expect(html).toContain('button-use-environment-env-b');
-    expect(html).toContain('Identity recorded');
-    expect(html).toContain('As configured on this device');
-    expect(html).toContain('CACHED · Dec 10, 12:00 PM');
-    expect(html).toContain('NOT CHECKED YET');
+    expect(html).toContain('Connection · Saved on this device');
+    expect(html).toContain('Connection · Not checked yet');
+    expect(html).toContain('Saved copy · Dec 10, 12:00 PM');
+    expect(html).toContain('Not checked yet');
+    expect(html).toContain('Use this web version when you can’t use the Mission Control app.');
+    expect(html).toContain('Your work board, controls, documents, notifications, and connections are here.');
+    expect(html).toContain('The app also has the full office view, live updates, and Drafting Floor.');
 
     const selected = setActiveEnvironment({
       version: 1,
@@ -244,8 +247,8 @@ describe('Settings environment registry rendering', () => {
 
   it('opens the add-environment form when the registry is empty', () => {
     const html = renderSettings([], null);
-    expect(html).toContain('No bridge environments yet');
+    expect(html).toContain('No connections yet');
     expect(html).toContain('environment-form');
-    expect(html).toContain('Mission Control stays in Demo until you add a bridge and choose Use.');
+    expect(html).toContain('Mission Control stays on Demo data until you add and choose a connection.');
   });
 });

@@ -16,6 +16,7 @@ import type {
   HermesTaskEventOptions,
   HermesTaskEventPage,
 } from './hermes-types';
+import { taskStatusLabel } from './plain-language';
 
 const now = '2025-02-18T14:30:00.000Z';
 
@@ -28,11 +29,11 @@ const capabilities: HermesCapabilities = {
 };
 
 const agents: HermesAgent[] = [
-  { name: 'strategist', role: 'Content strategy', description: 'Finds the sharpest angle, audience tension, and editorial shape for each assignment.', availability: 'available', currentRequestId: null },
-  { name: 'writer', role: 'Long-form writer', description: 'Turns a clear brief into useful, distinctly voiced editorial copy.', availability: 'available', currentRequestId: null },
-  { name: 'editor', role: 'Editorial review', description: 'Checks structure, accuracy, tone, and readiness before work moves forward.', availability: 'busy', currentRequestId: 'req-editor' },
-  { name: 'social', role: 'Social adaptation', description: 'Translates approved stories into concise channel-native companion copy.', availability: 'available', currentRequestId: null },
-  { name: 'default', role: 'General operator', description: 'Handles unclassified tasks and keeps the queue moving when a specialist is not required.', availability: 'available', currentRequestId: null },
+  { name: 'strategist', role: 'Content planner', description: 'Plans the main idea, audience, and evidence for each assignment.', availability: 'available', currentRequestId: null },
+  { name: 'writer', role: 'Writer', description: 'Turns a clear task into useful writing.', availability: 'available', currentRequestId: null },
+  { name: 'editor', role: 'Editor', description: 'Checks clarity, accuracy, and tone before work moves forward.', availability: 'busy', currentRequestId: 'req-editor' },
+  { name: 'social', role: 'Social writer', description: 'Adapts approved stories for social channels.', availability: 'available', currentRequestId: null },
+  { name: 'default', role: 'General agent', description: 'Handles tasks that don’t need a specialist.', availability: 'available', currentRequestId: null },
 ];
 
 const requests: HermesRequest[] = [
@@ -140,7 +141,7 @@ export class MockAdapter implements HermesAdapter, HermesDemoActions {
   async subscribePush(_subscription: { endpoint: string; keys: { p256dh: string; auth: string } }): Promise<void> {}
   async unsubscribePush(_endpoint: string): Promise<void> {}
   async getHealth(): Promise<HermesHealth> {
-    return { state: this.connected ? 'healthy' : 'offline', checkedAt: now, detail: 'MockAdapter only · no network or Hermes connection', simulated: true };
+    return { state: this.connected ? 'healthy' : 'offline', checkedAt: now, detail: 'Demo data only. No agent connection is used.', simulated: true };
   }
   async listRequests(): Promise<HermesRequest[]> { return structuredClone(requests); }
   async getRequest(id: string): Promise<HermesRequest | null> { return structuredClone(requests.find((request) => request.id === id) ?? null); }
@@ -183,7 +184,7 @@ export class MockAdapter implements HermesAdapter, HermesDemoActions {
       parents: relations[id]?.parents ?? [],
       children: relations[id]?.children ?? [],
       result: output?.preview ?? (request.status === 'done' ? request.comments.at(-1)?.body ?? null : null),
-      failureInfo: request.status === 'blocked' ? 'Waiting on owner confirmation before this task can continue.' : null,
+      failureInfo: request.status === 'blocked' ? 'Waiting for confirmation before this task can continue.' : null,
       blockReason: null,
       taskFields: [],
       commentCount: request.comments.length,
@@ -199,7 +200,7 @@ export class MockAdapter implements HermesAdapter, HermesDemoActions {
         taskId: requestId,
         type: 'created',
         actor: request.assignee,
-        message: `Request entered ${request.status}.`,
+        message: `Task added. Current status: ${taskStatusLabel(request.status)}.`,
         createdAt: request.createdAt,
       },
       ...request.comments.map((comment) => ({
@@ -244,9 +245,9 @@ export class MockAdapter implements HermesAdapter, HermesDemoActions {
   }> {
     const seeds: Array<Omit<HermesBoardEvent, 'taskTitle' | 'taskStatus'>> = [
       { id: '110', taskId: 'req-strategy', type: 'completed', actor: 'strategist', message: 'Editorial direction completed.', createdAt: '2025-02-18T14:15:00.000Z', payloadText: '' },
-      { id: '109', taskId: 'req-blocked', type: 'crashed', actor: 'default', message: 'The run crashed while checking permissions.', createdAt: '2025-02-18T14:12:00.000Z', payloadText: '' },
+      { id: '109', taskId: 'req-blocked', type: 'crashed', actor: 'default', message: 'Work stopped unexpectedly while checking permissions.', createdAt: '2025-02-18T14:12:00.000Z', payloadText: '' },
       { id: '108', taskId: 'req-blocked', type: 'blocked', actor: 'default', message: 'Waiting on quote permission.', createdAt: '2025-02-18T14:10:00.000Z', payloadText: '' },
-      { id: '107', taskId: 'req-blocked', type: 'blocked', actor: 'default', message: 'review-required: confirm the quote attribution.', createdAt: '2025-02-18T14:08:00.000Z', payloadText: '' },
+      { id: '107', taskId: 'req-blocked', type: 'blocked', actor: 'default', message: 'Please confirm how the quote should be credited.', createdAt: '2025-02-18T14:08:00.000Z', payloadText: 'review-required: quote attribution' },
       { id: '106', taskId: 'req-editor', type: 'heartbeat', actor: 'editor', message: 'Worker heartbeat received.', createdAt: '2025-02-18T14:06:00.000Z', payloadText: '' },
       { id: '105', taskId: 'req-social', type: 'rate_limited', actor: 'social', message: 'Worker was rate limited.', createdAt: '2025-02-18T14:04:00.000Z', payloadText: '' },
     ];
@@ -280,7 +281,7 @@ export class MockAdapter implements HermesAdapter, HermesDemoActions {
   }
   async getOutputContent(requestId: string, outputId: string): Promise<HermesOutputContent> {
     const output = outputs.find((item) => item.requestId === requestId && item.id === outputId);
-    if (!output) throw new Error('Output not found in demo data.');
+    if (!output) throw new Error('This document isn’t in the Demo data.');
     if (!output.available) {
       return { content: null, preview: null, truncated: false, previewTruncated: false, metadataOnly: false, missing: true };
     }
@@ -304,13 +305,13 @@ export class MockAdapter implements HermesAdapter, HermesDemoActions {
   }
   async addComment(requestId: string, body: string): Promise<void> {
     const request = requests.find((item) => item.id === requestId);
-    if (!request) throw new Error('Request not found in demo data.');
+    if (!request) throw new Error('This task isn’t in the Demo data.');
     const comment: HermesComment = { id: `comment-${Date.now().toString(36)}`, author: 'Mara Chen', body: body.trim(), createdAt: new Date().toISOString() };
     request.comments.push(comment);
   }
   async reassignRequest(requestId: string, agentName: string): Promise<void> {
     const request = requests.find((item) => item.id === requestId);
-    if (!request) throw new Error('Request not found in demo data.');
+    if (!request) throw new Error('This task isn’t in the Demo data.');
     request.assignee = agentName;
     agents.forEach((agent) => {
       if (agent.currentRequestId === requestId) { agent.currentRequestId = null; agent.availability = 'available'; }

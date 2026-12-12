@@ -112,7 +112,7 @@ export async function runPushSubscribe(deps: PushSubscribeDependencies): Promise
       || !subscription.keys?.auth) {
       return {
         outcome: 'error',
-        message: 'The browser did not provide the required push subscription keys.',
+        message: 'This browser couldn’t prepare device notifications.',
       };
     }
     await deps.sendSubscription(subscription);
@@ -120,7 +120,7 @@ export async function runPushSubscribe(deps: PushSubscribeDependencies): Promise
   } catch (error) {
     return {
       outcome: 'error',
-      message: error instanceof Error ? error.message : 'The bridge request failed.',
+      message: error instanceof Error ? error.message : 'The connection request failed.',
     };
   }
 }
@@ -131,14 +131,14 @@ export async function runPushUnsubscribe(deps: PushUnsubscribeDependencies): Pro
     Promise.resolve().then(deps.localUnsubscribe),
   ]);
   const failures: string[] = [];
-  if (bridgeResult.status === 'rejected') failures.push(`Bridge: ${pushErrorMessage(bridgeResult.reason)}`);
+  if (bridgeResult.status === 'rejected') failures.push(`Agent connection: ${pushErrorMessage(bridgeResult.reason)}`);
   if (localResult.status === 'rejected') failures.push(`This device: ${pushErrorMessage(localResult.reason)}`);
-  else if (!localResult.value) failures.push('This device did not remove the subscription.');
+  else if (!localResult.value) failures.push('This device couldn’t turn notifications off.');
   return failures.length
     ? { outcome: 'error', message: failures.join(' ') }
     : { outcome: 'unsubscribed' };
 }
 
 function pushErrorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : 'The bridge request failed.';
+  return error instanceof Error ? error.message : 'The agent connection request failed.';
 }

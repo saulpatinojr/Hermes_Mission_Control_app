@@ -165,7 +165,7 @@ export function loadEnvironmentRegistry(): EnvironmentRegistry {
 
 export function saveEnvironmentRegistry(registry: EnvironmentRegistry): void {
   const storage = storageOrNull();
-  if (!storage) throw new Error('Device storage is unavailable. Environments were not saved.');
+  if (!storage) throw new Error('This device can’t save the connection settings.');
 
   const registryAlreadyExisted = storage.getItem(REGISTRY_KEY) !== null;
   storage.setItem(REGISTRY_KEY, JSON.stringify(registry));

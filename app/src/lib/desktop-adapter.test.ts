@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createEnvironmentAdapter, DesktopAdapter } from './desktop-adapter';
+import { createEnvironmentAdapter, DesktopAdapter, normalizeBaseUrl } from './desktop-adapter';
 import type { HermesCapabilities } from './hermes-types';
 import { deriveNotifications } from './notifications';
 
@@ -86,6 +86,10 @@ afterEach(() => {
 });
 
 describe('DesktopAdapter bridge URL handling', () => {
+  it('gives a plain message when the connection address is not a URL', () => {
+    expect(() => normalizeBaseUrl('not a URL')).toThrow('Enter a valid connection address.');
+  });
+
   it.each([
     ['without a trailing slash', ` ${bridgeUrl} `],
     ['with a trailing slash', `  ${bridgeUrl}/  `],
@@ -459,7 +463,7 @@ describe('DesktopAdapter environment posture and identity', () => {
     const effective = await adapter.getCapabilities();
 
     expect(environment.identityState).toBe('mismatch');
-    expect(environment.detail).toContain('The bridge reports a different identity than expected; writes are disabled.');
+    expect(environment.detail).toContain('Connection details don’t match what was saved; controls are off.');
     expect(effective).toEqual({
       requests: { read: true, create: false, comment: false, reassign: false, block: false, unblock: false, complete: false, archive: false },
       agents: { list: true, status: true, activity: true },
@@ -489,7 +493,7 @@ describe('DesktopAdapter environment posture and identity', () => {
       bridgeIdentity: null,
       environmentName: 'Surface',
     });
-    expect(environment.detail).toContain('Bridge identity is as configured on this device.');
+    expect(environment.detail).toContain('Connection details are saved on this device.');
     await expect(adapter.getCapabilities()).resolves.toEqual(baselineCapabilities);
   });
 
@@ -558,7 +562,7 @@ describe('DesktopAdapter push plumbing', () => {
   it('continues throwing for push key HTTP errors other than 503', async () => {
     stubFetch(async () => jsonResponse({ ok: false, error: 'bridge failed' }, 500));
 
-    await expect(createAdapter().getPushPublicKey()).rejects.toThrow('Bridge returned HTTP 500');
+    await expect(createAdapter().getPushPublicKey()).rejects.toThrow('The connection returned an error. Details: bridge failed');
   });
 
   it('posts authenticated JSON to subscribe and unsubscribe routes', async () => {
@@ -682,8 +686,8 @@ describe('DesktopAdapter task detail endpoints', () => {
     const adapter = createAdapter();
 
     await expect(adapter.getTaskDetail('missing')).resolves.toBeNull();
-    await expect(adapter.listRuns('missing')).rejects.toMatchObject({ status: 404, message: 'Bridge returned HTTP 404.' });
-    await expect(adapter.listAgents()).rejects.toMatchObject({ status: 401, message: 'Bridge returned HTTP 401.' });
+    await expect(adapter.listRuns('missing')).rejects.toMatchObject({ status: 404, message: 'The connection returned an error.' });
+    await expect(adapter.listAgents()).rejects.toMatchObject({ status: 401, message: 'The connection returned an error.' });
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 });
@@ -757,7 +761,7 @@ describe('DesktopAdapter board events feed', () => {
     await expect(createAdapter().listBoardEvents()).rejects.toMatchObject({
       name: 'BridgeHttpError',
       status: 503,
-      message: 'Bridge returned HTTP 503: events unavailable',
+      message: 'The connection returned an error. Details: events unavailable',
     });
   });
 });
@@ -947,7 +951,7 @@ describe('DesktopAdapter output endpoints', () => {
     await expect(createAdapter().getOutputContent('req-1', 'art:12:0')).rejects.toMatchObject({
       name: 'BridgeHttpError',
       status,
-      message: `Bridge returned HTTP ${status}: output access refused`,
+      message: 'The connection returned an error. Details: output access refused',
     });
   });
 
@@ -957,7 +961,7 @@ describe('DesktopAdapter output endpoints', () => {
     await expect(createAdapter().listOutputs()).rejects.toMatchObject({
       name: 'BridgeHttpError',
       status: 503,
-      message: 'Bridge returned HTTP 503: output service unavailable',
+      message: 'The connection returned an error. Details: output service unavailable',
     });
   });
 });
@@ -1018,7 +1022,7 @@ describe('DesktopAdapter Phase 2 write methods', () => {
       title: 'Create a task',
       assignee: 'writer',
       idempotencyKey: '   ',
-    })).rejects.toThrow('An idempotency key is required for task creation.');
+    })).rejects.toThrow('This task couldn’t be sent safely.');
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -1059,7 +1063,7 @@ describe('DesktopAdapter Phase 2 write methods', () => {
     await expect(invoke(createAdapter())).rejects.toMatchObject({
       name: 'BridgeHttpError',
       status: 401,
-      message: 'Bridge returned HTTP 401: unauthorized',
+      message: 'The connection returned an error. Details: unauthorized',
     });
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });

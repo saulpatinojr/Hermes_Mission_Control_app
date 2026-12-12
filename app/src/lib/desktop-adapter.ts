@@ -113,7 +113,7 @@ export class BridgeHttpError extends Error {
   readonly status: number;
 
   constructor(status: number, detail?: string) {
-    super(detail ? `Bridge returned HTTP ${status}: ${detail}` : `Bridge returned HTTP ${status}.`);
+    super(detail ? `The connection returned an error. Details: ${detail}` : 'The connection returned an error.');
     this.name = 'BridgeHttpError';
     this.status = status;
   }
@@ -143,7 +143,7 @@ export function loadDesktopConnectionConfig(): DesktopConnectionConfig {
 
 export function saveDesktopConnectionConfig(config: DesktopConnectionConfig): void {
   const storage = localStorageOrNull();
-  if (!storage) throw new Error('Device storage is unavailable. Connection settings were not saved.');
+  if (!storage) throw new Error('This device can’t save the connection settings.');
   storage.setItem(DESKTOP_CONFIG_KEY, JSON.stringify(config));
 }
 
@@ -165,19 +165,24 @@ export function readDesktopBoardCacheFetchedAt(environmentId: string): string | 
 }
 
 export function normalizeBaseUrl(value: string): string {
-  const url = new URL(value.trim());
+  let url: URL;
+  try {
+    url = new URL(value.trim());
+  } catch {
+    throw new Error('Enter a valid connection address.');
+  }
   if (!['http:', 'https:'].includes(url.protocol)) {
-    throw new Error('Bridge URL must use http or https.');
+    throw new Error('Enter a web address that starts with http:// or https://.');
   }
   const isLoopbackHost = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname.toLowerCase());
   if (url.protocol === 'http:' && !isLoopbackHost) {
-    throw new Error('Bridge URL must use HTTPS unless the host is localhost, 127.0.0.1, or ::1.');
+    throw new Error('Use a secure address unless you’re connecting on this device.');
   }
   if (url.username || url.password) {
-    throw new Error('Do not put credentials in the Bridge URL.');
+    throw new Error('Remove usernames and passwords from the connection address.');
   }
   if (url.searchParams.has('token')) {
-    throw new Error('Do not put the bridge token in the URL. Use the token field.');
+    throw new Error('Enter the connection token in its field, not in the address.');
   }
   url.hash = '';
   url.search = '';
@@ -247,23 +252,23 @@ function readIdList(value: unknown): string[] {
 
 function responseArray(payload: unknown, key: string, label: string): Record<string, unknown>[] {
   if (!isRecord(payload) || payload.ok === false) {
-    throw new Error(`Bridge ${label} response is invalid.`);
+    throw new Error(`The connection returned unreadable ${label}.`);
   }
   const values = payload[key];
   if (!Array.isArray(values) || !values.every(isRecord)) {
-    throw new Error(`Bridge ${label} response did not contain a valid ${key} list.`);
+    throw new Error(`The connection returned an incomplete ${label} list.`);
   }
   return values;
 }
 
 function assertWriteSuccess(payload: unknown, action: string): void {
   if (isRecord(payload) && payload.ok === false) {
-    throw new Error(nonEmptyString(payload.error) ?? `Bridge rejected ${action}.`);
+    throw new Error(nonEmptyString(payload.error) ?? `The connection couldn’t complete ${action}.`);
   }
 }
 
 function mapStopEvidence(payload: unknown): DesktopStopEvidence {
-  if (!isRecord(payload)) throw new Error('Bridge stop response was not a JSON object.');
+  if (!isRecord(payload)) throw new Error('The connection didn’t confirm the stop result.');
   const evidence = isRecord(payload.evidence) ? payload.evidence : payload;
   const termination = isRecord(evidence.termination) ? evidence.termination : {};
   const task = isRecord(payload.task) ? payload.task : {};
@@ -275,7 +280,7 @@ function mapStopEvidence(payload: unknown): DesktopStopEvidence {
     ?? nonEmptyString(payload.final_status)
     ?? nonEmptyString(payload.status);
   if (!terminationMethod || !finalStatus) {
-    throw new Error('Bridge stop response did not include termination method and final status evidence.');
+    throw new Error('The connection didn’t provide enough detail to confirm that work stopped.');
   }
   return { terminationMethod, finalStatus };
 }
@@ -344,7 +349,7 @@ function serializeEventPayload(value: unknown): string {
 
 function mapBridgeTaskDetail(payload: unknown): HermesTaskDetail {
   if (!isRecord(payload) || payload.ok === false || !isRecord(payload.task)) {
-    throw new Error('Bridge task detail response is invalid.');
+    throw new Error('The connection returned unreadable task details.');
   }
   const task = payload.task;
   const request = mapBridgeTask(task);
@@ -379,10 +384,10 @@ function mapBridgeTaskDetail(payload: unknown): HermesTaskDetail {
 
 function collectTasks(payload: unknown): BridgeTask[] {
   if (Array.isArray(payload)) {
-    if (!payload.every(isRecord)) throw new Error('Bridge board contains an invalid task entry.');
+    if (!payload.every(isRecord)) throw new Error('The work board contains a task the app couldn’t read.');
     return payload as BridgeTask[];
   }
-  if (!isRecord(payload)) throw new Error('Bridge board response is not an object or task list.');
+  if (!isRecord(payload)) throw new Error('The connection didn’t return a readable work board.');
 
   for (const key of ['tasks', 'items']) {
     if (Array.isArray(payload[key])) return collectTasks(payload[key]);
@@ -398,20 +403,20 @@ function collectTasks(payload: unknown): BridgeTask[] {
   }
   if (Array.isArray(payload.columns)) {
     return payload.columns.flatMap((column) => {
-      if (!isRecord(column)) throw new Error('Bridge board contains an invalid column.');
+      if (!isRecord(column)) throw new Error('The work board contains a section the app couldn’t read.');
       const status = nonEmptyString(column.status) ?? nonEmptyString(column.name);
       const items = Array.isArray(column.tasks) ? column.tasks : Array.isArray(column.items) ? column.items : [];
-      if (!items.every(isRecord)) throw new Error('Bridge board contains an invalid task entry.');
+      if (!items.every(isRecord)) throw new Error('The work board contains a task the app couldn’t read.');
       return (items as BridgeTask[]).map((task) => ({ ...task, status: task.status ?? status }));
     });
   }
   if (isRecord(payload.columns)) {
     return Object.entries(payload.columns).flatMap(([status, items]) => {
-      if (!Array.isArray(items) || !items.every(isRecord)) throw new Error('Bridge board contains an invalid status column.');
+      if (!Array.isArray(items) || !items.every(isRecord)) throw new Error('The work board contains a status the app couldn’t read.');
       return (items as BridgeTask[]).map((task) => ({ ...task, status: task.status ?? status }));
     });
   }
-  throw new Error('Bridge /api/board response did not contain a task list.');
+  throw new Error('The connection didn’t return a task list.');
 }
 
 function profileFor(task: BridgeTask): BridgeProfile {
@@ -436,11 +441,11 @@ function mapBridgeTask(task: BridgeTask): HermesRequest {
     ?? 'unassigned';
   const status = nonEmptyString(task.status)?.toLowerCase() as HermesRequestStatus | undefined;
   if (!status || !requestStatuses.includes(status)) {
-    throw new Error(`Bridge task "${displayValue(task.id) ?? 'unknown'}" has an unsupported status.`);
+    throw new Error('This task has a status Mission Control doesn’t recognize.');
   }
   const id = displayValue(task.id);
   const title = nonEmptyString(task.title);
-  if (!id || !title) throw new Error('Bridge task is missing its id or title.');
+  if (!id || !title) throw new Error('A task is missing its name or ID.');
   const tenantValue = task.tenant;
   const tenant = displayValue(tenantValue) ?? 'default';
   const timestamps = isRecord(task.timestamps) ? task.timestamps : {};
@@ -610,7 +615,7 @@ export class DesktopAdapter implements HermesAdapter, DesktopWriteAdapter {
   private health: HermesHealth = {
     state: 'offline',
     checkedAt: new Date().toISOString(),
-    detail: 'Bridge has not been checked.',
+    detail: 'This connection hasn’t been checked.',
     simulated: false,
   };
 
@@ -646,15 +651,15 @@ export class DesktopAdapter implements HermesAdapter, DesktopWriteAdapter {
 
   async getEnvironment(): Promise<HermesEnvironment> {
     const connectionDetail = this.connection === 'live'
-      ? 'The board was fetched successfully from the Desktop bridge.'
+      ? 'Task data was updated from this connection.'
       : this.connection === 'cached'
         ? `Showing the last successful board fetch. Refresh failed: ${this.boardError}`
         : `No cached board is available. Refresh failed: ${this.boardError}`;
     const identityDetail = this.identityState === 'mismatch'
-      ? 'The bridge reports a different identity than expected; writes are disabled.'
+      ? 'Connection details don’t match what was saved; controls are off.'
       : this.identityState === 'unverified'
-        ? 'Bridge identity is as configured on this device.'
-        : `Bridge identity verified${this.bridgeIdentity?.name ? `: ${this.bridgeIdentity.name}` : ''}.`;
+        ? 'Connection details are saved on this device.'
+        : `Connection details match what was saved${this.bridgeIdentity?.name ? `: ${this.bridgeIdentity.name}` : ''}.`;
     return {
       deployment: 'desktop',
       gateway: this.health.state === 'healthy' ? 'running' : this.health.state === 'offline' ? 'stopped' : 'unknown',
@@ -729,8 +734,8 @@ export class DesktopAdapter implements HermesAdapter, DesktopWriteAdapter {
         state,
         checkedAt,
         detail: responseOk
-          ? `Bridge health endpoint responded${statusText ? ` (${statusText})` : ''}.`
-          : `Bridge health endpoint reported ${statusText ?? 'unhealthy'}.`,
+          ? `Connection check responded${statusText ? ` (${statusText})` : ''}.`
+          : `Connection check reported ${statusText ?? 'unavailable'}.`,
         simulated: false,
       };
     } catch (error) {
@@ -830,8 +835,8 @@ export class DesktopAdapter implements HermesAdapter, DesktopWriteAdapter {
       const runningRequest = this.requests.find((request) => request.assignee === name && request.status === 'running');
       return {
         name,
-        role: nonEmptyString(profile.role) ?? nonEmptyString(profile.title) ?? 'Bridge agent',
-        description: nonEmptyString(profile.description) ?? 'Profile supplied by the Desktop bridge.',
+        role: nonEmptyString(profile.role) ?? nonEmptyString(profile.title) ?? 'Agent',
+        description: nonEmptyString(profile.description) ?? 'Profile provided by your agent connection.',
         availability: runningRequest ? 'busy' : 'available',
         currentRequestId: runningRequest?.id ?? null,
         runCount: countValue(agent.runs),
@@ -880,7 +885,7 @@ export class DesktopAdapter implements HermesAdapter, DesktopWriteAdapter {
     if (options.before) query.set('before', options.before);
     const payload = await this.fetchJson(`/api/events?${query.toString()}`, true);
     if (!isRecord(payload) || payload.ok !== true) {
-      throw new Error('Bridge /api/events response is invalid.');
+      throw new Error('The connection returned unreadable activity.');
     }
     const events = responseArray(payload, 'events', '/api/events').map((event, index) => {
       const taskId = displayValue(firstValue(event, ['task_id', 'request_id', 'taskId'])) ?? 'unknown';
@@ -894,7 +899,7 @@ export class DesktopAdapter implements HermesAdapter, DesktopWriteAdapter {
     });
     const cursor = payload.next_before;
     if (cursor !== null && typeof cursor !== 'number' && typeof cursor !== 'string') {
-      throw new Error('Bridge /api/events response has an invalid next_before cursor.');
+      throw new Error('More activity couldn’t be loaded.');
     }
     return {
       events,
@@ -913,8 +918,8 @@ export class DesktopAdapter implements HermesAdapter, DesktopWriteAdapter {
     const assignee = input.assignee.trim();
     const idempotencyKey = input.idempotencyKey.trim();
     if (!title) throw new Error('A task title is required.');
-    if (!assignee) throw new Error('An assignee is required.');
-    if (!idempotencyKey) throw new Error('An idempotency key is required for task creation.');
+    if (!assignee) throw new Error('Choose an agent for this task.');
+    if (!idempotencyKey) throw new Error('This task couldn’t be sent safely.');
     const payload = await this.postJson('/api/tasks', {
       title,
       assignee,
@@ -926,13 +931,13 @@ export class DesktopAdapter implements HermesAdapter, DesktopWriteAdapter {
     const id = isRecord(payload)
       ? displayValue(payload.task_id) ?? displayValue(payload.id) ?? displayValue(task.id)
       : undefined;
-    if (!id) throw new Error('Bridge task creation response did not include a task id.');
+    if (!id) throw new Error('The connection didn’t confirm that the task was added.');
     return id;
   }
 
   async comment(taskId: string, text: string, author: string): Promise<void> {
     if (!text.trim()) throw new Error('A comment is required.');
-    if (!author.trim()) throw new Error('A comment author is required.');
+    if (!author.trim()) throw new Error('A name is needed for this comment.');
     const payload = await this.postJson(`/api/tasks/${encodeURIComponent(taskId)}/comment`, {
       text: text.trim(),
       author: author.trim(),
@@ -978,26 +983,26 @@ export class DesktopAdapter implements HermesAdapter, DesktopWriteAdapter {
       if (before !== null) query.set('before', before);
       const payload = await this.fetchJson(`/api/outputs?${query.toString()}`, true);
       if (!isRecord(payload) || payload.ok !== true) {
-        throw new Error('Bridge /api/outputs response is invalid.');
+        throw new Error('The connection returned unreadable document data.');
       }
       items.push(...responseArray(payload, 'outputs', '/api/outputs'));
       if (payload.next_before === null) {
         return this.mapBridgeOutputItems(items, runCache);
       }
       if (typeof payload.next_before !== 'string') {
-        throw new Error('Bridge /api/outputs response has an invalid next_before cursor.');
+        throw new Error('More documents couldn’t be loaded.');
       }
       before = payload.next_before;
     }
 
-    throw new Error('Bridge /api/outputs exceeded the 10-page limit.');
+    throw new Error('There are too many documents to load at once.');
   }
 
   async listTaskOutputs(requestId: string): Promise<HermesOutput[] | null> {
     try {
       const payload = await this.fetchJson(`/api/task/${encodeURIComponent(requestId)}/outputs`, true);
       if (!isRecord(payload) || payload.ok !== true) {
-        throw new Error('Bridge /api/task/:id/outputs response is invalid.');
+        throw new Error('The connection returned unreadable documents for this task.');
       }
       const items = responseArray(payload, 'outputs', '/api/task/:id/outputs');
       return this.mapBridgeOutputItems(items, new Map<string, Promise<HermesRun[]>>());
@@ -1014,7 +1019,7 @@ export class DesktopAdapter implements HermesAdapter, DesktopWriteAdapter {
         true,
       );
       if (!isRecord(payload) || payload.ok !== true) {
-        throw new Error('Bridge output content response is invalid.');
+        throw new Error('The connection returned unreadable document text.');
       }
       if (
         (payload.content !== null && typeof payload.content !== 'string')
@@ -1023,7 +1028,7 @@ export class DesktopAdapter implements HermesAdapter, DesktopWriteAdapter {
         || typeof payload.preview_truncated !== 'boolean'
         || typeof payload.metadata_only !== 'boolean'
       ) {
-        throw new Error('Bridge output content response is invalid.');
+        throw new Error('The connection returned unreadable document text.');
       }
       return {
         content: payload.content,
@@ -1072,7 +1077,7 @@ export class DesktopAdapter implements HermesAdapter, DesktopWriteAdapter {
         || (runId !== null && (typeof runId !== 'number' || !Number.isFinite(runId)))
         || (size !== null && (typeof size !== 'number' || !Number.isFinite(size)))
       ) {
-        throw new Error('Bridge output item is invalid.');
+        throw new Error('The connection returned a document the app couldn’t read.');
       }
 
       const parentRequest = this.requests.find((request) => request.id === requestId);
@@ -1184,7 +1189,7 @@ export class DesktopAdapter implements HermesAdapter, DesktopWriteAdapter {
   getConnectionDetail(): string {
     if (this.connection === 'cached') return `Refresh failed: ${this.boardError}`;
     if (this.connection === 'offline') return `No board data available: ${this.boardError}`;
-    return 'Board data was fetched from the Desktop bridge.';
+    return 'Task data was updated from this connection.';
   }
 }
 
@@ -1205,7 +1210,7 @@ export function createEnvironmentAdapter(
 }
 
 function errorMessage(error: unknown): string {
-  if (error instanceof DOMException && error.name === 'AbortError') return 'request timed out.';
-  if (error instanceof TypeError) return 'bridge is unreachable or browser access was blocked.';
-  return error instanceof Error ? error.message : 'unknown bridge error.';
+  if (error instanceof DOMException && error.name === 'AbortError') return 'The connection took too long to respond.';
+  if (error instanceof TypeError) return 'Couldn’t reach the connection. Check the address and browser access settings.';
+  return error instanceof Error ? error.message : 'The connection failed for an unknown reason.';
 }

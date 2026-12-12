@@ -46,11 +46,13 @@ function DefaultFallback({ error, resetError }: ErrorFallbackProps) {
           This part of the app hit an error. The rest of the app is still
           running.
         </p>
-        {/* Dev only: messages can carry API responses and other internals. */}
         {import.meta.env.DEV ? (
-          <pre className="mt-4 overflow-x-auto rounded bg-gray-100 p-3 text-left text-xs text-gray-800">
-            {error.message || String(error)}
-          </pre>
+          <details className="mt-4 text-left">
+            <summary className="cursor-pointer text-sm text-gray-700">Details</summary>
+            <pre className="mt-2 overflow-x-auto rounded bg-gray-100 p-3 text-xs text-gray-800">
+              {error.message || String(error)}
+            </pre>
+          </details>
         ) : null}
         <button
           type="button"

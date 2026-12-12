@@ -154,7 +154,7 @@ describe('runPushSubscribe', () => {
 
     expect(result).toEqual({
       outcome: 'error',
-      message: 'The browser did not provide the required push subscription keys.',
+      message: 'This browser couldn’t prepare device notifications.',
     });
     expect(sendSubscription).not.toHaveBeenCalled();
   });
@@ -186,12 +186,12 @@ describe('runPushUnsubscribe', () => {
   });
 
   it('still attempts device removal when the bridge removal fails', async () => {
-    const removeFromBridge = vi.fn(async () => { throw new Error('Bridge unavailable'); });
+    const removeFromBridge = vi.fn(async () => { throw new Error('Connection unavailable'); });
     const localUnsubscribe = vi.fn(async () => true);
 
     const result = await runPushUnsubscribe({ endpoint, removeFromBridge, localUnsubscribe });
 
-    expect(result).toEqual({ outcome: 'error', message: 'Bridge: Bridge unavailable' });
+    expect(result).toEqual({ outcome: 'error', message: 'Agent connection: Connection unavailable' });
     expect(removeFromBridge).toHaveBeenCalledWith(endpoint);
     expect(localUnsubscribe).toHaveBeenCalledOnce();
   });
