@@ -45,7 +45,7 @@ enum NativeAgentState: String, Codable, Equatable {
 }
 
 enum AgentRecentTaskRecord: String, Codable, Equatable {
-    case none
+    case noTask
     case available
     case unavailable
 }

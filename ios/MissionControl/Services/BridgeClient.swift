@@ -900,7 +900,7 @@ struct BridgeClient {
             .flatMap { NativeAgentState(rawValue: $0.lowercased()) }
         let recentTaskRecord: AgentRecentTaskRecord? = {
             guard let rawTask = value["recent_task"] else { return nil }
-            if rawTask is NSNull { return .none }
+            if rawTask is NSNull { return .noTask }
             guard let task = rawTask as? [String: Any],
                   nonEmptyString(task["id"]) != nil else {
                 return .unavailable

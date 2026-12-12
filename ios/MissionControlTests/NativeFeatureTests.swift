@@ -89,7 +89,7 @@ final class NativeFeatureTests: XCTestCase {
                 "sage",
                 role: "Designer",
                 reportedState: .idle,
-                recentTaskRecord: .none,
+                recentTaskRecord: .noTask,
                 idleSince: "2026-12-10T10:00:00Z"),
             agent("colossus", role: "Engineer"),
         ]

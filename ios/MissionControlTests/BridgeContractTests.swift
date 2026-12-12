@@ -130,7 +130,7 @@ final class BridgeContractTests: XCTestCase {
             "idle_since": "2026-12-10T10:00:00Z",
         ], requests: [])
         XCTAssertEqual(idle.reportedState, .idle)
-        XCTAssertEqual(idle.recentTaskRecord, .none)
+        XCTAssertEqual(idle.recentTaskRecord, .noTask)
         XCTAssertNil(idle.recentTask)
         XCTAssertEqual(idle.idleSince, "2026-12-10T10:00:00Z")
     }

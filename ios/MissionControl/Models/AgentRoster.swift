@@ -76,7 +76,7 @@ struct AgentRosterCard: Equatable, Identifiable {
 
     var recentTaskSummary: String? {
         switch recentTaskRecord {
-        case .some(.none):
+        case .some(.noTask):
             return "No recent task recorded."
         case .some(.available):
             guard let recentTask else { return "Recent task details unavailable." }
