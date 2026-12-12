@@ -125,9 +125,11 @@ on-device performance remains IMPLEMENTED BUT UNVERIFIED; version remains
 - **Decisions:** D-01 code-scanning language coverage, D-04 repository
   settings and SECURITY.md contact, D-05 second-environment preparation,
   and the owner's Apple portal step for native push. The native push app
-  leg, bridge registration, planning core, and delivery-outcome handling
-  are VERIFIED WORKING in CI (latest: commit `df200b4`, CI #125, CodeQL
-  #173; iOS latest #70); there is no Apple authentication, network sending,
+  leg, bridge registration, planning core, delivery-outcome handling,
+  and the extension-profile release-workflow update are VERIFIED WORKING
+  in CI (latest: commit `3bd496e`, CI #127, CodeQL #175, iOS #71 with
+  unsigned build, iPhone and iPad tests, and visionOS build; TestFlight
+  skipped on main); there is no Apple authentication, network sending,
   timer, or startup behaviour yet, and on-device push remains IMPLEMENTED
   BUT UNVERIFIED.
 - **125% proposals:** P-01 standing bridge-contract gate is implemented
