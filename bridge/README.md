@@ -61,6 +61,39 @@ bridge-owned push database, in a separate table from browser subscriptions and
 the kanban database. The route never logs the device token. It stores
 preferences only; it does not send notifications.
 
+### Native notification planning core
+
+`native_push_sender.py` is an explicitly invoked planning layer, not a sender.
+It is not called during bridge startup, has no timer, and makes no Apple
+network call. Its fixture probe is `python3 bridge/native_push_sender_probe.py`.
+
+Construct `NativePushPlanner` with the existing `PUSH_DB` path and the
+read-only kanban database path; it rejects identical resolved paths. It reads
+registrations from the bridge-owned push database and accepts normalized
+event records with an event id, kind, explicit agent id, task id, and only the
+metadata needed to write a plain alert. Missing or malformed agent/task
+identifiers produce no plan; the planner does not guess them. Worthy events
+match the web notification rules: completed, blocked (including
+approval-required), and terminal failed events. Retryable crashes and
+lifecycle or heartbeat noise do not produce alerts.
+
+On its first call, `plan_batch(events, current_head_event_id)` saves the current
+event head as its cursor, so earlier activity is not sent as a backlog. It can
+plan only event ids beyond that head. Later calls advance the same monotonic
+cursor and keep a per-registration event record in the bridge-owned push
+database. These records prevent planning the same event twice; they are not
+evidence that a notification was delivered. Neither table touches the
+read-only kanban database.
+
+Each plan has the native app's top-level `agent_id`, `event_kind`, and
+`task_id`, plus `aps.alert.title`, `aps.alert.body`, and
+`aps.mutable-content: 1`. Task names stay out unless that registration opted
+in. The serialized payload is capped at 3,000 bytes. Interruption is normal;
+only an approval alert with that registration's separate time-sensitive
+choice enabled uses the time-sensitive level. A planned item keeps its
+destination separate from the serialized notification payload. The core does
+not log destinations or payloads and has no transport implementation.
+
 For dispatch, `Idempotency-Key` must contain 1–128 letters, digits, periods,
 underscores, tildes, or hyphens. The bridge checks authorization before
 consulting replay records. It keeps keyed results in bridge-owned state for
