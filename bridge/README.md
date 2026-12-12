@@ -46,8 +46,13 @@ carries its evidence object instead of `output`; see its row.)
 | GET | `/api/task/<id>/runs` | Token | `200 {"ok": true, "runs": [...task_runs rows, newest first...]}`; `404` for an unknown id. |
 | GET | `/api/task/<id>/events?limit=&before=` | Token | `200 {"ok": true, "events": [...newest first...], "next_before": <id or null>}`. `limit` defaults to 100 and is clamped to 1–500; `before` is an event-id cursor. JSON payloads are returned parsed; non-JSON payloads pass through as text. `404` for an unknown id. |
 | GET | `/api/task/<id>/comments` | Token | `200 {"ok": true, "comments": [...oldest first...]}`; `404` for an unknown id. |
-| GET | `/api/agents` | Token | Agents view (S2-02): `200 {"ok": true, "agents": [{"profile", "runs", "done", "failed", "last_active"}, ...]}` aggregated live from `task_runs`. |
+| GET | `/api/agents` | Token | `200 {"ok": true, "agents": [...]}`. Existing run counts and `last_active` remain; each profile with recorded runs also has `recent_task` (id and status only) and a state: `working`, `blocked`, or `idle`. Idle profiles include `idle_since`, equal to `last_active`. |
 | any | anything else | Token (checked first) | `404 {"ok": false, "error": "not found"}` after auth; `401` before it. |
+
+Agent state comes only from recorded runs and their task status: any running
+run means `working`; otherwise a latest run whose task is blocked means
+`blocked`; all other recorded profiles are `idle` with `idle_since` equal to
+`last_active`. Profiles without run rows are not added.
 
 The native notification route requires `X-Bridge-Token` and rejects a token
 in the URL. It checks authorization before reading the request body; malformed,

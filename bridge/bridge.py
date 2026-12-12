@@ -1011,9 +1011,46 @@ def agents():
                   COUNT(*) AS runs,
                   SUM(CASE WHEN outcome = 'done' OR status = 'done' THEN 1 ELSE 0 END) AS done,
                   SUM(CASE WHEN outcome = 'failed' OR status = 'failed' THEN 1 ELSE 0 END) AS failed,
-                  MAX(COALESCE(ended_at, last_heartbeat_at, started_at)) AS last_active
+                  MAX(COALESCE(ended_at, last_heartbeat_at, started_at)) AS last_active,
+                  SUM(CASE WHEN status = 'running' THEN 1 ELSE 0 END) AS running_count
            FROM task_runs GROUP BY profile ORDER BY profile""")]
+    latest_rows = [dict(r) for r in con.execute(
+        """WITH profile_latest AS (
+               SELECT profile,
+                      MAX(COALESCE(ended_at, last_heartbeat_at, started_at)) AS last_touch
+               FROM task_runs GROUP BY profile
+           ),
+           latest_run_ids AS (
+               SELECT MAX(r.id) AS run_id
+               FROM task_runs r
+               JOIN profile_latest p
+                 ON r.profile IS p.profile
+                AND COALESCE(r.ended_at, r.last_heartbeat_at, r.started_at) IS p.last_touch
+               GROUP BY r.profile
+           )
+           SELECT r.profile, r.task_id, t.status AS task_status
+           FROM latest_run_ids latest
+           JOIN task_runs r ON r.id = latest.run_id
+           LEFT JOIN tasks t ON t.id = r.task_id
+           ORDER BY r.profile""")]
     con.close()
+    latest_by_profile = {}
+    for row in latest_rows:
+        latest_by_profile.setdefault(row["profile"], row)
+    for row in rows:
+        running_count = row.pop("running_count")
+        latest = latest_by_profile.get(row["profile"])
+        task_id = latest.get("task_id") if latest else None
+        row["recent_task"] = (
+            {"id": task_id, "status": latest.get("task_status")}
+            if task_id is not None else None)
+        if running_count:
+            row["state"] = "working"
+        elif latest and latest.get("task_status") == "blocked":
+            row["state"] = "blocked"
+        else:
+            row["state"] = "idle"
+            row["idle_since"] = row["last_active"]
     return rows
 
 # ---------------------------------------------------------------- Argon 0

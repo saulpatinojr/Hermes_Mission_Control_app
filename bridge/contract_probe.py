@@ -141,8 +141,38 @@ check("agents anonymous is 401", status == 401, f"got {status}")
 
 status, _, body = req("GET", "/api/agents", TOKEN)
 data = json.loads(body) if body else {}
-check("agents with token is 200 + list", status == 200 and isinstance(data.get("agents"), list),
+agents_by_profile = {
+    row.get("profile"): row for row in data.get("agents", [])
+    if isinstance(row, dict)
+}
+check("agents with token is 200 + list",
+      status == 200 and isinstance(data.get("agents"), list),
       f"got {status}")
+default_agent = agents_by_profile.get("default", {})
+check("agent run counts and last-active fields stay unchanged",
+      {key: default_agent.get(key) for key in
+       ("runs", "done", "failed", "last_active")}
+      == {"runs": 5, "done": 3, "failed": 0, "last_active": 7})
+check("running profile reports its running task",
+      default_agent.get("state") == "working"
+      and default_agent.get("recent_task")
+      == {"id": "t_running1", "status": "running"}
+      and "idle_since" not in default_agent)
+blocked_agent = agents_by_profile.get("blocked-agent", {})
+check("blocked latest task reports blocked",
+      blocked_agent.get("state") == "blocked"
+      and blocked_agent.get("recent_task")
+      == {"id": "t_blocked1", "status": "blocked"}
+      and "idle_since" not in blocked_agent)
+finished_agent = agents_by_profile.get("finished-agent", {})
+check("finished profile reports idle since its last activity",
+      finished_agent.get("state") == "idle"
+      and finished_agent.get("idle_since") == 11
+      and finished_agent.get("idle_since") == finished_agent.get("last_active")
+      and finished_agent.get("recent_task")
+      == {"id": "t_finished1", "status": "done"})
+check("agent profiles still come only from recorded runs",
+      set(agents_by_profile) == {"default", "blocked-agent", "finished-agent"})
 
 status, _, body = req("GET", "/api/board", TOKEN)
 tasks = (json.loads(body) if body else {}).get("tasks") or []

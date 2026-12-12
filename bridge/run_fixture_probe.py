@@ -334,10 +334,10 @@ def make_fixture(tmp):
     con.execute(
         "INSERT INTO task_runs (task_id, profile, outcome, status, started_at,"
         " ended_at, last_heartbeat_at) VALUES ('t_running1', 'default', NULL,"
-        " 'running', 2, NULL, 2)")
+        " 'running', 7, NULL, 7)")
     con.execute(
         "INSERT INTO task_events (task_id, kind, payload, created_at)"
-        " VALUES ('t_running1', 'claimed', '{\"worker_bound\": 424242}', 2)")
+        " VALUES ('t_running1', 'claimed', '{\"worker_bound\": 424242}', 7)")
     # Control for the respawn race: a task left merely reclaimed
     # (ready). A dispatcher tick must respawn this one — proving the
     # tick is real — while the stopped task above stays blocked.
@@ -348,6 +348,22 @@ def make_fixture(tmp):
         "INSERT INTO task_runs (task_id, profile, outcome, status, started_at,"
         " ended_at, last_heartbeat_at) VALUES ('t_ready1', 'default',"
         " 'reclaimed', 'reclaimed', 2, 3, 3)")
+    con.execute(
+        "INSERT INTO tasks (id, title, assignee, status, tenant, created_at)"
+        " VALUES ('t_blocked1', 'Blocked task', 'blocked-agent', 'blocked',"
+        " 'hcw', 8)")
+    con.execute(
+        "INSERT INTO task_runs (task_id, profile, outcome, status, started_at,"
+        " ended_at, last_heartbeat_at) VALUES ('t_blocked1', 'blocked-agent',"
+        " 'done', 'done', 8, 9, 9)")
+    con.execute(
+        "INSERT INTO tasks (id, title, assignee, status, tenant, created_at)"
+        " VALUES ('t_finished1', 'Finished task', 'finished-agent', 'done',"
+        " 'hcw', 10)")
+    con.execute(
+        "INSERT INTO task_runs (task_id, profile, outcome, status, started_at,"
+        " ended_at, last_heartbeat_at) VALUES ('t_finished1', 'finished-agent',"
+        " 'done', 'done', 10, 11, 11)")
     con.commit()
     con.close()
     bin_dir = os.path.join(tmp, "bin")
