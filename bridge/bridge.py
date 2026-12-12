@@ -643,6 +643,111 @@ def push_remove(endpoint):
         finally:
             con.close()
 
+_NATIVE_PUSH_PREFERENCES = frozenset({
+    "finished", "stuck", "needs_approval", "failed",
+    "time_sensitive_approval",
+})
+_NATIVE_PUSH_REGISTER_FIELDS = frozenset({
+    "device_token", "platform", "topic", "preferences", "show_task_names",
+})
+_NATIVE_PUSH_REMOVE_FIELDS = frozenset({"device_token", "platform", "topic"})
+
+def _native_push_con():
+    """Open the bridge-owned push store; never the read-only kanban store."""
+    con = sqlite3.connect(PUSH_DB, timeout=10)
+    con.row_factory = sqlite3.Row
+    con.execute(
+        "CREATE TABLE IF NOT EXISTS native_push_subscriptions ("
+        " device_token TEXT NOT NULL,"
+        " platform TEXT NOT NULL CHECK(platform IN ('ios', 'visionos')),"
+        " topic TEXT NOT NULL,"
+        " preferences_json TEXT NOT NULL,"
+        " show_task_names INTEGER NOT NULL CHECK(show_task_names IN (0, 1)),"
+        " created_at INTEGER NOT NULL,"
+        " updated_at INTEGER NOT NULL,"
+        " PRIMARY KEY(device_token, platform, topic))")
+    return con
+
+def _validate_native_push_identity(body, expected_fields):
+    if not isinstance(body, dict) or set(body) != expected_fields:
+        return None, "request fields are invalid"
+    device_token = body.get("device_token")
+    if not isinstance(device_token, str) or re.fullmatch(
+            r"(?:[0-9a-fA-F]{2}){1,256}", device_token) is None:
+        return None, "device_token must be bounded hexadecimal text"
+    platform = body.get("platform")
+    if not isinstance(platform, str) or platform not in ("ios", "visionos"):
+        return None, "platform must be ios or visionos"
+    topic = body.get("topic")
+    if not isinstance(topic, str) or len(topic) > 255 or re.fullmatch(
+            r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+", topic) is None:
+        return None, "topic must be a valid bounded bundle identifier"
+    return {
+        "device_token": device_token.lower(),
+        "platform": platform,
+        "topic": topic,
+    }, None
+
+def validate_native_push_registration(body):
+    identity, error = _validate_native_push_identity(
+        body, _NATIVE_PUSH_REGISTER_FIELDS)
+    if error:
+        return None, error
+    preferences = body.get("preferences")
+    if not isinstance(preferences, dict) or set(preferences) != _NATIVE_PUSH_PREFERENCES:
+        return None, "preferences must contain all notification choices"
+    if any(type(value) is not bool for value in preferences.values()):
+        return None, "preference values must be booleans"
+    show_task_names = body.get("show_task_names")
+    if type(show_task_names) is not bool:
+        return None, "show_task_names must be a boolean"
+    return {
+        **identity,
+        "preferences": preferences,
+        "show_task_names": show_task_names,
+    }, None
+
+def validate_native_push_removal(body):
+    return _validate_native_push_identity(body, _NATIVE_PUSH_REMOVE_FIELDS)
+
+def native_push_subscribe(subscription):
+    """Insert or update one native device preference record."""
+    now = int(time.time())
+    preferences_json = json.dumps(
+        subscription["preferences"], sort_keys=True, separators=(",", ":"))
+    with _push_lock:
+        con = _native_push_con()
+        try:
+            con.execute(
+                "INSERT INTO native_push_subscriptions"
+                " (device_token, platform, topic, preferences_json,"
+                " show_task_names, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)"
+                " ON CONFLICT(device_token, platform, topic) DO UPDATE SET"
+                " preferences_json = excluded.preferences_json,"
+                " show_task_names = excluded.show_task_names,"
+                " updated_at = excluded.updated_at",
+                (subscription["device_token"], subscription["platform"],
+                 subscription["topic"], preferences_json,
+                 int(subscription["show_task_names"]), now, now))
+            con.commit()
+        finally:
+            con.close()
+
+def native_push_remove(identity):
+    """Remove one native device record; absence is an idempotent success."""
+    with _push_lock:
+        con = _native_push_con()
+        try:
+            con.execute(
+                "DELETE FROM native_push_subscriptions"
+                " WHERE device_token = ? AND platform = ? AND topic = ?",
+                (identity["device_token"], identity["platform"],
+                 identity["topic"]))
+            con.commit()
+        finally:
+            con.close()
+
 def _b64url_bytes(value):
     """Decoded bytes of a base64url string, or None when malformed."""
     if not isinstance(value, str) or not value or len(value) > 512:
@@ -1541,6 +1646,19 @@ class H(BaseHTTPRequestHandler):
         if not ok:
             print(f"AUTH FAIL got_len={len(got)} want_len={len(TOKEN)}", flush=True)
         return ok
+    def _native_push_auth(self, q):
+        if "token" in q:
+            self._json(
+                {"ok": False,
+                 "error": "use the X-Bridge-Token header, never a URL token"},
+                400)
+            return False
+        got = self.headers.get("X-Bridge-Token") or ""
+        if not TOKEN or not got.isascii() \
+                or not _hmac.compare_digest(got, TOKEN):
+            self._json({"ok": False, "error": "unauthorized"}, 401)
+            return False
+        return True
     def _json(self, obj, code=200):
         body = json.dumps(obj).encode()
         self.send_response(code)
@@ -1807,6 +1925,23 @@ class H(BaseHTTPRequestHandler):
         except (ValueError, UnicodeDecodeError):
             return None
         return data if isinstance(data, dict) else None
+    def _read_native_push_json(self):
+        if self.headers.get_content_type() != "application/json":
+            return None
+        try:
+            length = int(self.headers.get("Content-Length") or "")
+        except ValueError:
+            return None
+        if length < 1 or length > 4096:
+            return None
+        raw = self.rfile.read(length)
+        if len(raw) != length:
+            return None
+        try:
+            body = json.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            return None
+        return body if isinstance(body, dict) else None
     def _push_subscribe(self):
         body = self._read_json()
         if body is None:
@@ -1993,6 +2128,34 @@ class H(BaseHTTPRequestHandler):
                 self._task_write(m.group(1), m.group(2))
             else:
                 self._json({"ok": False, "error": "not found"}, 404)
+    def do_PUT(self):
+        u = urlparse(self.path); q = parse_qs(u.query, keep_blank_values=True)
+        if not self._native_push_auth(q):
+            return
+        if u.path != "/api/push/subscription":
+            return self._json({"ok": False, "error": "not found"}, 404)
+        body = self._read_native_push_json()
+        if body is None:
+            return self._json({"ok": False, "error": "invalid JSON body"}, 400)
+        subscription, error = validate_native_push_registration(body)
+        if error:
+            return self._json({"ok": False, "error": error}, 400)
+        native_push_subscribe(subscription)
+        return self._json({"registered": True})
+    def do_DELETE(self):
+        u = urlparse(self.path); q = parse_qs(u.query, keep_blank_values=True)
+        if not self._native_push_auth(q):
+            return
+        if u.path != "/api/push/subscription":
+            return self._json({"ok": False, "error": "not found"}, 404)
+        body = self._read_native_push_json()
+        if body is None:
+            return self._json({"ok": False, "error": "invalid JSON body"}, 400)
+        identity, error = validate_native_push_removal(body)
+        if error:
+            return self._json({"ok": False, "error": error}, 400)
+        native_push_remove(identity)
+        return self._json({"registered": False})
 
 if __name__ == "__main__":
     SPINE.ensure_started()

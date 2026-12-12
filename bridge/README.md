@@ -25,6 +25,8 @@ database.
 | GET | `/api/board` | Token | `200 {"ok": true, "tasks": [...], "counts": {...}, "status_order": [...]}`. Tasks carry `id, title, status, assignee, tenant, created_at`, ordered by `created_at`. Statuses in order: `triage, todo, ready, running, blocked, review, done, archived`. |
 | POST | `/api/dispatch` | Token | Runs `hermes kanban dispatch` (90 s timeout) and returns `{"ok": <exit code == 0>, "output": <last 400 chars>}`. |
 | POST | `/api/tasks` | Token | Phase 2 create (deliverable 15): body `{"title", "assignee", "tenant"?, "idempotency_key"}`. The idempotency key is **mandatory** — a create without one is `400`. Runs `hermes kanban create` with `--idempotency-key`; `201 {"ok": true, "task_id": ...}`. Replaying the same key returns `200` with the original task id and `"idempotent_replay": true` instead of creating a duplicate. |
+| PUT | `/api/push/subscription` | Header token only | Register or update a native notification preference record. Requires `device_token`, `platform` (`ios` or `visionos`), `topic`, all five boolean `preferences`, and boolean `show_task_names`; success is exactly `{"registered": true}`. |
+| DELETE | `/api/push/subscription` | Header token only | Remove the native notification preference record identified by `device_token`, `platform`, and `topic`; succeeds idempotently with exactly `{"registered": false}`. |
 | POST | `/api/tasks/<id>/comment` | Token | Body `{"text", "author"?}` → `hermes kanban comment`. `404` for an unknown id, `400` without text. |
 | POST | `/api/tasks/<id>/block` | Token | Body `{"reason"}` → `hermes kanban block` (Hold). `404`/`400` as above. |
 | POST | `/api/tasks/<id>/unblock` | Token | → `hermes kanban unblock` (Retry / approve-and-resume). `404` for an unknown id. |
@@ -47,6 +49,13 @@ carries its evidence object instead of `output`; see its row.)
 | GET | `/api/agents` | Token | Agents view (S2-02): `200 {"ok": true, "agents": [{"profile", "runs", "done", "failed", "last_active"}, ...]}` aggregated live from `task_runs`. |
 | any | anything else | Token (checked first) | `404 {"ok": false, "error": "not found"}` after auth; `401` before it. |
 
+The native notification route requires `X-Bridge-Token` and rejects a token
+in the URL. It checks authorization before reading the request body; malformed,
+oversized, or invalid fields return `400`. Records live in the existing
+bridge-owned push database, in a separate table from browser subscriptions and
+the kanban database. The route never logs the device token. It stores
+preferences only; it does not send notifications.
+
 ## Auth model
 
 - One shared token (Phase 0 model; hardening is designed in S1-04 and gated
@@ -56,6 +65,7 @@ carries its evidence object instead of `output`; see its row.)
 - Accepted forms, in precedence order: `?token=<token>` query parameter,
   then the `X-Bridge-Token` header. The Mission Control app uses the header
   only; the query form exists for the spike page.
+- `/api/push/subscription` is header-only and rejects query-string tokens.
 - Failures return `401 {"ok": false, "error": "unauthorized"}` and log only
   the lengths of the presented and expected tokens — never their values.
 - `GET /api/health` is the single public route (see table).
@@ -136,10 +146,11 @@ The write probes mutate the board, so they are gated behind
 plus a stub `hermes` CLI implementing the kanban verbs with their
 documented state semantics (including reclaim's requeue and a
 dispatcher tick that respawns requeued tasks) — runs the real bridge
-against it, and runs the full probe (50 checks, incl. the composite
-Stop: one POST ends blocked with no new run, and survives a dispatcher
-tick that respawns a merely-reclaimed control task). It proves the
-bridge's HTTP contract and CLI invocation; it does not prove the
+against it, and runs the full probe, including the composite Stop and
+native notification registration: one POST ends blocked with no new run
+and survives a dispatcher tick that respawns a merely-reclaimed control
+task; notification checks use a separate temporary push store. It proves
+the bridge's HTTP contract and CLI invocation; it does not prove the
 installed Hermes build's CLI accepts exactly these flags, nor that
 real dispatcher-tick timing matches the spike's — those verifications
 belong to deployment on the Hermes host:

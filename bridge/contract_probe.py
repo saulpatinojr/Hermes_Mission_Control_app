@@ -26,6 +26,9 @@ Asserts the live Mission Control bridge contract against a running bridge:
      out-of-roots 403, never-served 403, symlink escape 403, HTML as
      text, binary metadata-only, 64 KB preview / 1 MB content caps,
      honest empty attachments.
+  11. Native push registration: header-only authorization, strict body
+      validation, idempotent preference updates/removal, and persistence
+      in the bridge-owned push store separate from the kanban database.
 
 The write probes MUTATE the board, so they only run when
 BRIDGE_PROBE_WRITES=1 is set — use them against a fixture bridge (see
@@ -37,6 +40,7 @@ Exits 0 when every assertion passes, 1 otherwise. Standard library only.
 """
 import json
 import os
+import sqlite3
 import sys
 import time
 import urllib.error
@@ -515,6 +519,138 @@ if os.environ.get("BRIDGE_PROBE_WRITES") == "1":
     check("events feed cursor advances",
           bool(ev1.get("id")) and bool(ev2.get("id"))
           and ev1["id"] != ev2["id"])
+
+# Native push registration (bridge-owned store; fixture bridges only).
+if os.environ.get("BRIDGE_PROBE_WRITES") == "1":
+    native_push_path = "/api/push/subscription"
+    fake_device_token = "a1" * 32
+    native_topic = "com.fixture.missioncontrol"
+    native_preferences = {
+        "finished": True,
+        "stuck": True,
+        "needs_approval": False,
+        "failed": True,
+        "time_sensitive_approval": False,
+    }
+    native_registration = {
+        "device_token": fake_device_token,
+        "platform": "ios",
+        "topic": native_topic,
+        "preferences": native_preferences,
+        "show_task_names": False,
+    }
+    native_removal = {
+        "device_token": fake_device_token,
+        "platform": "ios",
+        "topic": native_topic,
+    }
+
+    status, _, _ = req("PUT", native_push_path, body=[])
+    check("native push PUT anonymous rejected before body validation",
+          status == 401, f"got {status}")
+    status, _, _ = req("DELETE", native_push_path, body=native_removal)
+    check("native push DELETE anonymous is 401", status == 401, f"got {status}")
+    status, _, _ = req(
+        "PUT", native_push_path + "?token=not-a-real-token",
+        body=native_registration)
+    check("native push rejects URL token", status == 400, f"got {status}")
+
+    status, _, body = req(
+        "PUT", native_push_path, TOKEN, native_registration)
+    data = json.loads(body) if body else {}
+    check("native push registration returns the required response",
+          status == 200 and data == {"registered": True}, f"got {status}")
+
+    updated_preferences = {
+        "finished": False,
+        "stuck": False,
+        "needs_approval": True,
+        "failed": False,
+        "time_sensitive_approval": True,
+    }
+    updated_registration = {
+        **native_registration,
+        "preferences": updated_preferences,
+        "show_task_names": True,
+    }
+    status, _, body = req(
+        "PUT", native_push_path, TOKEN, updated_registration)
+    data = json.loads(body) if body else {}
+    check("native push repeat PUT updates the existing record",
+          status == 200 and data == {"registered": True}, f"got {status}")
+
+    push_db = os.environ.get("BRIDGE_PUSH_DB") or os.path.join(
+        os.path.dirname(os.environ.get("BRIDGE_DB", "")), "bridge-push.db")
+    try:
+        with sqlite3.connect(f"file:{push_db}?mode=ro", uri=True) as con:
+            row = con.execute(
+                "SELECT preferences_json, show_task_names FROM"
+                " native_push_subscriptions WHERE device_token = ?"
+                " AND platform = ? AND topic = ?",
+                (fake_device_token, "ios", native_topic)).fetchone()
+            row_count = con.execute(
+                "SELECT COUNT(*) FROM native_push_subscriptions"
+                " WHERE device_token = ? AND platform = ? AND topic = ?",
+                (fake_device_token, "ios", native_topic)).fetchone()[0]
+        stored_preferences = json.loads(row[0]) if row else None
+        stored_show_task_names = bool(row[1]) if row else None
+    except sqlite3.Error:
+        stored_preferences = None
+        stored_show_task_names = None
+        row_count = 0
+    check("native push preferences and task-name choice persist",
+          stored_preferences == updated_preferences
+          and stored_show_task_names is True and row_count == 1)
+
+    try:
+        with sqlite3.connect(
+                f"file:{os.environ.get('BRIDGE_DB', '')}?mode=ro",
+                uri=True) as con:
+            kanban_native_table = con.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table'"
+                " AND name = 'native_push_subscriptions'").fetchone()
+    except sqlite3.Error:
+        kanban_native_table = None
+    check("native push records stay out of the kanban store",
+          kanban_native_table is None)
+
+    for label, bad_registration in (
+            ("rejects invalid platform", {
+                **native_registration, "platform": "android"}),
+            ("rejects malformed preferences", {
+                **native_registration,
+                "preferences": {**native_preferences, "finished": "yes"}}),
+            ("rejects missing preference choice", {
+                **native_registration,
+                "preferences": {"finished": True}}),
+            ("rejects non-boolean task-name choice", {
+                **native_registration, "show_task_names": 1}),
+            ("rejects overlong device token", {
+                **native_registration, "device_token": "a1" * 257}),
+            ("rejects non-object JSON body", [])):
+        status, _, _ = req(
+            "PUT", native_push_path, TOKEN, bad_registration)
+        check(f"native push {label}", status == 400, f"got {status}")
+
+    status, _, body = req(
+        "DELETE", native_push_path, TOKEN, native_removal)
+    data = json.loads(body) if body else {}
+    check("native push DELETE returns the required response",
+          status == 200 and data == {"registered": False}, f"got {status}")
+    try:
+        with sqlite3.connect(f"file:{push_db}?mode=ro", uri=True) as con:
+            remaining = con.execute(
+                "SELECT COUNT(*) FROM native_push_subscriptions"
+                " WHERE device_token = ? AND platform = ? AND topic = ?",
+                (fake_device_token, "ios", native_topic)).fetchone()[0]
+    except sqlite3.Error:
+        remaining = -1
+    check("native push DELETE removes the stored record", remaining == 0)
+    status, _, body = req(
+        "DELETE", native_push_path, TOKEN, native_removal)
+    data = json.loads(body) if body else {}
+    check("native push repeated DELETE is idempotent",
+          status == 200 and data == {"registered": False}, f"got {status}")
 
 print(f"\n{total - len(failures)}/{total} checks green" if not failures else f"\nFAILED: {failures}")
 sys.exit(1 if failures else 0)

@@ -378,6 +378,7 @@ def main():
     env = dict(os.environ)
     env["BRIDGE_TOKEN"] = TOKEN
     env["BRIDGE_DB"] = db
+    env["BRIDGE_PUSH_DB"] = os.path.join(tmp, "bridge-push.db")
     env.update(roots)
     env["PATH"] = bin_dir + os.pathsep + env.get("PATH", "")
     env.pop("BRIDGE_TAILNET_IP", None)
