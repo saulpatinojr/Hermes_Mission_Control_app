@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { AlertCircle, ArrowUpRight, FileText, Eye } from 'lucide-react';
 import { Link } from 'wouter';
+import { deriveDocumentTitle, documentStatusLabel, feedStatusLabel, parseDocumentText } from '../lib/plain-language';
 import type {
   HermesCapabilities,
   HermesOutput,
@@ -36,7 +37,7 @@ export async function loadOutputPreview(
   } catch (error) {
     return {
       status: 'error',
-      message: error instanceof Error ? error.message : 'This output cannot be viewed.',
+      message: error instanceof Error ? error.message : 'The document couldn’t be opened.',
     };
   }
 }
@@ -50,17 +51,37 @@ export function OutputPreviewResult({ state }: { state: OutputPreviewState }) {
   if (state.status === 'loading') return <div className="output-preview-result" role="status">Loading preview…</div>;
   if (state.status === 'missing') return null;
   if (state.status === 'error') {
-    return <div className="output-preview-error" role="status" data-testid="output-preview-error">Not viewable: {state.message}</div>;
+    return <div className="output-preview-error" role="status" data-testid="output-preview-error">
+      <span>Couldn’t open this document.</span>
+      <details><summary>Details</summary><span>{state.message}</span></details>
+    </div>;
   }
   if (state.content.metadataOnly) {
-    return <div className="output-preview-result" data-testid="output-metadata-only">Metadata only. Binary content is not previewed.</div>;
+    return <div className="output-preview-result" data-testid="output-metadata-only">This file has no text preview.</div>;
   }
 
   const previewText = state.content.preview ?? state.content.content;
+  const parsed = parseDocumentText(previewText);
+  const summary = parsed.plainSummary;
+  const summaryValue = (value: string | undefined, fallback: string) => value ?? fallback;
   return <div className="output-preview-result" data-testid="output-preview-content">
+    <section className="output-plain-summary" aria-label="Plain-language summary">
+      <h2>In plain terms</h2>
+      {parsed.hasPlainSummaryHeader ? (
+        <dl>
+          <div><dt>What this is</dt><dd>{summaryValue(summary?.whatThisIs, 'Not stated in the plain summary.')}</dd></div>
+          <div><dt>What the agent did</dt><dd>{summaryValue(summary?.whatIDid, 'The summary doesn’t say what the agent did.')}</dd></div>
+          <div><dt>What it means</dt><dd>{summaryValue(summary?.whatItMeans, 'The summary doesn’t say what it means.')}</dd></div>
+          <div><dt>Needs you?</dt><dd>{summaryValue(summary?.needsYou, 'The summary doesn’t say whether you need to act.')}</dd></div>
+        </dl>
+      ) : previewText
+        ? <p>No plain-language summary is included in this document.</p>
+        : <p>The document text isn’t available, so its summary can’t be checked.</p>}
+    </section>
+    <h3 className="output-full-document-title">Full document</h3>
     {previewText ? <pre>{previewText}</pre> : <span>No text preview is available.</span>}
-    {state.content.previewTruncated && <span className="output-truncation" data-testid="output-preview-truncated">Preview truncated.</span>}
-    {state.content.truncated && <span className="output-truncation" data-testid="output-content-truncated">Full content truncated.</span>}
+    {state.content.previewTruncated && <span className="output-truncation" data-testid="output-preview-truncated">This preview is shortened.</span>}
+    {state.content.truncated && <span className="output-truncation" data-testid="output-content-truncated">The full document is longer than this preview.</span>}
   </div>;
 }
 
@@ -77,6 +98,15 @@ export function OutputCard({
 }) {
   const [previewState, setPreviewState] = useState<OutputPreviewState>({ status: 'idle' });
   const missing = isOutputMissing(output, previewState);
+  const loadedContent = previewState.status === 'ready' && !previewState.content.metadataOnly
+    ? previewState.content.preview ?? previewState.content.content
+    : null;
+  const humanTitle = useMemo(() => deriveDocumentTitle({
+    filename: output.title,
+    taskTitle: request?.title,
+    agentName: output.producingAgent,
+    loadedContent,
+  }), [loadedContent, output.producingAgent, output.title, request?.title]);
   const loadPreview = async () => {
     setPreviewState({ status: 'loading' });
     setPreviewState(await loadOutputPreview(reader, output));
@@ -84,22 +114,26 @@ export function OutputCard({
 
   return <article className="output-card" data-testid={`output-card-${output.id}`}>
     <div className="output-content">
-      <div className="output-title">{output.title}</div>
-      <div className="output-meta">PRODUCED BY {output.producingAgent.toUpperCase()} · {output.status.toUpperCase()}</div>
-      <dl className="output-details">
-        <div><dt>Kind</dt><dd>{output.kind}</dd></div>
-        <div><dt>Content type</dt><dd>{output.contentType}</dd></div>
-        {output.size !== null && <div><dt>Size</dt><dd>{formatSize(output.size)}</dd></div>}
-        <div><dt>Created</dt><dd>{formatDate(output.createdAt)}</dd></div>
-      </dl>
+      <div className="output-title">{humanTitle}</div>
+      <div className="output-meta">By {output.producingAgent} · {documentStatusLabel(output.status)}</div>
+      <details className="output-details-disclosure">
+        <summary>Details</summary>
+        <dl className="output-details">
+          <div><dt>File name</dt><dd>{output.title}</dd></div>
+          <div><dt>Kind</dt><dd>{output.kind}</dd></div>
+          <div><dt>Content type</dt><dd>{output.contentType}</dd></div>
+          {output.size !== null && <div><dt>Size</dt><dd>{formatSize(output.size)}</dd></div>}
+          <div><dt>Created</dt><dd>{formatDate(output.createdAt)}</dd></div>
+        </dl>
+      </details>
       {request
-        ? <Link href={`/requests/${encodeURIComponent(request.id)}`} className="btn btn-sm" data-testid={`output-request-${output.id}`}>Related request <ArrowUpRight size={12} /></Link>
-        : <span className="tiny muted">No related request</span>}
+        ? <Link href={`/requests/${encodeURIComponent(request.id)}`} className="btn btn-sm" data-testid={`output-request-${output.id}`}>Open task <ArrowUpRight size={12} /></Link>
+        : <span className="tiny muted">No linked task</span>}
       {missing
-        ? <div className="output-missing" role="status" data-testid={`output-missing-${output.id}`}>No longer on disk. Recorded metadata is retained.</div>
+        ? <div className="output-missing" role="status" data-testid={`output-missing-${output.id}`}>The file is no longer available. Saved details remain.</div>
         : canPreview
           ? <button className="btn btn-sm output-preview-button" type="button" onClick={() => void loadPreview()} disabled={previewState.status === 'loading'} data-testid={`output-preview-button-${output.id}`}>
-            <Eye size={12} /> {previewState.status === 'ready' ? 'Refresh preview' : 'Preview'}
+            <Eye size={12} /> {previewState.status === 'ready' ? 'Reload preview' : 'Open preview'}
           </button>
           : null}
       {canPreview && <OutputPreviewResult state={previewState} />}
@@ -123,48 +157,48 @@ export function OutputsPage({
   reader: OutputContentReader;
 }) {
   const feedLabel = feed.status === 'live'
-    ? `LIVE · ${formatDate(feed.fetchedAt)}`
+    ? `${feedStatusLabel(feed.status)} · ${formatDate(feed.fetchedAt)}`
     : feed.status === 'cached'
-      ? `CACHED · ${formatDate(feed.fetchedAt)}`
+      ? `${feedStatusLabel(feed.status)} · ${formatDate(feed.fetchedAt)}`
       : feed.status === 'offline'
-        ? 'OFFLINE · NO OUTPUT DATA'
+        ? 'Unavailable · no document data'
         : feed.status === 'disabled'
-          ? 'CAPABILITY OFF'
-          : 'DEMO · LOCAL DATA';
+          ? feedStatusLabel(feed.status)
+          : 'Demo data';
 
   return <div className="content">
     <div className="page-head">
       <div>
-        <div className="eyebrow">{source === 'demo' ? 'Work products · demo data' : 'Work products · desktop bridge'}</div>
-        <h1 className="page-title">Outputs</h1>
+        <div className="eyebrow">{source === 'demo' ? 'Documents · demo data' : 'Documents · connected agents'}</div>
+        <h1 className="page-title">Documents</h1>
         <p className="page-subtitle">{source === 'demo'
-          ? 'Drafts produced by the local mock team. Nothing is published from this console.'
-          : 'Recorded work products from the connected Desktop bridge.'}</p>
+          ? 'Sample documents from Demo agents. Nothing is published from this page.'
+          : 'Documents created by your connected agents.'}</p>
       </div>
     </div>
     <div className="toolbar">
       <span className={`connection-state state-${feed.status}`} data-testid="status-outputs-feed">{feedLabel}</span>
-      {capabilities.outputs.list && <span className="env-pill"><FileText size={12} /> {outputs.length} {source === 'demo' ? 'LOCAL OUTPUTS' : 'BRIDGE OUTPUTS'}</span>}
+      {capabilities.outputs.list && <span className="env-pill"><FileText size={12} /> {outputs.length} {source === 'demo' ? 'DEMO DOCUMENTS' : 'DOCUMENTS'}</span>}
     </div>
 
     {!capabilities.outputs.list ? (
       <div className="empty-state" data-testid="outputs-capability-off">
         <FileText size={19} />
-        <strong>Outputs are not enabled</strong>
-        <p>Outputs are implemented but not yet enabled for this connection.</p>
+        <strong>Documents aren’t available</strong>
+        <p>This connection doesn’t provide documents.</p>
       </div>
     ) : feed.status === 'offline' ? (
       <div className="empty-state output-fetch-error" role="alert" data-testid="outputs-fetch-error">
         <AlertCircle size={19} />
-        <strong>Outputs fetch failed</strong>
-        <p>{feed.error ?? 'The bridge did not return output data.'}</p>
+        <strong>Couldn’t load documents</strong>
+        <p>{feed.error ?? 'The connection didn’t return document data.'}</p>
       </div>
     ) : (
       <>
         {feed.error && <div className="detail-suberror" role="status" data-testid="outputs-cached-error">
-          Showing the last successful outputs fetch. Refresh failed: {feed.error}
+          Showing the last saved document list. Refresh failed: {feed.error}
         </div>}
-        {!capabilities.outputs.preview && <p className="tiny muted" data-testid="outputs-preview-disabled">Previews are not enabled for this connection.</p>}
+        {!capabilities.outputs.preview && <p className="tiny muted" data-testid="outputs-preview-disabled">Document previews aren’t available for this connection.</p>}
         {outputs.length ? <div className="output-grid" data-testid="outputs-list">
           {outputs.map((output) => (
             <OutputCard
@@ -178,8 +212,8 @@ export function OutputsPage({
         </div> : (
           <div className="empty-state" data-testid="outputs-empty">
             <FileText size={19} />
-            <strong>{source === 'desktop' ? 'The bridge reported no outputs' : 'No demo outputs are available'}</strong>
-            <p>{source === 'desktop' ? 'No output records were returned for the current board.' : 'The mock team has not produced any sample outputs.'}</p>
+            <strong>{source === 'desktop' ? 'No documents were found' : 'No demo documents are available'}</strong>
+            <p>{source === 'desktop' ? 'No documents were returned for the current work board.' : 'Demo agents have not produced sample documents.'}</p>
           </div>
         )}
       </>
@@ -204,10 +238,10 @@ export function RequestOutputsSection({
 }) {
   const count = error ? 'ERROR' : loading ? '…' : String(outputs?.length ?? 0);
   return <section className="panel" data-testid="request-outputs-section">
-    <div className="panel-heading"><div className="panel-title">Outputs</div><span className="metric">{count}</span></div>
+    <div className="panel-heading"><div className="panel-title">Documents</div><span className="metric">{count}</span></div>
     <div className="panel-content">
-      {loading ? <div className="tiny muted" role="status" data-testid="request-outputs-loading">Loading outputs…</div>
-        : error ? <div className="detail-suberror" role="alert" data-testid="request-outputs-error">Outputs fetch failed: {error}</div>
+      {loading ? <div className="tiny muted" role="status" data-testid="request-outputs-loading">Loading documents…</div>
+        : error ? <div className="detail-suberror" role="alert" data-testid="request-outputs-error">Couldn’t load documents: {error}</div>
           : outputs?.length ? <div className="output-grid request-output-grid">
             {outputs.map((output) => (
               <OutputCard
@@ -219,7 +253,7 @@ export function RequestOutputsSection({
               />
             ))}
           </div>
-            : <div className="tiny muted" data-testid="request-outputs-empty">No outputs linked to this request.</div>}
+            : <div className="tiny muted" data-testid="request-outputs-empty">No documents are linked to this task.</div>}
     </div>
   </section>;
 }

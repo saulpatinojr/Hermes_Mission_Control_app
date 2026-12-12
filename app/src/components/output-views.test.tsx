@@ -39,11 +39,11 @@ describe('Outputs views', () => {
     }));
 
     expect(html).toContain('Leave the next person a runway');
-    expect(html).toContain('PRODUCED BY WRITER');
+    expect(html).toContain('By writer · Draft');
     expect(html).toContain('text/plain');
-    expect(html).toContain('Related request');
+    expect(html).toContain('Open task');
     expect(html).toContain('data-testid="output-preview-button-out-runway"');
-    expect(html).toContain('DRAFT');
+    expect(html).toContain('File name');
   });
 
   it('renders unavailable outputs as recorded metadata without a preview affordance', async () => {
@@ -61,11 +61,11 @@ describe('Outputs views', () => {
       reader: adapter,
     }));
 
-    expect(html).toContain('No longer on disk');
+    expect(html).toContain('The file is no longer available');
     expect(html).toContain('text/markdown');
     expect(html).toContain('2.0 KB');
     expect(html).not.toContain('output-preview-button-out-missing-note');
-    expect(html).toContain('Related request');
+    expect(html).toContain('Open task');
   });
 
   it('shows capability-off instead of Desktop output data when list is disabled', async () => {
@@ -85,8 +85,8 @@ describe('Outputs views', () => {
       reader: adapter,
     }));
 
-    expect(html).toContain('Outputs are implemented but not yet enabled for this connection.');
-    expect(html).toContain('CAPABILITY OFF');
+    expect(html).toContain('This connection doesn’t provide documents.');
+    expect(html).toContain('Not available for this connection');
     expect(html).not.toContain('Leave the next person a runway');
   });
 
@@ -108,7 +108,7 @@ describe('Outputs views', () => {
       reader,
     }));
 
-    expect(html).toContain('Previews are not enabled for this connection.');
+    expect(html).toContain('Document previews aren’t available for this connection.');
     expect(html).not.toContain('output-preview-button-out-runway');
     expect(html).not.toContain('output-preview-content');
     expect(reader.getOutputContent).not.toHaveBeenCalled();
@@ -122,12 +122,12 @@ describe('Outputs views', () => {
       requests,
       capabilities,
       source: 'desktop',
-      feed: { status: 'offline', fetchedAt: null, error: 'Bridge refused the request.' },
+      feed: { status: 'offline', fetchedAt: null, error: 'The connection refused the request.' },
       reader: adapter,
     }));
 
-    expect(html).toContain('Outputs fetch failed');
-    expect(html).toContain('Bridge refused the request.');
+    expect(html).toContain('Couldn’t load documents');
+    expect(html).toContain('The connection refused the request.');
     expect(html).not.toContain('The bridge reported no outputs');
   });
 
@@ -160,8 +160,8 @@ describe('Outputs views', () => {
     const truncatedState = await loadOutputPreview(truncatedReader, output);
     const truncatedHtml = render(createElement(OutputPreviewResult, { state: truncatedState }));
     expect(truncatedHtml).toContain('bounded excerpt');
-    expect(truncatedHtml).toContain('Preview truncated.');
-    expect(truncatedHtml).toContain('Full content truncated.');
+    expect(truncatedHtml).toContain('This preview is shortened.');
+    expect(truncatedHtml).toContain('The full document is longer than this preview.');
   });
 
   it('turns a missing content response into the recorded-but-missing state', async () => {
@@ -192,7 +192,8 @@ describe('Outputs views', () => {
     const state = await loadOutputPreview(reader, output);
     const errorHtml = render(createElement(OutputPreviewResult, { state }));
 
-    expect(errorHtml).toContain('Not viewable: Bridge refused this file.');
+    expect(errorHtml).toContain('Couldn’t open this document.');
+    expect(errorHtml).toContain('Bridge refused this file.');
     expect(errorHtml).toContain('data-testid="output-preview-error"');
   });
 
@@ -214,7 +215,7 @@ describe('Outputs views', () => {
     const failureHtml = render(createElement(RequestOutputsSection, {
       outputs: null,
       loading: false,
-      error: 'Bridge timed out.',
+      error: 'The connection timed out.',
       requests,
       canPreview: false,
       reader: adapter,
@@ -223,7 +224,7 @@ describe('Outputs views', () => {
     expect(demoHtml).toContain('Writer execution log');
     expect(demoHtml).toContain('>log<');
     expect(demoHtml).toContain('No longer on disk');
-    expect(failureHtml).toContain('Outputs fetch failed: Bridge timed out.');
+    expect(failureHtml).toContain('Couldn’t load documents: The connection timed out.');
     expect(failureHtml).not.toContain('No outputs linked to this request.');
   });
 });
