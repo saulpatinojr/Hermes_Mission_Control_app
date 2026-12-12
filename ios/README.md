@@ -100,6 +100,8 @@ these names are:
 | `DISTRIBUTION_CERT_PASSWORD` | Secret | Password for that `.p12` |
 | `PROVISIONING_PROFILE_IOS` | Secret | Base64 of the iOS `.mobileprovision` |
 | `PROVISIONING_PROFILE_VISIONOS` | Secret | Base64 of the visionOS `.mobileprovision` |
+| `PROVISIONING_PROFILE_NOTIFICATION_SERVICE_IOS` | Secret | Base64 of the iOS notification service profile |
+| `PROVISIONING_PROFILE_NOTIFICATION_SERVICE_VISIONOS` | Secret | Base64 of the visionOS notification service profile |
 
 ## Living Office
 
@@ -183,10 +185,10 @@ The service extensions need separate profiles named
 remain, with their values replaced by the regenerated app profiles. The
 extension profiles require new `PROVISIONING_PROFILE_NOTIFICATION_SERVICE_IOS`
 and `PROVISIONING_PROFILE_NOTIFICATION_SERVICE_VISIONOS` secrets. No profile
-or secret value is included here. The current manual release workflow does not
-install the extension profiles yet. A signed build cannot succeed until the
-owner completes the required portal steps and a separate workflow update
-installs the extension profiles. Unsigned simulator builds do not need
+or secret value is included here. The manual release workflow now checks and
+installs each extension profile when its matching app target is selected. A
+signed build still cannot succeed until the owner completes the required portal
+steps and supplies the profiles. Unsigned simulator builds do not need
 provisioning profiles.
 
 The tap-through data does not identify which saved connection sent a

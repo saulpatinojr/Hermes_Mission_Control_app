@@ -378,6 +378,8 @@ jobs:
           CHECK_CERT_PASSWORD: ${{ secrets.DISTRIBUTION_CERT_PASSWORD }}
           CHECK_PROFILE_IOS: ${{ secrets.PROVISIONING_PROFILE_IOS }}
           CHECK_PROFILE_VISIONOS: ${{ secrets.PROVISIONING_PROFILE_VISIONOS }}
+          CHECK_PROFILE_NOTIFICATION_SERVICE_IOS: ${{ secrets.PROVISIONING_PROFILE_NOTIFICATION_SERVICE_IOS }}
+          CHECK_PROFILE_NOTIFICATION_SERVICE_VISIONOS: ${{ secrets.PROVISIONING_PROFILE_NOTIFICATION_SERVICE_VISIONOS }}
         run: |
           missing=""
           [ -n "$CHECK_TEAM_ID" ] || missing="$missing APPLE_TEAM_ID(variable)"
@@ -391,6 +393,12 @@ jobs:
           fi
           if [ "$TARGETS" != "ios" ]; then
             [ -n "$CHECK_PROFILE_VISIONOS" ] || missing="$missing PROVISIONING_PROFILE_VISIONOS"
+          fi
+          if [ "$TARGETS" != "visionos" ]; then
+            [ -n "$CHECK_PROFILE_NOTIFICATION_SERVICE_IOS" ] || missing="$missing PROVISIONING_PROFILE_NOTIFICATION_SERVICE_IOS"
+          fi
+          if [ "$TARGETS" != "ios" ]; then
+            [ -n "$CHECK_PROFILE_NOTIFICATION_SERVICE_VISIONOS" ] || missing="$missing PROVISIONING_PROFILE_NOTIFICATION_SERVICE_VISIONOS"
           fi
           if [ -n "$missing" ]; then
             echo "Missing repository configuration:$missing" >&2
@@ -434,6 +442,8 @@ jobs:
         env:
           PROFILE_IOS_B64: ${{ secrets.PROVISIONING_PROFILE_IOS }}
           PROFILE_VISIONOS_B64: ${{ secrets.PROVISIONING_PROFILE_VISIONOS }}
+          PROFILE_NOTIFICATION_SERVICE_IOS_B64: ${{ secrets.PROVISIONING_PROFILE_NOTIFICATION_SERVICE_IOS }}
+          PROFILE_NOTIFICATION_SERVICE_VISIONOS_B64: ${{ secrets.PROVISIONING_PROFILE_NOTIFICATION_SERVICE_VISIONOS }}
         run: |
           PP_DIR="$HOME/Library/MobileDevice/Provisioning Profiles"
           mkdir -p "$PP_DIR"
@@ -454,6 +464,14 @@ jobs:
           if [ "$TARGETS" != "ios" ]; then
             UUID_VISIONOS="$(install_profile "$PROFILE_VISIONOS_B64" visionos)"
             echo "PROFILE_UUID_VISIONOS=$UUID_VISIONOS" >> "$GITHUB_ENV"
+          fi
+          if [ "$TARGETS" != "visionos" ]; then
+            UUID_NOTIFICATION_SERVICE_IOS="$(install_profile "$PROFILE_NOTIFICATION_SERVICE_IOS_B64" notification-service-ios)"
+            echo "PROFILE_UUID_NOTIFICATION_SERVICE_IOS=$UUID_NOTIFICATION_SERVICE_IOS" >> "$GITHUB_ENV"
+          fi
+          if [ "$TARGETS" != "ios" ]; then
+            UUID_NOTIFICATION_SERVICE_VISIONOS="$(install_profile "$PROFILE_NOTIFICATION_SERVICE_VISIONOS_B64" notification-service-visionos)"
+            echo "PROFILE_UUID_NOTIFICATION_SERVICE_VISIONOS=$UUID_NOTIFICATION_SERVICE_VISIONOS" >> "$GITHUB_ENV"
           fi
 
       - name: Install the App Store Connect API key
@@ -535,5 +553,7 @@ jobs:
           PP_DIR="$HOME/Library/MobileDevice/Provisioning Profiles"
           [ -n "$PROFILE_UUID_IOS" ] && rm -f "$PP_DIR/$PROFILE_UUID_IOS.mobileprovision" || true
           [ -n "$PROFILE_UUID_VISIONOS" ] && rm -f "$PP_DIR/$PROFILE_UUID_VISIONOS.mobileprovision" || true
+          [ -n "$PROFILE_UUID_NOTIFICATION_SERVICE_IOS" ] && rm -f "$PP_DIR/$PROFILE_UUID_NOTIFICATION_SERVICE_IOS.mobileprovision" || true
+          [ -n "$PROFILE_UUID_NOTIFICATION_SERVICE_VISIONOS" ] && rm -f "$PP_DIR/$PROFILE_UUID_NOTIFICATION_SERVICE_VISIONOS.mobileprovision" || true
           [ -n "$ASC_KEY_PATH" ] && rm -f "$ASC_KEY_PATH" || true
           rm -f "$RUNNER_TEMP/distribution.p12" || true
