@@ -102,7 +102,13 @@ in `ios/`) landed in `7c0625b` with a one-line view-return correction in
 `8fc0676`. Verified green from the actual workflow runs on Dec 11, 2026:
 iOS #54 successful (unsigned iOS build, iPhone tests, iPad tests, and
 visionOS build all successful; TestFlight job skipped), CI #100
-successful, and CodeQL #148 successful. It is not in a TestFlight build;
+successful, and CodeQL #148 successful. It was then carried in a
+TestFlight release at the project owner's explicit direction: release
+branch `38b1f96`, iOS workflow #55 successful on Dec 11, 2026 — unsigned
+iOS build, iPhone and iPad tests, and visionOS build, followed by
+successful iOS and visionOS archive and TestFlight upload steps; build
+0.1.0 (55). Upload success does not establish App Store Connect
+processing or TestFlight availability, which remain unverified;
 on-device performance remains IMPLEMENTED BUT UNVERIFIED; version remains
 0.1.0.
 
@@ -118,8 +124,12 @@ on-device performance remains IMPLEMENTED BUT UNVERIFIED; version remains
 - **DEFERRED:** S1-02 service startup automation, at the project owner's word.
 - **Decisions:** D-01 code-scanning language coverage, D-04 repository
   settings and SECURITY.md contact, D-05 second-environment preparation,
-  and D-07 native push credential/security model. Native push was explicitly
-  outside S5-06; the native notifications feed is in-app only.
+  and the owner's Apple portal step for native push. The native push app
+  leg, bridge registration, planning core, and delivery-outcome handling
+  are VERIFIED WORKING in CI (latest: commit `df200b4`, CI #125, CodeQL
+  #173; iOS latest #70); there is no Apple authentication, network sending,
+  timer, or startup behaviour yet, and on-device push remains IMPLEMENTED
+  BUT UNVERIFIED.
 - **125% proposals:** P-01 standing bridge-contract gate is implemented
   in commit `d55a6fe` — CI gains a bridge-fixture job alongside the
   unchanged app job, running the fixture contract, event-spine, and
@@ -134,16 +144,20 @@ on-device performance remains IMPLEMENTED BUT UNVERIFIED; version remains
   back from the repository (133 app tests and typechecks reported in
   the commit); on-device observation remains pending. P-08 is
   implemented as deliverable 21, the living verified-API inventory.
-  P-03 is PARTIAL (code-inspected December 11, 2026): task creation
-  requires an idempotency key and a replay resolves to the original task,
-  but the dispatch endpoint itself accepts no `Idempotency-Key` and has
-  no deduplication window — each authorized call invokes the dispatcher.
-  P-07 is PARTIAL (code-inspected December 11, 2026): `/api/agents`
-  supplies per-profile run counts and `last_active`, the web and native
-  adapters derive the current running assignment from the board, and the
-  native roster reports Working / No task is running / No runs yet; the
-  endpoint does not name the most recently touched card, and no explicit
-  blocked or idle-since agent state is reported. P-06's model-routing
+  P-03 bridge leg is VERIFIED WORKING in CI (December 12, 2026,
+  commit `7c83056`; CI #119, CodeQL #167): dispatch accepts an optional
+  idempotency key with a bounded bridge-owned replay window,
+  authorization before replay records, and no-key behaviour unchanged.
+  P-07 bridge leg is VERIFIED WORKING in CI (December 12, 2026, commit
+  `787fca3`; CI #120, CodeQL #168): `/api/agents` keeps per-profile run
+  counts and `last_active` and adds the recent task id/status plus a
+  store-evidence working, blocked, or idle state, with idle-since for
+  idle profiles. The web display (`be9b927`; CI #121, CodeQL #169) and
+  native display (`0d197dc` plus fix `543cc80`; CI #123, CodeQL #171,
+  iOS #70 with unsigned build, iPhone and iPad tests, and visionOS
+  build) are VERIFIED WORKING in CI; older bridge responses without
+  the new fields show no invented state. In-app and on-device
+  observation remain pending. P-06's model-routing
   policy is adopted in
   deliverable 14, and this page implements P-05.
 
