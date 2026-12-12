@@ -510,7 +510,13 @@ def main():
         print(
             f"{'PASS' if no_dispatch else 'FAIL'}  empty-token write attempts do not dispatch"
         )
-        return 0 if auth_status == 0 and no_dispatch else 1
+        if auth_status != 0 or not no_dispatch:
+            return 1
+        doctor_probe = subprocess.run(
+            [sys.executable, "-B", os.path.join(HERE, "doctor_probe.py")],
+            timeout=120,
+        )
+        return doctor_probe.returncode
     finally:
         empty_bridge.terminate()
         try:

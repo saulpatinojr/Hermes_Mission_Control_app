@@ -11,7 +11,7 @@ database.
 - **Source of truth:** this folder. The running copy is deployed on the
   host machine outside this repo and is kept in sync with `bridge.py` here
   (SHA-256 verified at sync time; see the S1-01 issue).
-- **Port:** 8791
+- **Default port:** 8791 (`BRIDGE_PORT` can change it)
 - **Binds:** `127.0.0.1` and the host's tailnet IP only. Nothing else.
   All other local services (the local inference servers, the gateway
   webapp) bind loopback only and are not reachable through the bridge.
@@ -180,7 +180,41 @@ design.
 | `BRIDGE_DB` | Full path to the kanban database. Defaults to `%LOCALAPPDATA%\hermes\kanban.db`; the override exists for testing against fixture databases. |
 | `BRIDGE_EXTRA_ROOTS` | Extra allowed roots for the outputs content route (path-separator separated), beyond the kanban store's own workspace/log/attachment roots and each task's recorded workspace. Defaults to the agent work areas (the team tree under the user profile) when unset. The profile root itself is never a root, and the never-served set is still refused inside every root. |
 
-Port (8791) is a constant in `bridge.py`; the DB path defaults to a constant and can be overridden with `BRIDGE_DB`.
+The bridge reads its port from `BRIDGE_PORT`. Non-numeric text silently
+falls back to 8791; use a whole number from 1 to 65535.
+
+## Read-only setup check
+
+Run `python3 doctor.py` to check the bridge setup. It does not start the
+bridge, run the Hermes command, or change files. It checks the saved board
+database in immutable read-only mode, so it does not create a database or
+WAL sidecar. It reads the main database file and does not include changes
+that are still only in a WAL file; run it after those changes have been
+checkpointed.
+
+The doctor follows the bridge's existing `%LOCALAPPDATA%`-based database
+default. That is Windows-specific; the default location on other systems is
+unknown. Set `BRIDGE_DB` to the existing database location there.
+
+The doctor requires Python 3.8 or newer. Other required checks are an
+existing readable board database with the tables the bridge uses, the Hermes
+command available to the bridge, a set `BRIDGE_TOKEN`, and a valid port. A
+missing token means every protected route refuses requests. The doctor never
+prints the token or its length. A missing Hermes command means bridge
+controls cannot run.
+
+Missing environment labels and missing optional folders are advisory: the
+board can still be checked, but controls cannot be enabled without all three
+identity labels, and missing folders can make optional output files
+unavailable. The local health check is advisory because the bridge may not
+be running yet. Use `python3 doctor.py --skip-port-check` to skip that check;
+then the doctor makes no network connection. Without that flag, it checks
+only the loopback `/api/health` address with a short timeout.
+
+Each line says `OK` or `needs attention`; attention lines give a next step.
+The command returns 0 only when all required checks pass; advisory findings
+do not change the exit code. It does not print configured paths, database
+contents, or identity values.
 
 ## Deployment & recovery
 
@@ -220,7 +254,8 @@ task; notification checks use a separate temporary push store. It proves
 the bridge's HTTP contract and CLI invocation; it does not prove the
 installed Hermes build's CLI accepts exactly these flags, nor that
 real dispatcher-tick timing matches the spike's — those verifications
-belong to deployment on the Hermes host:
+belong to deployment on the Hermes host. The same command also runs the
+read-only doctor fixtures, including missing database and setup checks:
 
 ```text
 python3 run_fixture_probe.py
