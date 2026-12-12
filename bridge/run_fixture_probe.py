@@ -100,6 +100,9 @@ def main():
     verb, rest = args[1], args[2:]
     c = con()
     if verb == "dispatch":
+        with open(os.environ["FIXTURE_DISPATCH_LOG"], "a",
+                  encoding="utf-8") as log:
+            log.write("dispatch\\n")
         # A dispatcher tick respawns every requeued (ready) task — the
         # respawn risk reclaim leaves behind and block must beat.
         now = int(time.time())
@@ -379,6 +382,7 @@ def main():
     env["BRIDGE_TOKEN"] = TOKEN
     env["BRIDGE_DB"] = db
     env["BRIDGE_PUSH_DB"] = os.path.join(tmp, "bridge-push.db")
+    env["FIXTURE_DISPATCH_LOG"] = os.path.join(tmp, "dispatch-calls.log")
     env.update(roots)
     env["PATH"] = bin_dir + os.pathsep + env.get("PATH", "")
     env.pop("BRIDGE_TAILNET_IP", None)

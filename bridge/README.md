@@ -23,7 +23,7 @@ database.
 | GET | `/api/health` | **Public** (no token) | `200 {"ok": true, "service": "mission-control-bridge", "counts": {<status>: n, ...}}`. Counts are computed live from the board. This public contract is deliberate (ADR 0002). |
 | GET | `/` | Token | The Phase 0 spike page: a self-contained HTML board that polls `/api/board` every 5 s and offers a "Nudge dispatcher" button. Its fate (keep behind auth vs remove after Phase 1 acceptance) is decision D-02. |
 | GET | `/api/board` | Token | `200 {"ok": true, "tasks": [...], "counts": {...}, "status_order": [...]}`. Tasks carry `id, title, status, assignee, tenant, created_at`, ordered by `created_at`. Statuses in order: `triage, todo, ready, running, blocked, review, done, archived`. |
-| POST | `/api/dispatch` | Token | Runs `hermes kanban dispatch` (90 s timeout) and returns `{"ok": <exit code == 0>, "output": <last 400 chars>}`. |
+| POST | `/api/dispatch` | Token | Runs the dispatcher (90 s timeout). An optional `Idempotency-Key` makes repeats safe for 10 minutes; the first keyed response says `"idempotent_replay": false`, a replay says `true`. A replay whose result is not yet available returns `409`. Missing keys keep the existing response and behavior. |
 | POST | `/api/tasks` | Token | Phase 2 create (deliverable 15): body `{"title", "assignee", "tenant"?, "idempotency_key"}`. The idempotency key is **mandatory** — a create without one is `400`. Runs `hermes kanban create` with `--idempotency-key`; `201 {"ok": true, "task_id": ...}`. Replaying the same key returns `200` with the original task id and `"idempotent_replay": true` instead of creating a duplicate. |
 | PUT | `/api/push/subscription` | Header token only | Register or update a native notification preference record. Requires `device_token`, `platform` (`ios` or `visionos`), `topic`, all five boolean `preferences`, and boolean `show_task_names`; success is exactly `{"registered": true}`. |
 | DELETE | `/api/push/subscription` | Header token only | Remove the native notification preference record identified by `device_token`, `platform`, and `topic`; succeeds idempotently with exactly `{"registered": false}`. |
@@ -55,6 +55,12 @@ oversized, or invalid fields return `400`. Records live in the existing
 bridge-owned push database, in a separate table from browser subscriptions and
 the kanban database. The route never logs the device token. It stores
 preferences only; it does not send notifications.
+
+For dispatch, `Idempotency-Key` must contain 1–128 letters, digits, periods,
+underscores, tildes, or hyphens. The bridge checks authorization before
+consulting replay records. It keeps keyed results in bridge-owned state for
+10 minutes and removes expired records during keyed requests; it never writes
+replay state to the kanban database.
 
 ## Auth model
 

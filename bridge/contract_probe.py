@@ -38,6 +38,7 @@ read-only groups still run and the write groups report SKIP.
 Usage: BRIDGE_TOKEN=<token> python3 contract_probe.py [base_url]
 Exits 0 when every assertion passes, 1 otherwise. Standard library only.
 """
+import hashlib
 import json
 import os
 import sqlite3
@@ -61,7 +62,7 @@ def check(name, cond, detail=""):
         failures.append(name)
 
 
-def req(method, path, token=None, body=None):
+def req(method, path, token=None, body=None, headers=None):
     data = None
     r = urllib.request.Request(BASE + path, method=method)
     if body is not None:
@@ -70,6 +71,8 @@ def req(method, path, token=None, body=None):
         r.add_header("Content-Type", "application/json")
     if token:
         r.add_header("X-Bridge-Token", token)
+    for name, value in (headers or {}).items():
+        r.add_header(name, value)
     try:
         with urllib.request.urlopen(r, timeout=15) as resp:
             return resp.status, resp.headers, resp.read().decode("utf-8", "replace")
@@ -87,6 +90,17 @@ def board_task(token, task_id):
         if t.get("id") == task_id:
             return t
     return None
+
+
+def fixture_dispatch_count():
+    path = os.environ.get("FIXTURE_DISPATCH_LOG")
+    if not path:
+        return -1
+    try:
+        with open(path, encoding="utf-8") as log:
+            return sum(1 for line in log if line.strip() == "dispatch")
+    except FileNotFoundError:
+        return 0
 
 
 if not TOKEN:
@@ -112,6 +126,7 @@ check("preflight is 204", status == 204, f"got {status}")
 check("preflight CORS headers",
       headers.get("Access-Control-Allow-Origin") == "*"
       and "X-Bridge-Token" in (headers.get("Access-Control-Allow-Headers") or "")
+      and "Idempotency-Key" in (headers.get("Access-Control-Allow-Headers") or "")
       and "POST" in (headers.get("Access-Control-Allow-Methods") or ""))
 
 status, _, _ = req("POST", "/api/dispatch")
@@ -332,8 +347,13 @@ if os.environ.get("BRIDGE_PROBE_WRITES") == "1":
     # Respawn-risk control: a dispatcher tick respawns the control
     # task left merely reclaimed (ready) — proving the tick is real —
     # but must not touch the stopped task.
-    status, _, _ = req("POST", "/api/dispatch", TOKEN)
-    check("fixture dispatch pass runs", status == 200, f"got {status}")
+    status, _, body = req("POST", "/api/dispatch", TOKEN)
+    data = json.loads(body) if body else {}
+    check("fixture dispatch pass runs without an idempotency key",
+          status == 200 and data.get("ok") is True
+          and set(data) == {"ok", "output"}
+          and fixture_dispatch_count() == 1,
+          f"status {status}, calls {fixture_dispatch_count()}")
     t = board_task(TOKEN, "t_ready1")
     check("dispatcher respawned the merely-reclaimed task",
           bool(t) and t.get("status") == "running",
@@ -346,6 +366,108 @@ if os.environ.get("BRIDGE_PROBE_WRITES") == "1":
     runs_final = (json.loads(body) if body else {}).get("runs") or []
     check("no respawn run after the tick",
           {r.get("id") for r in runs_final} == run_ids_before)
+
+    dispatch_key = "fixture-dispatch-key-1"
+    status, _, _ = req(
+        "POST", "/api/dispatch", headers={"Idempotency-Key": dispatch_key})
+    check("dispatch with a key is unauthorized before dedupe",
+          status == 401 and fixture_dispatch_count() == 1,
+          f"status {status}, calls {fixture_dispatch_count()}")
+    status, _, _ = req(
+        "POST", "/api/dispatch", TOKEN,
+        headers={"Idempotency-Key": "not/a/valid/key"})
+    check("malformed dispatch key is rejected without running dispatch",
+          status == 400 and fixture_dispatch_count() == 1,
+          f"status {status}, calls {fixture_dispatch_count()}")
+    status, _, _ = req(
+        "POST", "/api/dispatch", TOKEN,
+        headers={"Idempotency-Key": "k" * 129})
+    check("overlong dispatch key is rejected without running dispatch",
+          status == 400 and fixture_dispatch_count() == 1,
+          f"status {status}, calls {fixture_dispatch_count()}")
+
+    status, _, body = req(
+        "POST", "/api/dispatch", TOKEN,
+        headers={"Idempotency-Key": dispatch_key})
+    first_keyed = json.loads(body) if body else {}
+    check("first keyed dispatch runs once",
+          status == 200 and first_keyed.get("ok") is True
+          and first_keyed.get("idempotent_replay") is False
+          and fixture_dispatch_count() == 2,
+          f"status {status}, calls {fixture_dispatch_count()}")
+    status, _, body = req(
+        "POST", "/api/dispatch",
+        headers={"Idempotency-Key": dispatch_key})
+    unauthorized_replay = json.loads(body) if body else {}
+    check("authorization is required before reading an existing replay",
+          status == 401
+          and "idempotent_replay" not in unauthorized_replay
+          and fixture_dispatch_count() == 2,
+          f"status {status}, calls {fixture_dispatch_count()}")
+    status, _, body = req(
+        "POST", "/api/dispatch", TOKEN,
+        headers={"Idempotency-Key": dispatch_key})
+    replayed = json.loads(body) if body else {}
+    check("same-key replay returns cached result without dispatching",
+          status == 200 and replayed.get("ok") is True
+          and replayed.get("idempotent_replay") is True
+          and replayed.get("output") == first_keyed.get("output")
+          and fixture_dispatch_count() == 2,
+          f"status {status}, calls {fixture_dispatch_count()}")
+
+    status, _, body = req(
+        "POST", "/api/dispatch", TOKEN,
+        headers={"Idempotency-Key": "fixture-dispatch-key-2"})
+    different_key = json.loads(body) if body else {}
+    check("different key runs a separate dispatch",
+          status == 200 and different_key.get("idempotent_replay") is False
+          and fixture_dispatch_count() == 3,
+          f"status {status}, calls {fixture_dispatch_count()}")
+
+    expired_key = "fixture-dispatch-expired"
+    status, _, body = req(
+        "POST", "/api/dispatch", TOKEN,
+        headers={"Idempotency-Key": expired_key})
+    expired_first = json.loads(body) if body else {}
+    expired_first_status = status
+    expired_first_calls = fixture_dispatch_count()
+    expired_hash = hashlib.sha256(expired_key.encode("ascii")).hexdigest()
+    state_path = os.environ["BRIDGE_PUSH_DB"]
+    with sqlite3.connect(state_path) as con:
+        con.execute(
+            "UPDATE dispatch_idempotency SET expires_at = 0"
+            " WHERE key_hash = ?", (expired_hash,))
+        con.commit()
+    status, _, body = req(
+        "POST", "/api/dispatch", TOKEN,
+        headers={"Idempotency-Key": expired_key})
+    expired_replay = json.loads(body) if body else {}
+    check("expired key starts a new dispatch window",
+          expired_first_status == 200 and expired_first_calls == 4
+          and status == 200 and expired_first.get("idempotent_replay") is False
+          and expired_replay.get("idempotent_replay") is False
+          and fixture_dispatch_count() == 5,
+          f"status {status}, calls {fixture_dispatch_count()}")
+
+    status, _, body = req("POST", "/api/dispatch", TOKEN)
+    no_key_again = json.loads(body) if body else {}
+    check("calls without a key still dispatch every time",
+          status == 200 and no_key_again.get("ok") is True
+          and set(no_key_again) == {"ok", "output"}
+          and fixture_dispatch_count() == 6,
+          f"status {status}, calls {fixture_dispatch_count()}")
+
+    with sqlite3.connect(os.environ["BRIDGE_PUSH_DB"]) as con:
+        state_table = con.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table'"
+            " AND name = 'dispatch_idempotency'").fetchone()
+    with sqlite3.connect(
+            f"file:{os.environ['BRIDGE_DB']}?mode=ro", uri=True) as con:
+        board_table = con.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table'"
+            " AND name = 'dispatch_idempotency'").fetchone()
+    check("dispatch replay records stay in bridge-owned state",
+          state_table is not None and board_table is None)
 else:
     print("SKIP  write-endpoint probes (set BRIDGE_PROBE_WRITES=1 against a fixture bridge)")
 

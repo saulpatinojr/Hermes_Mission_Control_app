@@ -1,4 +1,4 @@
-import base64, binascii, json, os, re, sqlite3, subprocess, threading, time
+import base64, binascii, hashlib, json, os, re, sqlite3, subprocess, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, unquote
 
@@ -747,6 +747,96 @@ def native_push_remove(identity):
             con.commit()
         finally:
             con.close()
+
+DISPATCH_IDEMPOTENCY_WINDOW_SECONDS = 10 * 60
+_dispatch_idempotency_lock = threading.Lock()
+
+def _dispatch_state_con():
+    """Open bridge-owned state; dispatch replay records never touch the board."""
+    con = sqlite3.connect(PUSH_DB, timeout=10)
+    con.row_factory = sqlite3.Row
+    con.execute(
+        "CREATE TABLE IF NOT EXISTS dispatch_idempotency ("
+        " key_hash TEXT PRIMARY KEY,"
+        " expires_at INTEGER NOT NULL,"
+        " response_status INTEGER,"
+        " response_json TEXT)")
+    return con
+
+def dispatch_idempotency_key(headers):
+    values = headers.get_all("Idempotency-Key", [])
+    if not values:
+        return None, None
+    if len(values) != 1:
+        return None, "Idempotency-Key must appear once"
+    value = values[0].strip()
+    if re.fullmatch(r"[A-Za-z0-9._~-]{1,128}", value) is None:
+        return None, "Idempotency-Key is malformed"
+    return value, None
+
+def run_idempotent_dispatch(key):
+    """Run once per key during the replay window; return status and response."""
+    key_hash = hashlib.sha256(key.encode("ascii")).hexdigest()
+    now = int(time.time())
+    with _dispatch_idempotency_lock:
+        con = _dispatch_state_con()
+        try:
+            con.execute("BEGIN IMMEDIATE")
+            con.execute(
+                "DELETE FROM dispatch_idempotency WHERE expires_at <= ?",
+                (now,))
+            row = con.execute(
+                "SELECT expires_at, response_status, response_json"
+                " FROM dispatch_idempotency WHERE key_hash = ?",
+                (key_hash,)).fetchone()
+            if row is not None:
+                con.commit()
+                if row["response_json"] is None:
+                    return 409, {
+                        "ok": False,
+                    "error": ("a dispatch with this key has started; "
+                              "its result is not available"),
+                        "idempotent_replay": True,
+                    }
+                response = json.loads(row["response_json"])
+                response["idempotent_replay"] = True
+                return row["response_status"], response
+            con.execute(
+                "INSERT INTO dispatch_idempotency"
+                " (key_hash, expires_at, response_status, response_json)"
+                " VALUES (?, ?, NULL, NULL)",
+                (key_hash, now + DISPATCH_IDEMPOTENCY_WINDOW_SECONDS))
+            con.commit()
+        finally:
+            con.close()
+
+    try:
+        result = subprocess.run(
+            "hermes kanban dispatch", shell=True, capture_output=True,
+            text=True, timeout=90)
+        response_status = 200
+        response = {
+            "ok": result.returncode == 0,
+            "output": (result.stdout or result.stderr or "")[-400:],
+            "idempotent_replay": False,
+        }
+    except Exception as error:
+        response_status = 500
+        response = {"ok": False, "error": str(error),
+                    "idempotent_replay": False}
+
+    with _dispatch_idempotency_lock:
+        con = _dispatch_state_con()
+        try:
+            con.execute(
+                "UPDATE dispatch_idempotency SET response_status = ?,"
+                " response_json = ? WHERE key_hash = ?",
+                (response_status, json.dumps(response, separators=(",", ":")),
+                 key_hash))
+            con.commit()
+        finally:
+            con.close()
+    return response_status, response
 
 def _b64url_bytes(value):
     """Decoded bytes of a base64url string, or None when malformed."""
@@ -1632,7 +1722,9 @@ class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def _cors(self):
         self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Headers", "X-Bridge-Token, Content-Type, Last-Event-ID")
+        self.send_header(
+            "Access-Control-Allow-Headers",
+            "X-Bridge-Token, Content-Type, Last-Event-ID, Idempotency-Key")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Max-Age", "86400")
     def do_OPTIONS(self):
@@ -2109,6 +2201,12 @@ class H(BaseHTTPRequestHandler):
         if not self._auth(q):
             return self._json({"ok": False, "error": "unauthorized"}, 401)
         if u.path == "/api/dispatch":
+            key, error = dispatch_idempotency_key(self.headers)
+            if error:
+                return self._json({"ok": False, "error": error}, 400)
+            if key is not None:
+                status, response = run_idempotent_dispatch(key)
+                return self._json(response, status)
             try:
                 r = subprocess.run("hermes kanban dispatch", shell=True, capture_output=True, text=True, timeout=90)
                 self._json({"ok": r.returncode == 0, "output": (r.stdout or r.stderr or "")[-400:]})
