@@ -242,6 +242,27 @@ function countValue(value: unknown): number {
     : 0;
 }
 
+function mapAgentState(value: unknown): HermesAgent['agentState'] {
+  switch (nonEmptyString(value)?.toLowerCase()) {
+    case 'working': return 'working';
+    case 'blocked': return 'blocked';
+    case 'idle': return 'idle';
+    default: return undefined;
+  }
+}
+
+function mapRecentAgentTask(value: unknown): HermesAgent['recentTask'] {
+  if (value === null) return null;
+  if (!isRecord(value)) return undefined;
+  const id = nonEmptyString(value.id);
+  if (!id) return undefined;
+  const rawStatus = nonEmptyString(value.status)?.toLowerCase();
+  const status = rawStatus && requestStatuses.includes(rawStatus as HermesRequestStatus)
+    ? rawStatus as HermesRequestStatus
+    : null;
+  return { id, status };
+}
+
 function readIdList(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   return value.flatMap((item) => {
@@ -833,12 +854,20 @@ export class DesktopAdapter implements HermesAdapter, DesktopWriteAdapter {
       const profile = isRecord(agent.profile) ? agent.profile : {};
       const name = displayValue(agent.profile) ?? nonEmptyString(agent.name) ?? 'unknown';
       const runningRequest = this.requests.find((request) => request.assignee === name && request.status === 'running');
+      const agentState = mapAgentState(agent.state);
+      const recentTask = mapRecentAgentTask(agent.recent_task);
+      const idleSince = agentState === 'idle' && agent.idle_since !== undefined
+        ? timestampString(agent.idle_since) ?? null
+        : undefined;
       return {
         name,
         role: nonEmptyString(profile.role) ?? nonEmptyString(profile.title) ?? 'Agent',
         description: nonEmptyString(profile.description) ?? 'Profile provided by your agent connection.',
         availability: runningRequest ? 'busy' : 'available',
         currentRequestId: runningRequest?.id ?? null,
+        ...(agentState ? { agentState } : {}),
+        ...(recentTask !== undefined ? { recentTask } : {}),
+        ...(idleSince !== undefined ? { idleSince } : {}),
         runCount: countValue(agent.runs),
         doneCount: countValue(agent.done),
         failedCount: countValue(agent.failed),

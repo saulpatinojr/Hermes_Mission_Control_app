@@ -645,6 +645,7 @@ describe('DesktopAdapter task detail endpoints', () => {
       jsonResponse({ ok: true, agents: [{
         profile: { name: 'editor', role: 'Editorial review', description: 'Checks drafts.' },
         runs: 12, done: 9, failed: 1, last_active: '2026-12-08T10:06:00.000Z',
+        state: 'blocked', recent_task: { id: 'req-1', status: 'blocked' },
       }] }),
     ];
     const fetchMock = stubFetch(async () => responses.shift() ?? jsonResponse({}));
@@ -678,7 +679,35 @@ describe('DesktopAdapter task detail endpoints', () => {
     expect(agents).toMatchObject([{
       name: 'editor', role: 'Editorial review', description: 'Checks drafts.',
       runCount: 12, doneCount: 9, failedCount: 1, lastActive: '2026-12-08T10:06:00.000Z',
+      agentState: 'blocked', recentTask: { id: 'req-1', status: 'blocked' },
     }]);
+  });
+
+  it('maps idle activity fields and leaves missing fields absent for older bridges', async () => {
+    stubFetch(async () => jsonResponse({ ok: true, agents: [
+      {
+        profile: 'finished-agent', runs: 2, done: 2, failed: 0,
+        last_active: '2026-12-08T10:06:00.000Z',
+        state: 'idle', idle_since: '2026-12-08T10:06:00.000Z',
+        recent_task: { id: 'req-finished', status: 'done' },
+      },
+      {
+        profile: 'older-bridge-agent', runs: 1, done: 0, failed: 0,
+        last_active: '2026-12-08T09:00:00.000Z',
+      },
+    ] }));
+    const agents = await createAdapter().listAgents();
+    const finished = agents.find((agent) => agent.name === 'finished-agent');
+    const older = agents.find((agent) => agent.name === 'older-bridge-agent');
+
+    expect(finished).toMatchObject({
+      agentState: 'idle',
+      idleSince: '2026-12-08T10:06:00.000Z',
+      recentTask: { id: 'req-finished', status: 'done' },
+    });
+    expect(older?.agentState).toBeUndefined();
+    expect(older?.recentTask).toBeUndefined();
+    expect(older?.idleSince).toBeUndefined();
   });
 
   it('returns null for a missing task and preserves HTTP 401/404 errors on collection endpoints', async () => {

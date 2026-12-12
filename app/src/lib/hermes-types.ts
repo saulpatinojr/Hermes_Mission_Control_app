@@ -52,6 +52,9 @@ export type HermesAgent = {
   description: string;
   availability: 'available' | 'busy' | 'offline';
   currentRequestId: string | null;
+  agentState?: 'working' | 'blocked' | 'idle';
+  recentTask?: { id: string; status: HermesRequestStatus | null } | null;
+  idleSince?: string | null;
   runCount?: number;
   doneCount?: number;
   failedCount?: number;

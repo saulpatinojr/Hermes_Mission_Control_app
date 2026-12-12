@@ -33,7 +33,7 @@ import {
   buildPushEnvironmentInput, classifyPushEnvironment, runPushSubscribe, runPushUnsubscribe, type PushUiState,
 } from './lib/push';
 import {
-  activityTypeLabel, agentAvailabilityLabel, cleanDocumentFilename, connectionStatusLabel, feedStatusLabel, notificationTypeLabel,
+  activityTypeLabel, agentStateLabel, cleanDocumentFilename, connectionStatusLabel, feedStatusLabel, notificationTypeLabel,
   runStatusLabel, taskStatusLabel,
 } from './lib/plain-language';
 
@@ -827,19 +827,37 @@ function AgentsPage({ agents, requests, capabilities, source }: {
       <div className="agent-grid">
         {agents.map((agent) => {
           const assignment = agent.currentRequestId ? requests.find((request) => request.id === agent.currentRequestId) : null;
+          const recentTaskRequest = agent.recentTask ? requests.find((request) => request.id === agent.recentTask?.id) : null;
           const activity = requests.filter((request) => request.assignee === agent.name);
           const visibleRuns = agent.runCount ?? activity.reduce((total, request) => total + request.runs.length, 0);
           const completedTasks = agent.doneCount ?? activity.filter((request) => request.status === 'done').length;
           const failedRuns = agent.failedCount ?? activity.reduce((total, request) => total + request.runs.filter((run) => run.status === 'failed').length, 0);
+          const activitySince = agent.agentState === 'idle' && agent.idleSince
+            ? agent.idleSince
+            : agent.lastActive;
+          const activitySinceLabel = agent.agentState === 'idle' && agent.idleSince
+            ? 'Idle since'
+            : 'Last recorded activity';
           return <article className="agent-card" key={agent.name} data-testid={`agent-card-${agent.name}`}>
             <div className="agent-card-head"><div className="agent-icon"><Bot size={17} /></div><div><h3>{agent.name}</h3><div className="agent-role">{agent.role}</div></div></div>
             <p className="agent-desc">{agent.description}</p>
-            <div className={`availability ${agent.availability === 'busy' ? 'busy' : ''}`} data-testid={`agent-availability-${agent.name}`}><span className="status-dot" />{agentAvailabilityLabel(agent.availability)} · {source === 'demo' ? 'DEMO' : 'FROM TASKS'}</div>
+            <div className={`availability ${agent.agentState === 'working' || agent.agentState === 'blocked' ? 'busy' : ''}`} style={!agent.agentState ? { color: '#a0a8af', borderColor: '#414a52', background: '#22282e' } : undefined} data-testid={`agent-availability-${agent.name}`}><span className="status-dot" />{agentStateLabel(agent.agentState)} · {source === 'demo' ? 'DEMO' : 'FROM TASKS'}</div>
             <div style={{ marginTop: 15 }}>
               <div className="key-value"><span>Current task</span><span>{assignment ? <Link href={`/requests/${assignment.id}`} style={{ color: '#e8b66f', textDecoration: 'none' }} data-testid={`agent-assignment-${agent.name}`}>{assignment.title}</Link> : 'None'}</span></div>
+              <div className="key-value"><span>Most recent task</span><span data-testid={`agent-recent-task-${agent.name}`}>
+                {agent.recentTask === undefined
+                  ? 'Not reported'
+                  : agent.recentTask === null
+                    ? 'No recent task recorded'
+                    : <>
+                        {recentTaskRequest && <Link href={`/requests/${recentTaskRequest.id}`} style={{ color: '#e8b66f', textDecoration: 'none' }}>{recentTaskRequest.title}</Link>}
+                        {recentTaskRequest ? ' · ' : ''}
+                        {agent.recentTask.status ? taskStatusLabel(agent.recentTask.status) : 'Status not recorded'}
+                      </>}
+              </span></div>
               <div className="key-value"><span>Tasks</span><span data-testid={`agent-activity-${agent.name}`}>{capabilities.agents.activity ? `${activity.length} task${activity.length === 1 ? '' : 's'}` : 'Unavailable'}</span></div>
               <div className="key-value"><span>Work sessions · finished · failed</span><span data-testid={`agent-run-stats-${agent.name}`}>{capabilities.agents.activity ? `${visibleRuns} · ${completedTasks} · ${failedRuns}` : 'Unavailable'}</span></div>
-              <div className="key-value"><span>Last recorded activity</span><span data-testid={`agent-last-active-${agent.name}`}>{capabilities.agents.activity && agent.lastActive ? formatDate(agent.lastActive) : capabilities.agents.activity ? 'Not recorded' : 'Unavailable'}</span></div>
+              <div className="key-value"><span>{activitySinceLabel}</span><span data-testid={`agent-last-active-${agent.name}`}>{capabilities.agents.activity && activitySince ? formatDate(activitySince) : capabilities.agents.activity ? 'Not recorded' : 'Unavailable'}</span></div>
               {activity.slice(0, 2).map((request) => <div className="key-value" key={request.id}><span>{request.title}</span><span><StatusBadge status={request.status} testId={`agent-activity-status-${request.id}`} /></span></div>)}
             </div>
           </article>;

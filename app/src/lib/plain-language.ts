@@ -89,6 +89,15 @@ export function agentAvailabilityLabel(status: string): string {
   }
 }
 
+export function agentStateLabel(state: string | null | undefined): string {
+  switch (state) {
+    case 'working': return 'Working';
+    case 'blocked': return 'Blocked';
+    case 'idle': return 'Idle';
+    default: return 'Not reported';
+  }
+}
+
 export function activityTypeLabel(type: string): string {
   const normalized = type.trim().toLocaleLowerCase().replace(/[\s.-]+/g, '_');
   switch (normalized) {

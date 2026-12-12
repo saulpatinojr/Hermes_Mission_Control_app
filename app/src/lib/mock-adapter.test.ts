@@ -89,6 +89,13 @@ describe('MockAdapter', () => {
       runCount: 1,
       failedCount: 0,
       lastActive: expect.any(String),
+      agentState: 'working',
+      recentTask: { id: 'req-editor', status: 'running' },
+    });
+    expect(agents.find((agent) => agent.name === 'writer')).toMatchObject({
+      agentState: 'idle',
+      idleSince: '2025-02-18T11:42:00.000Z',
+      recentTask: { id: 'req-writer', status: 'done' },
     });
   });
 

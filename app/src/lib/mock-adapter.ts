@@ -153,12 +153,31 @@ export class MockAdapter implements HermesAdapter, HermesDemoActions {
         .filter(Boolean)
         .sort()
         .at(-1) ?? null;
+      const latestRun = [...runs].sort((left, right) =>
+        Date.parse(right.finishedAt ?? right.startedAt) - Date.parse(left.finishedAt ?? left.startedAt),
+      )[0];
+      const recentRequest = latestRun
+        ? assigned.find((request) => request.id === latestRun.requestId)
+        : undefined;
+      const agentState = runs.some((run) => run.status === 'running')
+        ? 'working'
+        : recentRequest?.status === 'blocked'
+          ? 'blocked'
+          : latestRun
+            ? 'idle'
+            : undefined;
+      const latestRunActivity = latestRun?.finishedAt ?? latestRun?.startedAt;
       return {
         ...agent,
         runCount: runs.length,
         doneCount: assigned.filter((request) => request.status === 'done').length,
         failedCount: runs.filter((run) => run.status === 'failed').length,
         lastActive,
+        ...(agentState ? { agentState } : {}),
+        ...(recentRequest ? { recentTask: { id: recentRequest.id, status: recentRequest.status } } : {}),
+        ...(agentState === 'idle' && latestRunActivity === lastActive
+          ? { idleSince: lastActive }
+          : {}),
       };
     }));
   }

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   activityTypeLabel,
   agentAvailabilityLabel,
+  agentStateLabel,
   cleanDocumentFilename,
   connectionStatusLabel,
   deriveDocumentTitle,
@@ -49,6 +50,10 @@ describe('plain-language labels', () => {
     expect(runStatusLabel('succeeded')).toBe('Finished');
     expect(notificationTypeLabel('approval-required')).toBe('Needs your review');
     expect(agentAvailabilityLabel('busy')).toBe('Working');
+    expect(agentStateLabel('working')).toBe('Working');
+    expect(agentStateLabel('blocked')).toBe('Blocked');
+    expect(agentStateLabel('idle')).toBe('Idle');
+    expect(agentStateLabel(undefined)).toBe('Not reported');
     expect(documentStatusLabel('approved')).toBe('Approved');
     const firstLevelLabels = [
       connectionStatusLabel('live'),
