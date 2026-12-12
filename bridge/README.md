@@ -91,8 +91,24 @@ Each plan has the native app's top-level `agent_id`, `event_kind`, and
 in. The serialized payload is capped at 3,000 bytes. Interruption is normal;
 only an approval alert with that registration's separate time-sensitive
 choice enabled uses the time-sensitive level. A planned item keeps its
-destination separate from the serialized notification payload. The core does
-not log destinations or payloads and has no transport implementation.
+destination separate from the serialized notification payload.
+
+`NativePushDeliveryHandler(planner, transport)` handles one plan only when
+explicitly called. The injected `transport.send(plan)` returns a
+`TransportResult` with `success`, `transient_failure`, `dead_registration`, or
+`permanent_failure`. The handler makes at most three immediate attempts in
+that call, records each attempt and its final status in bridge-owned state,
+and never saves the payload for a later retry. A repeated call returns the
+saved status without invoking the transport again, including `in_progress` if
+an earlier invocation stopped before recording its result. A dead registration
+is removed from the registration table. The outcome table stores only a hashed
+registration key, event id and kind, status, and attempt count. It never stores
+device tokens or payload contents, and the handler does not log them.
+
+The bridge does not call this handler from startup or request handling. Any
+injected transport must return promptly; this layer does not schedule work,
+wait between retries, or call an Apple service. A recorded `sent` status means
+the injected transport reported success, not that a device displayed it.
 
 For dispatch, `Idempotency-Key` must contain 1–128 letters, digits, periods,
 underscores, tildes, or hyphens. The bridge checks authorization before

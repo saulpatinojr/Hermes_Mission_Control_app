@@ -6,8 +6,17 @@ import os
 import sqlite3
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
 
-from native_push_sender import MAX_PAYLOAD_BYTES, NativePushPlanner
+from native_push_sender import (
+    MAX_DELIVERY_ATTEMPTS,
+    MAX_PAYLOAD_BYTES,
+    DeliveryOutcome,
+    NativePushDeliveryHandler,
+    NativePushPlanner,
+    TransportResult,
+)
 
 
 _PREFERENCES = {
@@ -38,11 +47,15 @@ def event(event_id, event_type="completed", **overrides):
 class FakeTransport:
     """Captures plans in tests; it performs no network operation."""
 
-    def __init__(self):
+    def __init__(self, results=None):
         self.plans = []
+        self.results = list(results or [])
 
     def send(self, plan):
         self.plans.append(plan)
+        if self.results:
+            return self.results.pop(0)
+        return TransportResult("success")
 
 
 class NativePushSenderProbe(unittest.TestCase):
@@ -107,12 +120,8 @@ class NativePushSenderProbe(unittest.TestCase):
         ]
 
         plans = self.planner.plan_batch(events, current_head_event_id=21)
-        transport = FakeTransport()
-        for plan in plans:
-            transport.send(plan)
-
         self.assertEqual(
-            [(plan.event_id, plan.payload["event_kind"]) for plan in transport.plans],
+            [(plan.event_id, plan.payload["event_kind"]) for plan in plans],
             [
                 (11, "finished"),
                 (12, "stuck"),
@@ -124,6 +133,51 @@ class NativePushSenderProbe(unittest.TestCase):
             ],
         )
         self.assertTrue(all(plan.payload["aps"]["mutable-content"] == 1 for plan in plans))
+
+    def make_plan(self, event_id=1):
+        self.add_registration()
+        self.planner.plan_batch([], current_head_event_id=event_id - 1)
+        return self.planner.plan_batch(
+            [event(event_id)], current_head_event_id=event_id
+        )[0]
+
+    def recorded_delivery(self, event_id=1):
+        con = sqlite3.connect(self.database)
+        try:
+            return con.execute(
+                "SELECT event_kind, status, attempt_count "
+                "FROM native_push_delivery_outcomes WHERE event_id = ?",
+                (event_id,),
+            ).fetchone()
+        finally:
+            con.close()
+
+    def assert_replay_is_suppressed(self, event_id=1):
+        restarted = NativePushPlanner(self.database, self.kanban_database)
+        self.assertEqual(
+            restarted.plan_batch(
+                [event(event_id)], current_head_event_id=event_id
+            ),
+            [],
+        )
+
+    def test_planning_alone_does_not_invoke_a_transport(self):
+        self.add_registration()
+        fake = FakeTransport()
+        self.planner.plan_batch([], current_head_event_id=0)
+        plan = self.planner.plan_batch(
+            [event(1)], current_head_event_id=1
+        )[0]
+        self.assertEqual(fake.plans, [])
+        self.assertEqual(plan.event_id, 1)
+        con = sqlite3.connect(self.database)
+        try:
+            self.assertIsNone(con.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+                "AND name = 'native_push_delivery_outcomes'"
+            ).fetchone())
+        finally:
+            con.close()
 
     def test_first_run_starts_at_current_head_and_skips_history(self):
         self.add_registration()
@@ -323,6 +377,139 @@ class NativePushSenderProbe(unittest.TestCase):
     def test_planner_rejects_the_kanban_database_as_its_state_store(self):
         with self.assertRaises(ValueError):
             NativePushPlanner(self.database, self.database)
+
+    def test_success_is_recorded_once_and_replay_does_not_send_again(self):
+        plan = self.make_plan()
+        transport = FakeTransport([
+            TransportResult("transient_failure"),
+            TransportResult("success"),
+        ])
+        handler = NativePushDeliveryHandler(self.planner, transport)
+
+        result = handler.deliver(plan)
+        self.assertEqual(result, DeliveryOutcome("sent", 2))
+        self.assertEqual(len(transport.plans), 2)
+        self.assertEqual(self.recorded_delivery(), ("finished", "sent", 2))
+        con = sqlite3.connect(self.database)
+        try:
+            self.assertEqual(
+                con.execute(
+                    "SELECT COUNT(*) FROM native_push_delivery_outcomes "
+                    "WHERE event_id = 1"
+                ).fetchone()[0],
+                1,
+            )
+        finally:
+            con.close()
+
+        restarted_handler = NativePushDeliveryHandler(
+            NativePushPlanner(self.database, self.kanban_database),
+            transport,
+        )
+        self.assertEqual(
+            restarted_handler.deliver(plan),
+            DeliveryOutcome("sent", 2),
+        )
+        self.assertEqual(len(transport.plans), 2)
+        self.assert_replay_is_suppressed()
+
+    def test_transient_failure_stops_at_attempt_bound_and_is_not_retried_later(self):
+        plan = self.make_plan()
+        transport = FakeTransport([
+            TransportResult("transient_failure")
+            for _ in range(MAX_DELIVERY_ATTEMPTS + 2)
+        ])
+        handler = NativePushDeliveryHandler(self.planner, transport)
+
+        result = handler.deliver(plan)
+        self.assertEqual(
+            result,
+            DeliveryOutcome("transient_exhausted", MAX_DELIVERY_ATTEMPTS),
+        )
+        self.assertEqual(len(transport.plans), MAX_DELIVERY_ATTEMPTS)
+        self.assertEqual(
+            self.recorded_delivery(),
+            ("finished", "transient_exhausted", MAX_DELIVERY_ATTEMPTS),
+        )
+        restarted_handler = NativePushDeliveryHandler(
+            NativePushPlanner(self.database, self.kanban_database),
+            transport,
+        )
+        self.assertEqual(
+            restarted_handler.deliver(plan),
+            DeliveryOutcome("transient_exhausted", MAX_DELIVERY_ATTEMPTS),
+        )
+        self.assertEqual(len(transport.plans), MAX_DELIVERY_ATTEMPTS)
+        self.assert_replay_is_suppressed()
+
+    def test_dead_registration_is_pruned_and_never_planned_again(self):
+        plan = self.make_plan()
+        transport = FakeTransport([TransportResult("dead_registration")])
+        handler = NativePushDeliveryHandler(self.planner, transport)
+
+        self.assertEqual(
+            handler.deliver(plan),
+            DeliveryOutcome("dead_registration", 1),
+        )
+        self.assertEqual(self.recorded_delivery(), ("finished", "dead_registration", 1))
+        con = sqlite3.connect(self.database)
+        try:
+            self.assertEqual(
+                con.execute(
+                    "SELECT COUNT(*) FROM native_push_subscriptions"
+                ).fetchone()[0],
+                0,
+            )
+        finally:
+            con.close()
+
+        self.assert_replay_is_suppressed()
+        restarted = NativePushPlanner(self.database, self.kanban_database)
+        self.assertEqual(
+            restarted.plan_batch(
+                [event(2)], current_head_event_id=2
+            ),
+            [],
+        )
+
+    def test_permanent_failure_record_has_no_token_or_payload_data(self):
+        plan = self.make_plan()
+        transport = FakeTransport([TransportResult("permanent_failure")])
+        handler = NativePushDeliveryHandler(self.planner, transport)
+        stdout, stderr = StringIO(), StringIO()
+
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            result = handler.deliver(plan)
+
+        self.assertEqual(result, DeliveryOutcome("permanent_failure", 1))
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertEqual(stderr.getvalue(), "")
+        self.assertEqual(self.recorded_delivery(), ("finished", "permanent_failure", 1))
+        con = sqlite3.connect(self.database)
+        try:
+            columns = {
+                row[1] for row in con.execute(
+                    "PRAGMA table_info(native_push_delivery_outcomes)"
+                )
+            }
+            self.assertEqual(
+                columns,
+                {
+                    "registration_key",
+                    "event_id",
+                    "event_kind",
+                    "status",
+                    "attempt_count",
+                },
+            )
+            stored_values = repr(con.execute(
+                "SELECT * FROM native_push_delivery_outcomes"
+            ).fetchall())
+            self.assertNotIn(_DUMMY_DEVICE_TOKEN, stored_values)
+            self.assertNotIn("Sample task title", stored_values)
+        finally:
+            con.close()
+        self.assert_replay_is_suppressed()
 
 
 if __name__ == "__main__":

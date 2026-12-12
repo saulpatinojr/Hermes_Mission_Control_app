@@ -14,8 +14,15 @@ from dataclasses import dataclass, field
 
 
 MAX_PAYLOAD_BYTES = 3000
+MAX_DELIVERY_ATTEMPTS = 3
 _MAX_SQLITE_INTEGER = (1 << 63) - 1
 SENDER_ID = "native-notification-planner-v1"
+_TRANSPORT_OUTCOMES = {
+    "success",
+    "transient_failure",
+    "dead_registration",
+    "permanent_failure",
+}
 _PREFERENCES = {
     "finished", "stuck", "needs_approval", "failed",
     "time_sensitive_approval",
@@ -55,6 +62,19 @@ class PlannedNativeNotification:
     topic: str
     payload: dict
     payload_json: bytes = field(repr=False)
+
+
+@dataclass(frozen=True)
+class TransportResult:
+    """Outcome returned by an injected transport; contains no response detail."""
+
+    status: str
+
+
+@dataclass(frozen=True)
+class DeliveryOutcome:
+    status: str
+    attempts: int
 
 
 def _event_id(value):
@@ -385,3 +405,148 @@ class NativePushPlanner:
             raise
         finally:
             con.close()
+
+
+class NativePushDeliveryHandler:
+    """Deliver one existing plan through an injected, prompt-returning transport."""
+
+    def __init__(self, planner, transport):
+        if not isinstance(planner, NativePushPlanner):
+            raise TypeError("planner must be a NativePushPlanner")
+        if not callable(getattr(transport, "send", None)):
+            raise TypeError("transport must provide send(plan)")
+        self.planner = planner
+        self.transport = transport
+
+    def _connect(self):
+        con = self.planner._connect()
+        con.execute(
+            "CREATE TABLE IF NOT EXISTS native_push_delivery_outcomes ("
+            " registration_key TEXT NOT NULL,"
+            " event_id INTEGER NOT NULL CHECK(event_id > 0),"
+            " event_kind TEXT NOT NULL,"
+            " status TEXT NOT NULL CHECK(status IN "
+            " ('in_progress', 'sent', 'transient_exhausted',"
+            "  'dead_registration', 'permanent_failure')),"
+            " attempt_count INTEGER NOT NULL CHECK(attempt_count >= 0),"
+            " PRIMARY KEY(registration_key, event_id))"
+        )
+        con.commit()
+        return con
+
+    @staticmethod
+    def _plan_identity(plan):
+        if not isinstance(plan, PlannedNativeNotification):
+            raise TypeError("plan must be a PlannedNativeNotification")
+        kind = plan.payload.get("event_kind") if isinstance(plan.payload, dict) else None
+        if kind not in _COPY or _event_id(plan.event_id) is None:
+            raise ValueError("plan identity is invalid")
+        registration_key = _registration_key(
+            plan.device_token, plan.platform, plan.topic
+        )
+        return registration_key, plan.event_id, kind
+
+    def _claim(self, plan):
+        registration_key, event_id, kind = self._plan_identity(plan)
+        con = self._connect()
+        try:
+            con.execute("BEGIN IMMEDIATE")
+            existing = con.execute(
+                "SELECT status, attempt_count FROM native_push_delivery_outcomes "
+                "WHERE registration_key = ? AND event_id = ?",
+                (registration_key, event_id),
+            ).fetchone()
+            if existing is not None:
+                con.commit()
+                return DeliveryOutcome(existing["status"], existing["attempt_count"])
+            con.execute(
+                "INSERT INTO native_push_delivery_outcomes"
+                " (registration_key, event_id, event_kind, status, attempt_count)"
+                " VALUES (?, ?, ?, 'in_progress', 0)",
+                (registration_key, event_id, kind),
+            )
+            con.commit()
+            return None
+        except Exception:
+            con.rollback()
+            raise
+        finally:
+            con.close()
+
+    def _record_attempt(self, plan, attempt):
+        registration_key, event_id, _ = self._plan_identity(plan)
+        con = self._connect()
+        try:
+            con.execute("BEGIN IMMEDIATE")
+            updated = con.execute(
+                "UPDATE native_push_delivery_outcomes SET attempt_count = ? "
+                "WHERE registration_key = ? AND event_id = ? "
+                "AND status = 'in_progress' AND attempt_count < ?",
+                (attempt, registration_key, event_id, MAX_DELIVERY_ATTEMPTS),
+            )
+            if updated.rowcount != 1:
+                raise RuntimeError("delivery attempt could not be recorded")
+            con.commit()
+        except Exception:
+            con.rollback()
+            raise
+        finally:
+            con.close()
+
+    def _finish(self, plan, status, attempts):
+        registration_key, event_id, _ = self._plan_identity(plan)
+        con = self._connect()
+        try:
+            con.execute("BEGIN IMMEDIATE")
+            updated = con.execute(
+                "UPDATE native_push_delivery_outcomes SET status = ?, "
+                "attempt_count = ? WHERE registration_key = ? AND event_id = ? "
+                "AND status = 'in_progress'",
+                (status, attempts, registration_key, event_id),
+            )
+            if updated.rowcount != 1:
+                raise RuntimeError("delivery outcome could not be recorded")
+            if status == "dead_registration":
+                con.execute(
+                    "DELETE FROM native_push_subscriptions "
+                    "WHERE device_token = ? AND platform = ? AND topic = ?",
+                    (plan.device_token, plan.platform, plan.topic),
+                )
+            con.commit()
+            return DeliveryOutcome(status, attempts)
+        except Exception:
+            con.rollback()
+            raise
+        finally:
+            con.close()
+
+    def deliver(self, plan):
+        """Invoke the injected transport at most three times, only in this call."""
+        existing = self._claim(plan)
+        if existing is not None:
+            return existing
+
+        for attempt in range(1, MAX_DELIVERY_ATTEMPTS + 1):
+            self._record_attempt(plan, attempt)
+            try:
+                result = self.transport.send(plan)
+            except Exception:
+                result = TransportResult("permanent_failure")
+
+            transport_status = (
+                result.status
+                if isinstance(result, TransportResult)
+                and isinstance(result.status, str)
+                and result.status in _TRANSPORT_OUTCOMES
+                else "permanent_failure"
+            )
+            if transport_status == "success":
+                return self._finish(plan, "sent", attempt)
+            if transport_status == "dead_registration":
+                return self._finish(plan, "dead_registration", attempt)
+            if transport_status == "permanent_failure":
+                return self._finish(plan, "permanent_failure", attempt)
+            if attempt == MAX_DELIVERY_ATTEMPTS:
+                return self._finish(plan, "transient_exhausted", attempt)
+
+        raise RuntimeError("delivery ended without a recorded outcome")
