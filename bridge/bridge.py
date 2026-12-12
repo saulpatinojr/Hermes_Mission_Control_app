@@ -5,6 +5,9 @@ from urllib.parse import urlparse, parse_qs, unquote
 HOME = os.path.expandvars(r"%LOCALAPPDATA%\hermes")
 DB = os.environ.get("BRIDGE_DB", "").strip() or os.path.join(HOME, "kanban.db")
 TOKEN = os.environ.get("BRIDGE_TOKEN", "")
+# 1 MiB leaves ample room for long task/comment text and JSON overhead while
+# keeping ordinary write requests far below an unbounded read.
+MAX_JSON_BODY_BYTES = 1_048_576
 try:
     PORT = int(os.environ.get("BRIDGE_PORT", "").strip() or 8791)
 except ValueError:
@@ -1084,6 +1087,15 @@ import hashlib as _hashlib
 import hmac as _hmac
 from collections import deque as _deque
 
+def _token_matches(got):
+    """Require a configured token and compare its bytes without timing leaks."""
+    if not TOKEN or not isinstance(got, str):
+        return False
+    try:
+        return _hmac.compare_digest(got.encode("utf-8"), TOKEN.encode("utf-8"))
+    except UnicodeEncodeError:
+        return False
+
 def _spine_env_int(name, default, lo, hi):
     try:
         return max(lo, min(hi, int(os.environ.get(name, "").strip() or default)))
@@ -1771,7 +1783,7 @@ class H(BaseHTTPRequestHandler):
         self.end_headers()
     def _auth(self, q):
         got = q.get("token", [""])[0] or self.headers.get("X-Bridge-Token") or ""
-        ok = got == TOKEN
+        ok = _token_matches(got)
         if not ok:
             print(f"AUTH FAIL got_len={len(got)} want_len={len(TOKEN)}", flush=True)
         return ok
@@ -1783,8 +1795,7 @@ class H(BaseHTTPRequestHandler):
                 400)
             return False
         got = self.headers.get("X-Bridge-Token") or ""
-        if not TOKEN or not got.isascii() \
-                or not _hmac.compare_digest(got, TOKEN):
+        if not _token_matches(got):
             self._json({"ok": False, "error": "unauthorized"}, 401)
             return False
         return True
@@ -1807,7 +1818,7 @@ class H(BaseHTTPRequestHandler):
                  "error": "spine routes take the token in the "
                           "X-Bridge-Token header, never in the URL"}, 400)
         got = self.headers.get("X-Bridge-Token") or ""
-        if not TOKEN or not _hmac.compare_digest(got, TOKEN):
+        if not _token_matches(got):
             return self._json({"ok": False, "error": "unauthorized"}, 401)
         SPINE.ensure_started()
         SPINE.poll_once()
@@ -1935,7 +1946,7 @@ class H(BaseHTTPRequestHandler):
                               "X-Bridge-Token header, never in the URL"},
                     400)
             got = self.headers.get("X-Bridge-Token") or ""
-            if not TOKEN or not _hmac.compare_digest(got, TOKEN):
+            if not _token_matches(got):
                 return self._json({"ok": False, "error": "unauthorized"},
                                   401)
             if u.path == "/api/pressure":
@@ -2045,7 +2056,9 @@ class H(BaseHTTPRequestHandler):
         try:
             n = int(self.headers.get("Content-Length") or 0)
         except ValueError:
-            n = 0
+            return None
+        if n < 0 or n > MAX_JSON_BODY_BYTES:
+            return None
         raw = self.rfile.read(n) if n > 0 else b""
         if not raw:
             return {}

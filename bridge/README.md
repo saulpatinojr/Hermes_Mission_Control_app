@@ -118,17 +118,24 @@ replay state to the kanban database.
 
 ## Auth model
 
-- One shared token (Phase 0 model; hardening is designed in S1-04 and gated
-  by decision D-02).
-- The token is supplied to the process as the `BRIDGE_TOKEN` environment
-  variable. It is never stored in this repo.
-- Accepted forms, in precedence order: `?token=<token>` query parameter,
-  then the `X-Bridge-Token` header. The Mission Control app uses the header
-  only; the query form exists for the spike page.
-- `/api/push/subscription` is header-only and rejects query-string tokens.
-- Failures return `401 {"ok": false, "error": "unauthorized"}` and log only
-  the lengths of the presented and expected tokens — never their values.
-- `GET /api/health` is the single public route (see table).
+- The bridge requires a non-empty `BRIDGE_TOKEN` from its environment. If it
+  is unset or empty, every protected route refuses the request, even when the
+  caller also sends an empty token.
+- Existing protected routes accept `?token=` or the `X-Bridge-Token` header,
+  with the query value taking precedence. The native push, spine, and Argon
+  routes stay header-only and reject URL tokens.
+- A bad token keeps the existing `401 {"ok": false, "error": "unauthorized"}`
+  response. Logs may show only token lengths, never token values.
+- `GET /api/health` remains public.
+
+## Request body limit
+
+JSON write routes read at most 1,048,576 bytes (1 MiB). That leaves ample room
+for long task and comment text plus JSON overhead, while rejecting unusually
+large bodies. An over-limit, negative, or malformed `Content-Length` returns
+the existing `400` invalid-body response without reading the body. If the
+header is missing, the bridge treats the body as empty and the route applies
+its usual field checks.
 
 ## CORS
 

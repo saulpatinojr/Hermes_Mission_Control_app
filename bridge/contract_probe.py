@@ -39,6 +39,7 @@ Usage: BRIDGE_TOKEN=<token> python3 contract_probe.py [base_url]
 Exits 0 when every assertion passes, 1 otherwise. Standard library only.
 """
 import hashlib
+import http.client
 import json
 import os
 import sqlite3
@@ -46,6 +47,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from urllib.parse import urlsplit
 
 BASE = (sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8791").rstrip("/")
 TOKEN = os.environ.get("BRIDGE_TOKEN", "")
@@ -78,6 +80,26 @@ def req(method, path, token=None, body=None, headers=None):
             return resp.status, resp.headers, resp.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
         return e.code, e.headers, e.read().decode("utf-8", "replace")
+
+
+def raw_content_length_request(value):
+    """Send no body, so an over-cap read must return promptly instead of waiting."""
+    target = urlsplit(BASE)
+    connection = http.client.HTTPConnection(
+        target.hostname, target.port, timeout=2)
+    try:
+        connection.putrequest("POST", "/api/tasks")
+        connection.putheader("X-Bridge-Token", TOKEN)
+        connection.putheader("Content-Type", "application/json")
+        connection.putheader("Content-Length", str(value))
+        connection.endheaders()
+        response = connection.getresponse()
+        body = response.read().decode("utf-8", "replace")
+        return response.status, body
+    except (OSError, TimeoutError):
+        return None, ""
+    finally:
+        connection.close()
 
 
 def board_tasks(token):
@@ -120,6 +142,26 @@ data = json.loads(body) if body else {}
 check("board with token is 200", status == 200, f"got {status}")
 check("board body has tasks + status_order",
       isinstance(data.get("tasks"), list) and isinstance(data.get("status_order"), list))
+
+status, _, body = req("GET", f"/api/board?token={TOKEN}")
+data = json.loads(body) if body else {}
+check("board with query token is 200",
+      status == 200 and isinstance(data.get("tasks"), list), f"got {status}")
+
+# The bridge caps JSON bodies at 1 MiB. Sending no body with a larger declared
+# length proves rejection is prompt rather than waiting for the declared bytes.
+for label, length in (
+    ("over-cap", 1_048_577),
+    ("negative", -1),
+    ("invalid", "not-a-length"),
+):
+    status, body = raw_content_length_request(length)
+    data = json.loads(body) if body else {}
+    check(
+        f"{label} Content-Length returns invalid-body 400 promptly",
+        status == 400 and data.get("error") == "invalid JSON body",
+        f"got {status if status is not None else 'timeout'}",
+    )
 
 status, headers, _ = req("OPTIONS", "/api/board")
 check("preflight is 204", status == 204, f"got {status}")

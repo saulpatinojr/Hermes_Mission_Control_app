@@ -41,12 +41,14 @@ exercised here.
 Usage: python3 run_fixture_probe.py   (standard library only)
 """
 import os
+import http.client
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import time
 import urllib.request
+from urllib.parse import urlsplit
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOKEN = "fixture-token"
@@ -391,6 +393,74 @@ def wait_for_health(proc, seconds=15):
     return False
 
 
+def fixture_request_status(method, path, header_value=None):
+    target = urlsplit(BASE)
+    connection = http.client.HTTPConnection(
+        target.hostname, target.port, timeout=2)
+    try:
+        connection.putrequest(method, path)
+        if header_value is not None:
+            connection.putheader("X-Bridge-Token", header_value)
+        connection.endheaders()
+        response = connection.getresponse()
+        response.read()
+        return response.status
+    except (OSError, TimeoutError):
+        return None
+    finally:
+        connection.close()
+
+
+def dispatch_count(path):
+    try:
+        with open(path, encoding="utf-8") as log:
+            return sum(1 for line in log if line.strip() == "dispatch")
+    except FileNotFoundError:
+        return 0
+
+
+def check_empty_token_auth():
+    checks = []
+
+    def check(label, condition, status=None):
+        print(f"{'PASS' if condition else 'FAIL'}  {label}" +
+              (f"  (got {status if status is not None else 'timeout'})"
+               if status is not None or not condition else ""))
+        checks.append(condition)
+
+    health_status = fixture_request_status("GET", "/api/health")
+    check("empty-token bridge keeps health public",
+          health_status == 200, health_status)
+    token_cases = (
+        ("missing token", None),
+        ("empty header token", ""),
+        ("wrong header token", "wrong-fixture-token"),
+        ("previous fixture token", TOKEN),
+    )
+    for route_name, method, path in (
+        ("board", "GET", "/api/board"),
+        ("write route", "POST", "/api/dispatch"),
+    ):
+        for label, presented in token_cases:
+            status = fixture_request_status(method, path, presented)
+            check(
+                f"empty-token bridge rejects {label} on {route_name}",
+                status == 401,
+                status,
+            )
+    for route_name, method, path in (
+        ("board", "GET", "/api/board?token="),
+        ("write route", "POST", "/api/dispatch?token="),
+    ):
+        status = fixture_request_status(method, path)
+        check(
+            f"empty-token bridge rejects empty query token on {route_name}",
+            status == 401,
+            status,
+        )
+    return 0 if all(checks) else 1
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix="bridge-fixture-")
     db, bin_dir, roots = make_fixture(tmp)
@@ -414,13 +484,39 @@ def main():
         probe = subprocess.run(
             [sys.executable, os.path.join(HERE, "contract_probe.py"), BASE],
             env=probe_env)
-        return probe.returncode
+        if probe.returncode != 0:
+            return probe.returncode
     finally:
         bridge.terminate()
         try:
             bridge.wait(timeout=5)
         except subprocess.TimeoutExpired:
             bridge.kill()
+
+    empty_env = dict(env)
+    empty_env["BRIDGE_TOKEN"] = ""
+    empty_bridge = subprocess.Popen(
+        [sys.executable, os.path.join(HERE, "bridge.py")],
+        env=empty_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True)
+    try:
+        if not wait_for_health(empty_bridge):
+            print("FAIL  empty-token fixture bridge did not come up")
+            return 1
+        before = dispatch_count(env["FIXTURE_DISPATCH_LOG"])
+        auth_status = check_empty_token_auth()
+        after = dispatch_count(env["FIXTURE_DISPATCH_LOG"])
+        no_dispatch = before == after
+        print(
+            f"{'PASS' if no_dispatch else 'FAIL'}  empty-token write attempts do not dispatch"
+        )
+        return 0 if auth_status == 0 and no_dispatch else 1
+    finally:
+        empty_bridge.terminate()
+        try:
+            empty_bridge.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            empty_bridge.kill()
 
 
 if __name__ == "__main__":
