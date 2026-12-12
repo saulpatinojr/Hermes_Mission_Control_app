@@ -21,6 +21,12 @@ targets:
           - Info.plist
           - Info-visionOS.plist
           - VisionAssets.xcassets
+          - NotificationService
+          - Entitlements
+          - AgentPictures
+      - path: MissionControl/AgentPictures
+        type: folder
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.hybridcloudworks.missioncontrol
@@ -29,6 +35,13 @@ targets:
         GENERATE_INFOPLIST_FILE: NO
         TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: "AppIcon"
+        CODE_SIGN_ENTITLEMENTS: MissionControl/Entitlements/PushDebug.entitlements
+      configs:
+        Release:
+          CODE_SIGN_ENTITLEMENTS: MissionControl/Entitlements/PushRelease.entitlements
+    dependencies:
+      - target: MissionControlNotificationService
+        embed: true
   MissionControlVision:
     type: application
     platform: visionOS
@@ -37,6 +50,12 @@ targets:
         excludes:
           - Info.plist
           - Assets.xcassets
+          - NotificationService
+          - Entitlements
+          - AgentPictures
+      - path: MissionControl/AgentPictures
+        type: folder
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.hybridcloudworks.missioncontrol.vision
@@ -45,11 +64,55 @@ targets:
         GENERATE_INFOPLIST_FILE: NO
         TARGETED_DEVICE_FAMILY: "7"
         ASSETCATALOG_COMPILER_APPICON_NAME: "AppIcon"
+        CODE_SIGN_ENTITLEMENTS: MissionControl/Entitlements/PushDebug.entitlements
+      configs:
+        Release:
+          CODE_SIGN_ENTITLEMENTS: MissionControl/Entitlements/PushRelease.entitlements
+    dependencies:
+      - target: MissionControlNotificationServiceVision
+        embed: true
+  MissionControlNotificationService:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: MissionControl/Models/NativePushNotifications.swift
+      - path: MissionControl/NotificationService/NotificationServiceExtension.swift
+      - path: MissionControl/AgentPictures
+        type: folder
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.hybridcloudworks.missioncontrol.notificationservice
+        PRODUCT_NAME: MissionControlNotificationService
+        INFOPLIST_FILE: MissionControl/NotificationService/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+  MissionControlNotificationServiceVision:
+    type: app-extension
+    platform: visionOS
+    sources:
+      - path: MissionControl/Models/NativePushNotifications.swift
+      - path: MissionControl/NotificationService/NotificationServiceExtension.swift
+      - path: MissionControl/AgentPictures
+        type: folder
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.hybridcloudworks.missioncontrol.vision.notificationservice
+        PRODUCT_NAME: MissionControlVisionNotificationService
+        INFOPLIST_FILE: MissionControl/NotificationService/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
   MissionControlTests:
     type: bundle.unit-test
     platform: iOS
     sources:
       - path: MissionControlTests
+      - path: MissionControl/AgentPictures
+        type: folder
+        buildPhase: resources
     dependencies:
       - target: MissionControl
     settings:

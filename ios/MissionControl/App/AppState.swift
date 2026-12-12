@@ -1,4 +1,5 @@
 import Foundation
+import UserNotifications
 
 /// App-wide state: the environment registry, the selected data source
 /// (Demo axis or one environment), and the active board's read path.
@@ -101,6 +102,11 @@ final class AppState: ObservableObject {
     }
     @Published private(set) var notificationsUnreadCount = 0
     @Published private(set) var isLoadingNotifications = false
+    @Published private(set) var pushPermissionState: NativePushPermissionState = .notAsked
+    @Published private(set) var pushDeviceEnabled = false
+    @Published private(set) var pushRegistrationStates: [String: NativePushRegistrationState] = [:]
+    @Published private(set) var pendingPushDestination: NativePushTapDestination?
+    @Published private(set) var pushNotice: String?
     @Published private(set) var agents: [HermesAgent] = [] {
         didSet {
             if oldValue != agents {
@@ -119,6 +125,8 @@ final class AppState: ObservableObject {
     private let store = RegistryStore()
     private let appearanceStore: AppearancePreferenceStore
     private let localFeatureStore: NativeLocalFeatureStore
+    private let pushPreferenceStore: NativePushPreferenceStore
+    private let pushRegistrationClient = NativePushRegistrationClient()
     private let notificationCursors = NotificationCursorStore()
     private let eventStreamCursors = EventStreamCursorStore()
     private let eventStreamTransport: EventStreamTransport
@@ -140,6 +148,9 @@ final class AppState: ObservableObject {
     private var recordedActivityGeneration = 0
     private var outputProvenanceRequestGenerations: [String: Int] = [:]
     private var applicationIsActive = false
+    private var pushDeviceToken: String?
+    private var registeredPushTokens: [String: String] = [:]
+    private var registeredPushSettings: [String: NativePushConnectionSettings] = [:]
     private var healthReceivedEnvironmentID: String?
     private var authBlockedEnvironmentIDs: Set<String> = []
     private var unsupportedEnvironmentIDs: Set<String> = []
@@ -186,10 +197,13 @@ final class AppState: ObservableObject {
 
     init(
         eventStreamTransport: EventStreamTransport = URLSessionEventStreamTransport(),
-        localFeatureStore: NativeLocalFeatureStore = NativeLocalFeatureStore()
+        localFeatureStore: NativeLocalFeatureStore = NativeLocalFeatureStore(),
+        pushPreferenceStore: NativePushPreferenceStore = NativePushPreferenceStore()
     ) {
         self.eventStreamTransport = eventStreamTransport
         self.localFeatureStore = localFeatureStore
+        self.pushPreferenceStore = pushPreferenceStore
+        self.pushDeviceEnabled = pushPreferenceStore.deviceEnabled
         let appearanceStore = AppearancePreferenceStore()
         self.appearanceStore = appearanceStore
         self.appearance = appearanceStore.load()
@@ -212,6 +226,9 @@ final class AppState: ObservableObject {
         self.frequentlyOpenedRecords = environmentID.map {
             localFeatureStore.records(environmentID: $0)
         } ?? [:]
+        if let topic = Bundle.main.bundleIdentifier {
+            self.pushDeviceToken = KeychainStore.pushDeviceToken(for: topic)
+        }
     }
 
     // MARK: - Derived state
@@ -399,6 +416,16 @@ final class AppState: ObservableObject {
         let currentToken = KeychainStore.token(for: id) ?? ""
         let endpointChanged = bridgeUrl != entry.bridgeUrl
             || (token != nil && token != currentToken)
+        let previousEntry = entry
+        let previousPushDeviceToken = pushDeviceToken
+        let shouldUnregisterOldPush = endpointChanged
+            && pushConnectionSettings(for: id).enabled
+            && previousPushDeviceToken != nil
+        if endpointChanged {
+            registeredPushTokens.removeValue(forKey: id)
+            registeredPushSettings.removeValue(forKey: id)
+            pushRegistrationStates[id] = .needsConnection
+        }
         entry.name = name
         entry.bridgeUrl = bridgeUrl
         if endpointChanged {
@@ -432,11 +459,48 @@ final class AppState: ObservableObject {
             }
         }
         if source == .environment(id: id) {
-            Task { await refresh() }
+            Task {
+                if shouldUnregisterOldPush, let previousPushDeviceToken {
+                    await unregisterPush(
+                        entry: previousEntry,
+                        bridgeToken: currentToken,
+                        deviceToken: previousPushDeviceToken,
+                        updateState: true)
+                }
+                await refresh()
+            }
+        } else if shouldUnregisterOldPush, let previousPushDeviceToken {
+            Task {
+                await unregisterPush(
+                    entry: previousEntry,
+                    bridgeToken: currentToken,
+                    deviceToken: previousPushDeviceToken,
+                    updateState: true)
+            }
         }
     }
 
     func removeEnvironment(id: String) {
+        let pushWasRegistered = pushConnectionSettings(for: id).hasConfirmedRegistration
+            || registeredPushTokens[id] != nil
+        if let entry = registry.entry(id: id),
+           let bridgeToken = KeychainStore.token(for: id),
+           let deviceToken = pushDeviceToken {
+            Task {
+                await unregisterPush(
+                    entry: entry,
+                    bridgeToken: bridgeToken,
+                    deviceToken: deviceToken,
+                    updateState: false,
+                    wasConfirmed: pushWasRegistered)
+            }
+        } else if pushWasRegistered {
+            pushNotice = "Couldn’t turn off notifications for a removed connection."
+        }
+        pushPreferenceStore.removeConnectionSettings(environmentID: id)
+        registeredPushTokens.removeValue(forKey: id)
+        registeredPushSettings.removeValue(forKey: id)
+        pushRegistrationStates.removeValue(forKey: id)
         localFeatureStore.removeEnvironmentData(environmentID: id)
         eventStreamCursors.clear(environmentID: id)
         authBlockedEnvironmentIDs.remove(id)
@@ -464,6 +528,198 @@ final class AppState: ObservableObject {
     func setAppearance(_ appearance: AppAppearance) {
         self.appearance = appearance
         appearanceStore.save(appearance)
+    }
+
+    var canEnablePushFromSettings: Bool {
+        guard let entry = activeEnvironment,
+              case .environment(let environmentID) = source else { return false }
+        return environmentID == entry.id
+            && connection == .live
+            && identityState == .verified
+            && hasToken(for: entry.id)
+    }
+
+    var pushEnablementMessage: String? {
+        guard !pushDeviceEnabled else { return nil }
+        if source == .demo {
+            return "Select and connect to an agent connection first. Demo never sends notifications."
+        }
+        guard let entry = activeEnvironment else {
+            return "Add and select an agent connection before turning on notifications."
+        }
+        if connection != .live || identityState != .verified || !hasToken(for: entry.id) {
+            return "Connect to this agent connection and confirm it before turning on notifications."
+        }
+        return nil
+    }
+
+    func pushConnectionSettings(for environmentID: String) -> NativePushConnectionSettings {
+        pushPreferenceStore.connectionSettings(environmentID: environmentID)
+    }
+
+    func pushRegistrationState(for environmentID: String) -> NativePushRegistrationState {
+        let settings = pushConnectionSettings(for: environmentID)
+        if pushRegistrationStates[environmentID] == .turningOff {
+            return .turningOff
+        }
+        if pushRegistrationStates[environmentID] == .removalFailed
+            || settings.hasConfirmedRegistration && !pushDeviceEnabled {
+            return .removalFailed
+        }
+        if source == .demo, settings.enabled { return .demo }
+        guard pushDeviceEnabled, settings.enabled else { return .off }
+        guard pushPermissionState == .allowed else { return .needsDevicePermission }
+        return pushRegistrationStates[environmentID] ?? .needsConnection
+    }
+
+    func refreshPushPermissionState() async {
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        pushPermissionState = NativePushPermissionState(authorizationStatus: settings.authorizationStatus)
+        if pushPermissionState != .allowed, pushDeviceEnabled, source != .demo {
+            await setPushDeviceEnabled(false)
+        }
+    }
+
+    func setPushDeviceEnabled(_ enabled: Bool) async {
+        guard enabled else {
+            pushPreferenceStore.setDeviceEnabled(false)
+            pushDeviceEnabled = false
+            await unregisterPushForEveryConnection()
+            return
+        }
+        guard canEnablePushFromSettings else { return }
+
+        await refreshPushPermissionState()
+        if pushPermissionState == .notAsked {
+            let allowed = (try? await UNUserNotificationCenter.current()
+                .requestAuthorization(options: [.alert])) ?? false
+            await refreshPushPermissionState()
+            guard allowed, pushPermissionState == .allowed else { return }
+        }
+        guard pushPermissionState == .allowed else { return }
+
+        pushPreferenceStore.setDeviceEnabled(true)
+        pushDeviceEnabled = true
+        guard NativePushAppDelegate.registerForRemoteNotifications() else {
+            if let entry = activeEnvironment {
+                pushRegistrationStates[entry.id] = .failed
+            }
+            return
+        }
+        if let entry = activeEnvironment, pushDeviceToken != nil {
+            await registerPush(for: entry.id, force: true, requireActiveConnection: true)
+        }
+    }
+
+    func setPushConnectionEnabled(_ enabled: Bool, environmentID: String) async {
+        var settings = pushConnectionSettings(for: environmentID)
+        guard settings.enabled != enabled else { return }
+        let mayBeRegistered = settings.hasConfirmedRegistration
+            || registeredPushTokens[environmentID] != nil
+        settings.enabled = enabled
+        pushPreferenceStore.saveConnectionSettings(settings, environmentID: environmentID)
+        guard enabled else {
+            if mayBeRegistered { pushRegistrationStates[environmentID] = .turningOff }
+            await unregisterPush(for: environmentID)
+            return
+        }
+        guard pushDeviceEnabled, pushPermissionState == .allowed else {
+            pushRegistrationStates[environmentID] = .needsDevicePermission
+            return
+        }
+        guard source == .environment(id: environmentID),
+              connection == .live,
+              identityState == .verified else {
+            pushRegistrationStates[environmentID] = .needsConnection
+            return
+        }
+        if pushDeviceToken == nil {
+            guard NativePushAppDelegate.registerForRemoteNotifications() else {
+                pushRegistrationStates[environmentID] = .failed
+                return
+            }
+            pushRegistrationStates[environmentID] = .settingUp
+            return
+        }
+        await registerPush(for: environmentID, force: true, requireActiveConnection: true)
+    }
+
+    func setPushKindEnabled(
+        _ enabled: Bool,
+        kind: NativePushNotificationKind,
+        environmentID: String
+    ) {
+        var settings = pushConnectionSettings(for: environmentID)
+        guard settings.preferences.isEnabled(for: kind) != enabled else { return }
+        settings.preferences.setEnabled(enabled, for: kind)
+        savePushSettings(settings, environmentID: environmentID)
+    }
+
+    func setPushTaskNamesEnabled(_ enabled: Bool, environmentID: String) {
+        var settings = pushConnectionSettings(for: environmentID)
+        guard settings.showTaskNames != enabled else { return }
+        settings.showTaskNames = enabled
+        savePushSettings(settings, environmentID: environmentID)
+    }
+
+    func setPushApprovalTimeSensitive(_ enabled: Bool, environmentID: String) {
+        var settings = pushConnectionSettings(for: environmentID)
+        guard settings.preferences.timeSensitiveApproval != enabled else { return }
+        settings.preferences.timeSensitiveApproval = enabled
+        savePushSettings(settings, environmentID: environmentID)
+    }
+
+    func receivePushDeviceToken(_ token: String) async {
+        let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let topic = Bundle.main.bundleIdentifier,
+              KeychainStore.setPushDeviceToken(trimmed, for: topic) else {
+            for entry in registry.environments where pushConnectionSettings(for: entry.id).enabled {
+                pushRegistrationStates[entry.id] = .failed
+            }
+            return
+        }
+
+        let previousToken = pushDeviceToken
+        pushDeviceToken = trimmed
+        if let previousToken, previousToken != trimmed {
+            for entry in registry.environments where (
+                pushConnectionSettings(for: entry.id).hasConfirmedRegistration
+                    || registeredPushTokens[entry.id] != nil) {
+                await unregisterPush(for: entry.id, deviceToken: previousToken)
+            }
+        }
+
+        guard pushDeviceEnabled, pushPermissionState == .allowed else {
+            return
+        }
+        guard source != .demo else {
+            for entry in registry.environments where pushConnectionSettings(for: entry.id).enabled {
+                pushRegistrationStates[entry.id] = .needsConnection
+            }
+            return
+        }
+        for entry in registry.environments where pushConnectionSettings(for: entry.id).enabled {
+            guard pushRegistrationStates[entry.id] != .removalFailed else { continue }
+            await registerPush(for: entry.id, force: true, requireActiveConnection: false)
+        }
+    }
+
+    func receivePushRegistrationFailure() {
+        guard let entry = activeEnvironment else { return }
+        pushRegistrationStates[entry.id] = .failed
+    }
+
+    func handlePushNotificationTap(_ payload: NativePushPayload?) {
+        pendingPushDestination = NativePushTapDestination(payload: payload)
+    }
+
+    func clearPendingPushDestination() {
+        pendingPushDestination = nil
+    }
+
+    func clearPushNotice() {
+        pushNotice = nil
     }
 
     func setFrequentlyOpenedEnabled(_ enabled: Bool) {
@@ -1771,6 +2027,16 @@ final class AppState: ObservableObject {
         guard applicationIsActive != active else { return }
         applicationIsActive = active
         if active {
+            await refreshPushPermissionState()
+            if source != .demo, pushDeviceEnabled, pushPermissionState == .allowed {
+                _ = NativePushAppDelegate.registerForRemoteNotifications()
+            }
+            if source != .demo, !pushDeviceEnabled,
+               registry.environments.contains(where: {
+                   pushConnectionSettings(for: $0.id).hasConfirmedRegistration
+               }) {
+                await unregisterPushForEveryConnection()
+            }
             await refresh()
         } else {
             stopNativeLiveUpdates()
@@ -1800,6 +2066,18 @@ final class AppState: ObservableObject {
                 return
             }
             await refreshEnvironment(entry)
+            if connection == .live {
+                let pushSettings = pushConnectionSettings(for: id)
+                if pushSettings.hasConfirmedRegistration
+                    && (!pushDeviceEnabled || !pushSettings.enabled) {
+                    await unregisterPush(for: id)
+                } else {
+                    await registerPush(
+                        for: id,
+                        force: pushRegistrationStates[id] == .removalFailed,
+                        requireActiveConnection: true)
+                }
+            }
             if tryEventStream {
                 startEventStreamIfEligible(forceProbe: true)
             }
@@ -2657,6 +2935,214 @@ final class AppState: ObservableObject {
 
     private func outputProvenanceKey(taskID: String, outputID: String) -> String {
         "\(taskID.utf8.count):\(taskID)\(outputID)"
+    }
+
+    private func savePushSettings(_ settings: NativePushConnectionSettings, environmentID: String) {
+        pushPreferenceStore.saveConnectionSettings(settings, environmentID: environmentID)
+        guard settings.enabled else { return }
+        Task {
+            await registerPush(
+                for: environmentID,
+                force: true,
+                requireActiveConnection: true)
+        }
+    }
+
+    private func registerPush(
+        for environmentID: String,
+        force: Bool,
+        requireActiveConnection: Bool
+    ) async {
+        let settings = pushConnectionSettings(for: environmentID)
+        guard settings.enabled else {
+            pushRegistrationStates[environmentID] = .off
+            return
+        }
+        guard source != .demo else {
+            pushRegistrationStates[environmentID] = .demo
+            return
+        }
+        guard pushDeviceEnabled, pushPermissionState == .allowed else {
+            pushRegistrationStates[environmentID] = .needsDevicePermission
+            return
+        }
+        guard let entry = registry.entry(id: environmentID) else {
+            pushRegistrationStates[environmentID] = .needsConnection
+            return
+        }
+        if requireActiveConnection {
+            guard source == .environment(id: environmentID),
+                  connection == .live,
+                  identityState == .verified,
+                  hasToken(for: environmentID) else {
+                pushRegistrationStates[environmentID] = .needsConnection
+                return
+            }
+        } else {
+            guard entry.identity != nil,
+                  entry.verifiedCapabilities != nil,
+                  hasToken(for: environmentID) else {
+                pushRegistrationStates[environmentID] = .needsConnection
+                return
+            }
+        }
+
+        guard let token = pushDeviceToken,
+              let topic = Bundle.main.bundleIdentifier,
+              !topic.isEmpty else {
+            pushRegistrationStates[environmentID] = .settingUp
+            guard NativePushAppDelegate.registerForRemoteNotifications() else {
+                pushRegistrationStates[environmentID] = .failed
+                return
+            }
+            return
+        }
+
+        if !force,
+           registeredPushTokens[environmentID] == token,
+           registeredPushSettings[environmentID] == settings {
+            pushRegistrationStates[environmentID] = .registered
+            return
+        }
+
+        guard let bridgeToken = KeychainStore.token(for: environmentID),
+              !bridgeToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            pushRegistrationStates[environmentID] = .needsConnection
+            return
+        }
+
+        let body = NativePushRegistrationBody(
+            deviceToken: token,
+            platform: .current,
+            topic: topic,
+            preferences: settings.preferences,
+            showTaskNames: settings.showTaskNames)
+        pushRegistrationStates[environmentID] = .settingUp
+        do {
+            try await pushRegistrationClient.register(
+                baseURLString: entry.bridgeUrl,
+                bridgeToken: bridgeToken,
+                body: body)
+            var savedSettings = settings
+            savedSettings.hasConfirmedRegistration = true
+            pushPreferenceStore.saveConnectionSettings(savedSettings, environmentID: environmentID)
+            registeredPushTokens[environmentID] = token
+            registeredPushSettings[environmentID] = savedSettings
+            pushRegistrationStates[environmentID] = .registered
+        } catch NativePushRegistrationError.unsupported {
+            if settings.hasConfirmedRegistration || registeredPushTokens[environmentID] != nil {
+                pushRegistrationStates[environmentID] = .failed
+            } else {
+                pushRegistrationStates[environmentID] = .unsupported
+            }
+        } catch {
+            pushRegistrationStates[environmentID] = .failed
+        }
+    }
+
+    private func unregisterPushForEveryConnection(
+        deviceToken: String? = nil
+    ) async {
+        for entry in registry.environments {
+            let settings = pushConnectionSettings(for: entry.id)
+            if settings.hasConfirmedRegistration || registeredPushTokens[entry.id] != nil {
+                pushRegistrationStates[entry.id] = .turningOff
+            }
+        }
+        for entry in registry.environments {
+            let settings = pushConnectionSettings(for: entry.id)
+            guard settings.enabled
+                    || settings.hasConfirmedRegistration
+                    || registeredPushTokens[entry.id] != nil else {
+                pushRegistrationStates[entry.id] = .off
+                continue
+            }
+            await unregisterPush(for: entry.id, deviceToken: deviceToken)
+        }
+    }
+
+    private func unregisterPush(
+        for environmentID: String,
+        deviceToken: String? = nil
+    ) async {
+        guard let entry = registry.entry(id: environmentID),
+              let bridgeToken = KeychainStore.token(for: environmentID) else {
+            if pushConnectionSettings(for: environmentID).hasConfirmedRegistration
+                || registeredPushTokens[environmentID] != nil {
+                pushRegistrationStates[environmentID] = .removalFailed
+            } else {
+                pushRegistrationStates[environmentID] = .off
+            }
+            return
+        }
+        let token = deviceToken
+            ?? registeredPushTokens[environmentID]
+            ?? pushDeviceToken
+            ?? (Bundle.main.bundleIdentifier.flatMap { KeychainStore.pushDeviceToken(for: $0) })
+        guard let token else {
+            let settings = pushConnectionSettings(for: environmentID)
+            pushRegistrationStates[environmentID] =
+                settings.hasConfirmedRegistration || registeredPushTokens[environmentID] != nil
+                    ? .removalFailed
+                    : .off
+            return
+        }
+        await unregisterPush(
+            entry: entry,
+            bridgeToken: bridgeToken,
+            deviceToken: token,
+            updateState: true)
+    }
+
+    private func unregisterPush(
+        entry: EnvironmentEntry,
+        bridgeToken: String,
+        deviceToken: String,
+        updateState: Bool,
+        wasConfirmed: Bool = false
+    ) async {
+        let environmentID = entry.id
+        guard let topic = Bundle.main.bundleIdentifier, !topic.isEmpty else {
+            if updateState { pushRegistrationStates[environmentID] = .removalFailed }
+            else { pushNotice = "Couldn’t turn off notifications for a removed connection." }
+            return
+        }
+        let body = NativePushUnregistrationBody(
+            deviceToken: deviceToken,
+            platform: .current,
+            topic: topic)
+        do {
+            try await pushRegistrationClient.unregister(
+                baseURLString: entry.bridgeUrl,
+                bridgeToken: bridgeToken,
+                body: body)
+            registeredPushTokens.removeValue(forKey: environmentID)
+            registeredPushSettings.removeValue(forKey: environmentID)
+            if updateState {
+                var settings = pushConnectionSettings(for: environmentID)
+                settings.hasConfirmedRegistration = false
+                pushPreferenceStore.saveConnectionSettings(settings, environmentID: environmentID)
+                pushRegistrationStates[environmentID] =
+                    pushConnectionSettings(for: environmentID).enabled ? .needsConnection : .off
+            }
+        } catch NativePushRegistrationError.unsupported {
+            let hadRegistration = wasConfirmed
+                || pushConnectionSettings(for: environmentID).hasConfirmedRegistration
+                || registeredPushTokens[environmentID] != nil
+            if hadRegistration {
+                if updateState { pushRegistrationStates[environmentID] = .removalFailed }
+                else { pushNotice = "Couldn’t turn off notifications for a removed connection." }
+            } else if updateState {
+                pushRegistrationStates[environmentID] =
+                    pushConnectionSettings(for: environmentID).enabled ? .needsConnection : .off
+            }
+        } catch {
+            if updateState {
+                pushRegistrationStates[environmentID] = .removalFailed
+            } else {
+                pushNotice = "Couldn’t turn off notifications for a removed connection."
+            }
+        }
     }
 
     private func nowStamp() -> String {

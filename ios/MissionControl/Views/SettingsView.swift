@@ -36,6 +36,7 @@ struct SettingsView: View {
                 }
 
                 NativeLocalFeaturesSection()
+                PushNotificationsSettingsSection()
 
                 Section("Where your agents run") {
                     sourceRow(title: "Demo", subtitle: "Demo data — not your real board", isSelected: state.source == .demo) {

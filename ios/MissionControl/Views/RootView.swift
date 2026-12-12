@@ -5,6 +5,7 @@ struct RootView: View {
     @EnvironmentObject private var state: AppState
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var selectedDestination: RootDestination? = .board
+    @State private var presentedPushDestination: NativePushTapDestination?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -15,6 +16,55 @@ struct RootView: View {
                 compactShell
             }
         }
+        .onChange(of: state.pendingPushDestination?.id) { _, newID in
+            guard newID != nil else { return }
+            presentPendingPushDestination()
+        }
+        .task { presentPendingPushDestination() }
+        .sheet(item: $presentedPushDestination) { destination in
+            pushDestinationView(destination)
+        }
+    }
+
+    @ViewBuilder
+    private func pushDestinationView(_ destination: NativePushTapDestination) -> some View {
+        let route = NativePushTapRoute.resolve(
+            taskID: destination.taskID,
+            agentID: destination.agentID,
+            isDemo: state.source == .demo)
+        switch route {
+        case .task(let taskID):
+            NavigationStack {
+                RequestDetailView(
+                    requestID: taskID,
+                    initialRequest: state.requests.first(where: { $0.id == taskID }))
+            }
+            .environmentObject(state)
+        case .agent(let agentID):
+            PushAgentTapThroughView(agentID: agentID)
+                .environmentObject(state)
+        case .demo:
+            NavigationStack {
+                ContentUnavailableView(
+                    "No task link",
+                    systemImage: "bell",
+                    description: Text(
+                        "Demo never opens real notifications. Select an agent connection first."))
+            }
+        case .noLink:
+            NavigationStack {
+                ContentUnavailableView(
+                    "No task link",
+                    systemImage: "bell",
+                    description: Text("This update doesn’t include a task link. Check the work board."))
+            }
+        }
+    }
+
+    private func presentPendingPushDestination() {
+        guard let destination = state.pendingPushDestination else { return }
+        presentedPushDestination = destination
+        state.clearPendingPushDestination()
     }
 
     private var compactShell: some View {
@@ -178,5 +228,45 @@ private enum RootDestination: String, CaseIterable, Identifiable, Hashable {
         case .notifications: "bell"
         case .settings: "gearshape"
         }
+    }
+}
+
+private struct PushAgentTapThroughView: View {
+    @EnvironmentObject private var state: AppState
+    let agentID: String
+
+    var body: some View {
+        let model = state.officeScreenModel()
+        if let occupant = model.occupant(id: agentID) {
+            LivingOfficeAgentDetailSheet(
+                occupant: occupant,
+                recentWork: model.roster.recentWork(for: occupant.card))
+        } else {
+            NavigationStack {
+                ContentUnavailableView(
+                    "Agent not found",
+                    systemImage: "person.crop.circle.badge.questionmark",
+                    description: Text(
+                        "This agent isn’t on the selected connection. Choose the connection that sent this update."))
+            }
+        }
+    }
+}
+
+enum NativePushTapRoute: Equatable {
+    case task(String)
+    case agent(String)
+    case demo
+    case noLink
+
+    static func resolve(taskID: String?, agentID: String?, isDemo: Bool) -> Self {
+        guard !isDemo else { return .demo }
+        if let taskID, !taskID.isEmpty {
+            return .task(taskID)
+        }
+        if let agentID, !agentID.isEmpty {
+            return .agent(agentID)
+        }
+        return .noLink
     }
 }

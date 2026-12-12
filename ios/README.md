@@ -132,11 +132,75 @@ loaded feeds; it does not treat notifications as historical task records.
 If the bridge does not support live updates or the connection is interrupted,
 the app checks regularly while it is open. No background updates are claimed.
 
+## Native push notifications
+
+Push is opt-in in Settings. The app asks for permission only after a person
+turns it on there. Task names are off by default. Demo never registers for push.
+Each saved connection has its own on/off setting and choices for finished work,
+stuck or waiting work, approval requests, and failures. Time-sensitive delivery
+for `needs_approval` notifications is a separate setting, applies only to that
+kind, and is off by default.
+
+The app-side registration contract for a future bridge sender is:
+
+| Request | Fields |
+| --- | --- |
+| `PUT /api/push/subscription` | `device_token` (Apple-provided token), `platform` (`ios` or `visionos`), `topic` (the app bundle ID), `preferences` (`finished`, `stuck`, `needs_approval`, `failed`, `time_sensitive_approval` booleans), and `show_task_names` (boolean) |
+| `DELETE /api/push/subscription` | `device_token`, `platform`, and `topic` |
+| Successful registration response | `registered` is `true` |
+| Successful removal response | `registered` is `false` |
+
+Both requests use the existing authenticated connection and its
+`X-Bridge-Token` header; the token is never placed in a URL. The device token
+is sent only in the authenticated request body. A bridge that does not support
+these requests is shown as unable to send notifications; the app does not claim
+that registration succeeded.
+
+Remote notifications use `aps.alert.title`, `aps.alert.body`, and
+`aps.mutable-content`, plus only `agent_id`, `event_kind`, and `task_id` as
+custom fields. Event kinds are `finished`, `stuck`, `needs_approval`, and
+`failed`. The sender supplies plain title and body text and leaves task names
+out unless `show_task_names` is on. The notification service adds a bundled
+agent picture; it does not fetch pictures from a network.
+
+The iOS app bundle ID is
+`com.hybridcloudworks.missioncontrol`; the visionOS app bundle ID is
+`com.hybridcloudworks.missioncontrol.vision`. Their notification service
+extension bundle IDs are
+`com.hybridcloudworks.missioncontrol.notificationservice` and
+`com.hybridcloudworks.missioncontrol.vision.notificationservice`.
+The picture generator is `scripts/generate-agent-pictures.py`; run it from
+the `ios` directory to recreate the bundled PNG files.
+
+Enable the Push Notifications capability on both app bundle IDs. The app
+targets use the `aps-environment` entitlement with `development` for Debug
+and `production` for Release. They need push-enabled versions of the existing
+`Mission Control App Store` and `Mission Control Vision App Store` profiles.
+The service extensions need separate profiles named
+`Mission Control Notification Service App Store` and
+`Mission Control Vision Notification Service App Store`. The existing
+`PROVISIONING_PROFILE_IOS` and `PROVISIONING_PROFILE_VISIONOS` secret names
+remain, with their values replaced by the regenerated app profiles. The
+extension profiles require new `PROVISIONING_PROFILE_NOTIFICATION_SERVICE_IOS`
+and `PROVISIONING_PROFILE_NOTIFICATION_SERVICE_VISIONOS` secrets. No profile
+or secret value is included here. The current manual release workflow does not
+install the extension profiles yet. A signed build cannot succeed until the
+owner completes the required portal steps and a separate workflow update
+installs the extension profiles. Unsigned simulator builds do not need
+provisioning profiles.
+
+The tap-through data does not identify which saved connection sent a
+notification. The app opens the task on the currently selected connection;
+if the task link is missing, it says to check the work board. If the task ID is
+not found on the selected connection, task details say “Couldn't find this
+task.” The app cannot guarantee a match from another connection because the
+notification does not identify its connection. visionOS push delivery and
+banner presentation still need on-device verification.
+
 ## Later increments
 
 1. Write controls with named confirmations, enabled per environment
    only after that environment's own verification.
-2. Request detail, outputs, and notifications — including native
-   push via APNs.
+2. Bridge-side push registration and notification sending.
 3. visionOS-specific UI polish (the visionOS target shares the
    SwiftUI sources today and compiles as-is).
