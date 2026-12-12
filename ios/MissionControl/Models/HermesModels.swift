@@ -30,6 +30,31 @@ enum HermesRequestStatus: String, Codable, CaseIterable {
     ]
 }
 
+enum NativeAgentState: String, Codable, Equatable {
+    case working
+    case blocked
+    case idle
+
+    var label: String {
+        switch self {
+        case .working: "Working"
+        case .blocked: "Blocked"
+        case .idle: "Idle"
+        }
+    }
+}
+
+enum AgentRecentTaskRecord: String, Codable, Equatable {
+    case none
+    case available
+    case unavailable
+}
+
+struct AgentRecentTask: Equatable, Codable {
+    var id: String
+    var status: HermesRequestStatus?
+}
+
 /// A board task, mirroring the web client's `HermesRequest` read shape.
 /// Increment 1 carries the fields the board list renders; comments, runs,
 /// and attachments arrive with the request-detail increment.
@@ -196,6 +221,10 @@ struct HermesAgent: Codable, Equatable, Identifiable {
     var doneCount: Int?
     var failedCount: Int?
     var lastActive: String?
+    var reportedState: NativeAgentState? = nil
+    var recentTask: AgentRecentTask? = nil
+    var recentTaskRecord: AgentRecentTaskRecord? = nil
+    var idleSince: String? = nil
     var id: String { name }
 }
 

@@ -64,7 +64,30 @@ struct AgentRosterCard: Equatable, Identifiable {
     var runCount: Int?
     var doneCount: Int?
     var failedCount: Int?
+    var reportedState: NativeAgentState?
+    var recentTask: AgentRecentTask?
+    var recentTaskRecord: AgentRecentTaskRecord?
+    var idleSince: String?
     var isDemo: Bool
+
+    var reportedStateLabel: String {
+        reportedState?.label ?? "Status not reported"
+    }
+
+    var recentTaskSummary: String? {
+        switch recentTaskRecord {
+        case .some(.none):
+            return "No recent task recorded."
+        case .some(.available):
+            guard let recentTask else { return "Recent task details unavailable." }
+            guard let status = recentTask.status else { return "Recent task status not reported." }
+            return "Most recent task: \(status.label)"
+        case .some(.unavailable):
+            return "Recent task details unavailable."
+        case nil:
+            return nil
+        }
+    }
 
     var activityNote: String? {
         guard !activityNames.isEmpty else { return nil }
@@ -218,6 +241,10 @@ enum AgentRoster {
                     runCount: agent.runCount,
                     doneCount: agent.doneCount,
                     failedCount: agent.failedCount,
+                    reportedState: agent.reportedState,
+                    recentTask: agent.recentTask,
+                    recentTaskRecord: agent.recentTaskRecord,
+                    idleSince: agent.idleSince,
                     isDemo: true)
             }
         }
@@ -225,6 +252,11 @@ enum AgentRoster {
         let grouped = Dictionary(grouping: agents) { canonicalName(for: $0) ?? "" }
         var cards = profiles.map { profile -> AgentRosterCard in
             let records = grouped[profile.callsign] ?? []
+            let reportedState = records.compactMap(\.reportedState).first
+            let recentTaskReport = records.first { $0.recentTaskRecord != nil }
+            let idleSince = records.first {
+                $0.reportedState == .idle && $0.idleSince != nil
+            }?.idleSince
             let assignedRequests = requestIndex.requests(matchingCanonicalAssignee: profile.callsign)
             let runningRequest = assignedRequests.first { $0.status == .running }
             let names = Array(Set(records.map(\.name))).sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
@@ -252,6 +284,10 @@ enum AgentRoster {
                 runCount: sumReported(records.map(\.runCount)),
                 doneCount: sumReported(records.map(\.doneCount)),
                 failedCount: sumReported(records.map(\.failedCount)),
+                reportedState: reportedState,
+                recentTask: recentTaskReport?.recentTask,
+                recentTaskRecord: recentTaskReport?.recentTaskRecord,
+                idleSince: idleSince,
                 isDemo: false)
         }
 
@@ -271,6 +307,10 @@ enum AgentRoster {
                 runCount: agent.runCount,
                 doneCount: agent.doneCount,
                 failedCount: agent.failedCount,
+                reportedState: agent.reportedState,
+                recentTask: agent.recentTask,
+                recentTaskRecord: agent.recentTaskRecord,
+                idleSince: agent.idleSince,
                 isDemo: false)
         })
         return cards

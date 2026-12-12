@@ -76,6 +76,40 @@ final class NativeFeatureTests: XCTestCase {
         XCTAssertTrue(card.activityNote?.contains("strategist") == true)
     }
 
+    func testRosterShowsReportedBlockedAndIdleActivityWithoutGuessingMissingFields() throws {
+        let agents = [
+            agent("cap", role: "Strategist", reportedState: .working),
+            agent(
+                "storm",
+                role: "Architect",
+                reportedState: .blocked,
+                recentTask: AgentRecentTask(id: "sample-task", status: .blocked),
+                recentTaskRecord: .available),
+            agent(
+                "sage",
+                role: "Designer",
+                reportedState: .idle,
+                recentTaskRecord: .none,
+                idleSince: "2026-12-10T10:00:00Z"),
+            agent("colossus", role: "Engineer"),
+        ]
+        let cards = AgentRoster.makeCards(agents: agents, requests: [], isDemo: false)
+        let working = try XCTUnwrap(cards.first { $0.callsign == "cap" })
+        let blocked = try XCTUnwrap(cards.first { $0.callsign == "storm" })
+        let idle = try XCTUnwrap(cards.first { $0.callsign == "sage" })
+        let older = try XCTUnwrap(cards.first { $0.callsign == "colossus" })
+
+        XCTAssertEqual(working.reportedStateLabel, "Working")
+        XCTAssertEqual(blocked.reportedStateLabel, "Blocked")
+        XCTAssertEqual(blocked.recentTaskSummary, "Most recent task: Stuck")
+        XCTAssertEqual(idle.reportedStateLabel, "Idle")
+        XCTAssertEqual(idle.recentTaskSummary, "No recent task recorded.")
+        XCTAssertEqual(idle.idleSince, "2026-12-10T10:00:00Z")
+        XCTAssertEqual(older.reportedStateLabel, "Status not reported")
+        XCTAssertNil(older.recentTaskSummary)
+        XCTAssertNil(older.idleSince)
+    }
+
     func testDefaultAndUnknownProfilesUseStableFallbackWithoutInventedTeamOrCallsign() throws {
         let records = [
             agent("default", role: "Bridge default"),
@@ -392,7 +426,11 @@ final class NativeFeatureTests: XCTestCase {
         role: String,
         runs: Int? = nil,
         done: Int? = nil,
-        failed: Int? = nil
+        failed: Int? = nil,
+        reportedState: NativeAgentState? = nil,
+        recentTask: AgentRecentTask? = nil,
+        recentTaskRecord: AgentRecentTaskRecord? = nil,
+        idleSince: String? = nil
     ) -> HermesAgent {
         HermesAgent(
             name: name,
@@ -403,7 +441,11 @@ final class NativeFeatureTests: XCTestCase {
             runCount: runs,
             doneCount: done,
             failedCount: failed,
-            lastActive: nil)
+            lastActive: nil,
+            reportedState: reportedState,
+            recentTask: recentTask,
+            recentTaskRecord: recentTaskRecord,
+            idleSince: idleSince)
     }
 
     private func event(

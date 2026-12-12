@@ -150,14 +150,35 @@ struct AgentsView: View {
                 .frame(maxWidth: .infinity, alignment: .center)
             HStack(spacing: 5) {
                 Circle()
-                    .fill(card.workState == .working ? Color.green : Color.secondary.opacity(0.65))
+                    .fill(
+                        card.reportedState == .working
+                            ? Color.green
+                            : card.reportedState == .blocked
+                                ? Color.orange
+                                : Color.secondary.opacity(0.65))
                     .frame(width: 7, height: 7)
-                Text(card.workState.label)
+                Text(card.reportedStateLabel)
                     .font(.caption2)
                     .nativeReservedLineLimit(1, dynamicTypeSize: dynamicTypeSize)
                     .truncationMode(.tail)
             }
             .frame(maxWidth: .infinity, alignment: .center)
+            if let recentTaskSummary = card.recentTaskSummary {
+                Text(recentTaskSummary)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .nativeReservedLineLimit(2, dynamicTypeSize: dynamicTypeSize)
+                    .truncationMode(.tail)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity)
+            } else {
+                Text("Most recent task status")
+                    .font(.caption2)
+                    .nativeReservedLineLimit(2, dynamicTypeSize: dynamicTypeSize)
+                    .hidden()
+                    .accessibilityHidden(true)
+            }
             if let activityNote = card.activityNote {
                 Text(activityNote)
                     .font(.caption2)
@@ -228,7 +249,13 @@ private struct AgentRosterDetailSheet: View {
                     }
                 }
                 Section("Activity reported") {
-                    Label(card.workState.label, systemImage: card.workState == .working ? "circle.fill" : "circle")
+                    Label(card.reportedStateLabel, systemImage: card.reportedState == .working ? "circle.fill" : "circle")
+                    if let recentTaskSummary = card.recentTaskSummary {
+                        Text(recentTaskSummary)
+                    }
+                    if card.reportedState == .idle, let idleSince = card.idleSince {
+                        LabeledContent("Idle since", value: HumanTimeFormatter.label(idleSince))
+                    }
                     if let note = card.activityNote { Text(note) }
                     if let runs = card.runCount { LabeledContent("Work sessions", value: "\(runs)") }
                     if let done = card.doneCount { LabeledContent("Done", value: "\(done)") }

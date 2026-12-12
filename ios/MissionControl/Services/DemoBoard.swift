@@ -50,7 +50,7 @@ enum DemoBoard {
     ]
 
     static let agents: [HermesAgent] = [
-        HermesAgent(name: "demo-agent", role: "Coordinator", description: "Sample agent for the local Demo board.", availability: "busy", currentRequestId: "demo-1042", runCount: 8, doneCount: 5, failedCount: 1, lastActive: "2026-12-01T09:15:00Z"),
+        HermesAgent(name: "demo-agent", role: "Coordinator", description: "Sample agent for the local Demo board.", availability: "busy", currentRequestId: "demo-1042", runCount: 8, doneCount: 5, failedCount: 1, lastActive: "2026-12-01T09:15:00Z", reportedState: .working),
         HermesAgent(name: "reviewer", role: "Reviewer", description: "Sample reviewer for Demo activity.", availability: "available", currentRequestId: nil, runCount: 3, doneCount: 3, failedCount: 0, lastActive: "2026-12-01T08:00:00Z"),
     ]
 

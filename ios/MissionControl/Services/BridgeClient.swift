@@ -896,6 +896,26 @@ struct BridgeClient {
         let profile = value["profile"] as? [String: Any] ?? [:]
         let name = displayValue(value["profile"]) ?? nonEmptyString(value["name"]) ?? "unknown"
         let runningRequest = requests.first { $0.assignee == name && $0.status == .running }
+        let reportedState = nonEmptyString(value["state"])
+            .flatMap { NativeAgentState(rawValue: $0.lowercased()) }
+        let recentTaskRecord: AgentRecentTaskRecord? = {
+            guard let rawTask = value["recent_task"] else { return nil }
+            if rawTask is NSNull { return .none }
+            guard let task = rawTask as? [String: Any],
+                  nonEmptyString(task["id"]) != nil else {
+                return .unavailable
+            }
+            return .available
+        }()
+        let recentTask: AgentRecentTask? = {
+            guard let task = value["recent_task"] as? [String: Any],
+                  let taskID = nonEmptyString(task["id"]) else {
+                return nil
+            }
+            let status = nonEmptyString(task["status"])
+                .flatMap { HermesRequestStatus(rawValue: $0.lowercased()) }
+            return AgentRecentTask(id: taskID, status: status)
+        }()
         return HermesAgent(
             name: name,
             role: nonEmptyString(firstValue(profile, ["role", "title"])) ?? "Bridge agent",
@@ -905,7 +925,11 @@ struct BridgeClient {
             runCount: integerValue(value["runs"]),
             doneCount: integerValue(value["done"]),
             failedCount: integerValue(value["failed"]),
-            lastActive: timestampString(firstValue(value, ["last_active", "lastActive"])))
+            lastActive: timestampString(firstValue(value, ["last_active", "lastActive"])),
+            reportedState: reportedState,
+            recentTask: recentTask,
+            recentTaskRecord: recentTaskRecord,
+            idleSince: reportedState == .idle ? timestampString(value["idle_since"]) : nil)
     }
 
     private static func mapOutputs(

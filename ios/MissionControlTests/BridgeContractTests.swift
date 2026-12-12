@@ -102,6 +102,63 @@ final class BridgeContractTests: XCTestCase {
         XCTAssertEqual(request.assignee, "unassigned")
     }
 
+    func testMapAgentReadsReportedStateRecentTaskAndIdleTime() {
+        let blocked = BridgeClient.mapAgent([
+            "profile": ["name": "storm"],
+            "state": "BLOCKED",
+            "recent_task": ["id": "sample-task", "status": "blocked"],
+            "idle_since": "2026-12-10T10:00:00Z",
+            "runs": 4,
+            "done": 2,
+            "failed": 1,
+            "last_active": "2026-12-10T09:00:00Z",
+        ], requests: [])
+
+        XCTAssertEqual(blocked.reportedState, .blocked)
+        XCTAssertEqual(blocked.recentTaskRecord, .available)
+        XCTAssertEqual(blocked.recentTask, AgentRecentTask(id: "sample-task", status: .blocked))
+        XCTAssertNil(blocked.idleSince)
+        XCTAssertEqual(blocked.runCount, 4)
+        XCTAssertEqual(blocked.doneCount, 2)
+        XCTAssertEqual(blocked.failedCount, 1)
+        XCTAssertEqual(blocked.lastActive, "2026-12-10T09:00:00Z")
+
+        let idle = BridgeClient.mapAgent([
+            "profile": ["name": "sage"],
+            "state": "idle",
+            "recent_task": NSNull(),
+            "idle_since": "2026-12-10T10:00:00Z",
+        ], requests: [])
+        XCTAssertEqual(idle.reportedState, .idle)
+        XCTAssertEqual(idle.recentTaskRecord, .none)
+        XCTAssertNil(idle.recentTask)
+        XCTAssertEqual(idle.idleSince, "2026-12-10T10:00:00Z")
+    }
+
+    func testMapAgentOlderOrUnrecognizedResponseDoesNotInventActivity() {
+        let older = BridgeClient.mapAgent([
+            "profile": ["name": "older-agent"],
+            "runs": 2,
+            "last_active": "2026-12-10T09:00:00Z",
+        ], requests: [])
+        XCTAssertNil(older.reportedState)
+        XCTAssertNil(older.recentTaskRecord)
+        XCTAssertNil(older.recentTask)
+        XCTAssertNil(older.idleSince)
+        XCTAssertEqual(older.runCount, 2)
+
+        let unrecognized = BridgeClient.mapAgent([
+            "profile": ["name": "newer-agent"],
+            "state": "unknown",
+            "recent_task": ["status": "blocked"],
+            "idle_since": "2026-12-10T10:00:00Z",
+        ], requests: [])
+        XCTAssertNil(unrecognized.reportedState)
+        XCTAssertEqual(unrecognized.recentTaskRecord, .unavailable)
+        XCTAssertNil(unrecognized.recentTask)
+        XCTAssertNil(unrecognized.idleSince)
+    }
+
     // MARK: - Identity classification
 
     func testIdentityClassification() {
