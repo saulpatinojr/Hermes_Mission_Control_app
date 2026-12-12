@@ -67,7 +67,9 @@ final class OutputPlainLanguageTests: XCTestCase {
         XCTAssertEqual(summary.whatThisIs, "A comparison of the two options.")
         XCTAssertEqual(summary.whatAgentDid, "The agent listed the main differences.")
         XCTAssertEqual(summary.whatItMeans, "The second option needs less setup.")
-        XCTAssertEqual(summary.needsYou, "The current board doesn’t mark this task as stuck or waiting for review.")
+        XCTAssertEqual(
+            summary.needsYou,
+            "Being worked on; the current board doesn’t mark this task as stuck or waiting for review.")
         XCTAssertEqual(summary.documentNeedsYouNote, "Choose which option to use.")
     }
 

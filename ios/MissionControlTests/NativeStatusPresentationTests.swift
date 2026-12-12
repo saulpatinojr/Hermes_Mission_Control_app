@@ -11,6 +11,12 @@ final class NativeStatusPresentationTests: XCTestCase {
                 let presentation = NativeStatusPresentation.derive(
                     connection: connection,
                     eventStream: stream)
+                XCTAssertEqual(
+                    presentation.badgeTitle,
+                    expectedBadge(for: connection, stream: stream))
+                XCTAssertEqual(
+                    presentation.bannerMessage,
+                    expectedBanner(for: connection, stream: stream))
 
                 if presentation.badgeTitle == "CONNECTED" {
                     XCTAssertEqual(connection, .live)
@@ -27,13 +33,11 @@ final class NativeStatusPresentationTests: XCTestCase {
                     case .off:
                         XCTAssertNil(presentation.bannerMessage)
                     case .live:
-                        XCTAssertTrue(presentation.bannerMessage?.contains("Live updates") == true)
+                        break
                     case .reconnecting:
                         XCTAssertNotEqual(presentation.badgeTitle, "CONNECTED")
-                        XCTAssertTrue(presentation.bannerMessage?.contains("reconnecting") == true)
                     case .checkingRegularly:
                         XCTAssertNotEqual(presentation.badgeTitle, "CONNECTED")
-                        XCTAssertTrue(presentation.bannerMessage?.contains("check for changes regularly") == true)
                     }
                 }
 
@@ -114,5 +118,49 @@ final class NativeStatusPresentationTests: XCTestCase {
         XCTAssertEqual(NativeHumanCopy.feedStatusLabel(.offline), "UNAVAILABLE")
         XCTAssertEqual(NativeHumanCopy.feedStatusLabel(.demo), "DEMO")
         XCTAssertEqual(NativeHumanCopy.feedStatusLabel(.capabilityOff), "NOT TURNED ON")
+    }
+
+    private func expectedBadge(
+        for connection: ConnectionState,
+        stream: EventStreamState
+    ) -> String {
+        switch connection {
+        case .live:
+            switch stream {
+            case .off: return "CHECKED"
+            case .live: return "CONNECTED"
+            case .reconnecting: return "RECONNECTING"
+            case .checkingRegularly: return "CHECKING FOR CHANGES"
+            }
+        case .cached: return "SAVED COPY"
+        case .offline: return "UNAVAILABLE"
+        case .simulated: return "DEMO"
+        }
+    }
+
+    private func expectedBanner(
+        for connection: ConnectionState,
+        stream: EventStreamState
+    ) -> String? {
+        guard connection != .simulated else { return nil }
+        switch stream {
+        case .off:
+            return nil
+        case .live:
+            switch connection {
+            case .live:
+                return "Live updates connected. New changes will appear as they arrive."
+            case .cached:
+                return "Live updates connected. Live updates are connected, but some board details may still be out of date."
+            case .offline:
+                return "Live updates connected. Live updates are connected, but no saved board is available yet."
+            case .simulated:
+                return nil
+            }
+        case .reconnecting:
+            return "Reconnecting… Live updates are paused. Reconnecting; showing the latest we have."
+        case .checkingRegularly:
+            return "Checking for changes. Live updates aren't available. We'll check for changes regularly."
+        }
     }
 }
