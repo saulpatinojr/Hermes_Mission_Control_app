@@ -224,12 +224,19 @@ jobs:
           set -e
           if [ "$XCODE_STATUS" -ne 0 ]; then
             awk '
+              function emit(line) {
+                if (line != "" && !(line in emitted) && total < 9) {
+                  print line
+                  emitted[line] = 1
+                  total++
+                }
+              }
               {
                 lower = tolower($0)
-                if (lower ~ /test case |test suite /) {
-                  contextIndex = (contextIndex % 6) + 1
-                  context[contextIndex] = $0
-                  if (contextCount < 6) contextCount++
+                if (lower ~ /test case .* started/) {
+                  startIndex = (startIndex % 3) + 1
+                  starts[startIndex] = $0
+                  if (startCount < 3) startCount++
                 }
                 if ($0 !~ /^[[:space:]]*$/) {
                   if (tailCount == 0) {
@@ -240,30 +247,31 @@ jobs:
                   }
                   if (tailCount < 2) tailCount++
                 }
-                priority = lower ~ /error:|xctassert|assertion (failed|failure)|assertionfailure|test case .* failed|crash|fatal error|signal|restarting after unexpected exit|failed to launch|timed out|timeout|testing failed|test failed|xcodebuild: error/
-                if (lower ~ /executed / && lower ~ /[1-9][0-9]* failures?/) priority = 1
-                if (priority) {
-                  priorityFound = 1
-                  if (priorityCount < 8) {
-                    print $0
-                    priorityCount++
-                  }
+                if (lower ~ /^executed [0-9]+ tests?,/) executedSummary = $0
+                assertionFailure = lower ~ /xctassert|assertion (failed|failure)|assertionfailure|test case .* failed/
+                priorityFailure = lower ~ /error:|crash|fatal error|signal|restarting after unexpected exit|failed to launch|timed out|timeout|testing failed|test failed|xcodebuild: error/
+                if (lower ~ /executed / && lower ~ /[1-9][0-9]* failures?/) priorityFailure = 1
+                if (assertionFailure) {
+                  assertionCount++
+                  assertions[assertionCount] = $0
+                } else if (priorityFailure) {
+                  priorityCount++
+                  priorities[priorityCount] = $0
                 }
               }
               END {
-                if (!priorityFound) {
-                  startIndex = contextCount < 6 ? 1 : (contextIndex % 6) + 1
-                  for (offset = 0; offset < contextCount; offset++) {
-                    contextSlot = ((startIndex + offset - 1) % 6) + 1
-                    print context[contextSlot]
-                  }
-                  if (tailCount == 2) {
-                    print previousLine
-                    print lastLine
-                  } else if (tailCount == 1) {
-                    print lastLine
-                  }
+                for (i = 1; i <= assertionCount && total < 5; i++) emit(assertions[i])
+                for (i = 1; i <= priorityCount && total < 5; i++) emit(priorities[i])
+                firstStart = startCount < 3 ? 1 : (startIndex % 3) + 1
+                for (offset = 0; offset < startCount; offset++) {
+                  slot = ((firstStart + offset - 1) % 3) + 1
+                  emit(starts[slot])
                 }
+                emit(executedSummary)
+                if (tailCount == 2) {
+                  emit(previousLine)
+                  emit(lastLine)
+                } else if (tailCount == 1) emit(lastLine)
               }
             ' "$LOG_FILE" | sed -E 's#^.*[/]ios/#ios/#' | while IFS= read -r line; do
               line="${line//'%'/'%25'}"
