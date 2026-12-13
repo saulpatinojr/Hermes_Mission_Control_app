@@ -75,5 +75,8 @@
     "vitest": "^4.1.12",
     "wouter": "^3.3.5",
     "zod": "catalog:"
+  },
+  "dependencies": {
+    "js-yaml": "4.3.2"
   }
 }

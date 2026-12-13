@@ -178,6 +178,10 @@ importers:
         version: 5.9.3
 
   app:
+    dependencies:
+      js-yaml:
+        specifier: 4.3.2
+        version: 4.3.2
     devDependencies:
       '@hookform/resolvers':
         specifier: ^3.10.0
