@@ -299,6 +299,42 @@ describe('synthetic pack discovery and supplied loss report', () => {
     }
   });
 
+  it('marks malformed per-pack entries invalid without erasing valid entries', async () => {
+    await withFixtureCopy(async (root) => {
+      const suppliedPath = path.join(root, 'supplied-data.json');
+      const source = JSON.parse(await readFile(suppliedPath, 'utf8'));
+      source.primaryAndSiblingDeclarations['example-garden'] = 42;
+      source.contractInstructions['example-garden'] = 42;
+      source.releaseTags['example-harbor'] = 42;
+      await writeFile(suppliedPath, JSON.stringify(source), 'utf8');
+
+      const result = await readPackDiscoveryReportFromFixtureRoot(root);
+      const garden = result.packs.find(
+        (pack) => pack.manifestName.value === 'example-garden',
+      )!;
+      const harbor = result.packs.find(
+        (pack) => pack.manifestName.value === 'example-harbor',
+      )!;
+
+      expect(result.suppliedDataStatus).toBe('invalid');
+      expect(result.suppliedDataSections.primaryAndSiblingDeclarations).toBe('invalid');
+      expect(result.suppliedDataSections.contractInstructions).toBe('invalid');
+      expect(result.suppliedDataSections.releaseTags).toBe('invalid');
+      expect(garden.agents.primary).toEqual({ status: 'unknown', value: null });
+      expect(garden.agents.siblings).toEqual({ status: 'unknown', names: [] });
+      expect(harbor.agents.primary).toEqual({ status: 'present', value: 'harbor-guide' });
+      expect(harbor.agents.siblings.names).toEqual(['tide-watcher', 'dock-keeper']);
+      expect(garden.instructions.every((item) => item.role === 'unknown')).toBe(true);
+      expect(harbor.instructions.find((item) => item.file.includes('harbor-contract'))?.role)
+        .toBe('contract');
+      expect(garden.releaseTag).toEqual({
+        status: 'present',
+        value: 'example-garden-v1.2.0',
+      });
+      expect(harbor.releaseTag).toEqual({ status: 'missing/unknown', value: null });
+    });
+  });
+
   it('treats whitespace-only catalog notes as invalid and gates absent-pack details', async () => {
     await withFixtureCopy(async (root) => {
       const notePath = path.join(root, 'catalog-note.json');
@@ -452,12 +488,17 @@ describe('synthetic pack discovery and supplied loss report', () => {
   });
 
   it('uses non-zero filesystem identity and falls back when unavailable', () => {
-    expect(directoryIdentityKey({ dev: 12, ino: 34 })).toBe('12:34');
-    expect(directoryIdentityKey({ dev: 0, ino: 34 })).toBeNull();
-    expect(directoryIdentityKey({ dev: 12, ino: 0 })).toBeNull();
+    const firstDeviceId = 9_007_199_254_740_992n;
+    const nextDeviceId = firstDeviceId + 1n;
+    expect(Number(firstDeviceId)).toBe(Number(nextDeviceId));
+    expect(directoryIdentityKey({ dev: firstDeviceId, ino: 34n }))
+      .not.toBe(directoryIdentityKey({ dev: nextDeviceId, ino: 34n }));
+    expect(directoryIdentityKey({ dev: 0n, ino: 34n })).toBeNull();
+    expect(directoryIdentityKey({ dev: 12n, ino: 0n })).toBeNull();
     const seen = new Set<string>();
-    expect(retainUniqueDirectoryIdentity('12:34', seen)).toBe(true);
-    expect(retainUniqueDirectoryIdentity('12:34', seen)).toBe(false);
+    const firstIdentity = directoryIdentityKey({ dev: firstDeviceId, ino: 34n })!;
+    expect(retainUniqueDirectoryIdentity(firstIdentity, seen)).toBe(true);
+    expect(retainUniqueDirectoryIdentity(firstIdentity, seen)).toBe(false);
     expect(retainUniqueDirectoryIdentity(null, seen)).toBe(true);
     expect(retainUniqueDirectoryIdentity(null, seen)).toBe(true);
   });
@@ -467,17 +508,18 @@ describe('synthetic pack discovery and supplied loss report', () => {
       const catalog = path.join(root, 'catalog');
       const originalRoot = path.join(catalog, 'example-garden');
       const alternateCaseRoot = path.join(catalog, 'Example-garden');
-      let alternateStats: Awaited<ReturnType<typeof lstat>> | null = null;
+      let alternateIdentity: string | null = null;
       try {
-        alternateStats = await lstat(alternateCaseRoot);
+        alternateIdentity = directoryIdentityKey(
+          await lstat(alternateCaseRoot, { bigint: true }),
+        );
       } catch {
         context.skip('The filesystem treats differently cased names as separate paths.');
       }
-      const originalStats = await lstat(originalRoot);
+      const originalStats = await lstat(originalRoot, { bigint: true });
       if (
         directoryIdentityKey(originalStats) === null
-        || !alternateStats
-        || directoryIdentityKey(originalStats) !== directoryIdentityKey(alternateStats)
+        || directoryIdentityKey(originalStats) !== alternateIdentity
       ) {
         context.skip('This filesystem does not expose a shared identity for case aliases.');
       }

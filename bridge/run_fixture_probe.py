@@ -490,8 +490,41 @@ def check_contract_probe_requires_base():
     return 0 if passed else 1
 
 
+def check_contract_probe_rejects_malformed_base():
+    env = dict(os.environ)
+    env["BRIDGE_TOKEN"] = TOKEN
+    env.pop("BRIDGE_PROBE_FIXTURE", None)
+    result = subprocess.run(
+        [
+            sys.executable,
+            os.path.join(HERE, "contract_probe.py"),
+            "https://[",
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    passed = (
+        result.returncode == 1
+        and "FAIL  the base URL is invalid; no token was sent" in result.stdout
+        and "Traceback" not in result.stdout
+        and "Traceback" not in result.stderr
+        and TOKEN not in result.stdout
+        and TOKEN not in result.stderr
+    )
+    print(
+        "{}  malformed live base is refused without a traceback".format(
+            "PASS" if passed else "FAIL"
+        )
+    )
+    return 0 if passed else 1
+
+
 def main():
     if check_contract_probe_requires_base() != 0:
+        return 1
+    if check_contract_probe_rejects_malformed_base() != 0:
         return 1
 
     tmp = tempfile.mkdtemp(prefix="bridge-fixture-")

@@ -151,6 +151,29 @@ function isLossCategoryList(value: unknown): boolean {
     && stringValue(category.description).status === 'present');
 }
 
+function isAgentDeclarationEntry(value: unknown): boolean {
+  if (stringValue(value).status === 'present') return true;
+  if (!isRecord(value)) return false;
+  const primaryIsValid = Object.hasOwn(value, 'primary')
+    && (value.primary === null || stringValue(value.primary).status === 'present');
+  const siblingsAreValid = Array.isArray(value.siblings)
+    && value.siblings.every((sibling) =>
+      typeof sibling === 'string' && Boolean(sibling.trim()));
+  return primaryIsValid && siblingsAreValid;
+}
+
+function isOptionalStringEntry(value: unknown): boolean {
+  return value === null || stringValue(value).status === 'present';
+}
+
+function hasValidEntries(
+  value: unknown,
+  isValidEntry: (entry: unknown) => boolean,
+): boolean {
+  return isRecord(value) && Object.entries(value).every(([key, entry]) =>
+    key === 'note' || isValidEntry(entry));
+}
+
 function sectionStatus(
   documentStatus: DocumentStatus,
   source: JsonRecord | null,
@@ -189,10 +212,23 @@ function suppliedDataSectionStatuses(
       (value) => isRecord(value) && isStringList(value.excludedDecoys),
     ),
     primaryAndSiblingDeclarations: sectionStatus(
-      documentStatus, source, 'primaryAndSiblingDeclarations', isRecord),
+      documentStatus,
+      source,
+      'primaryAndSiblingDeclarations',
+      (value) => hasValidEntries(value, isAgentDeclarationEntry),
+    ),
     contractInstructions: sectionStatus(
-      documentStatus, source, 'contractInstructions', isRecord),
-    releaseTags: sectionStatus(documentStatus, source, 'releaseTags', isRecord),
+      documentStatus,
+      source,
+      'contractInstructions',
+      (value) => hasValidEntries(value, isOptionalStringEntry),
+    ),
+    releaseTags: sectionStatus(
+      documentStatus,
+      source,
+      'releaseTags',
+      (value) => hasValidEntries(value, isOptionalStringEntry),
+    ),
     lossCategories: nestedSectionStatus(
       documentStatus,
       source,
@@ -246,19 +282,14 @@ function safeRelativePath(root: string, candidate: string): string | null {
   return relative.split(path.sep).join('/');
 }
 
-/** @internal Used by fixture tests for filesystem identity and fallback behavior. */
-export function directoryIdentityKey(stats: { dev: number; ino: number }): string | null {
+/** @internal Used by fixture tests for exact filesystem identity and fallback behavior. */
+export function directoryIdentityKey(stats: { dev: bigint; ino: bigint }): string | null {
   // If the filesystem does not expose stable non-zero identifiers, fall back
   // to exact normalized path spelling; do not infer case behavior by OS.
-  if (
-    !Number.isFinite(stats.dev)
-    || !Number.isFinite(stats.ino)
-    || stats.dev === 0
-    || stats.ino === 0
-  ) {
+  if (stats.dev === 0n || stats.ino === 0n) {
     return null;
   }
-  return `${stats.dev}:${stats.ino}`;
+  return `${stats.dev.toString()}:${stats.ino.toString()}`;
 }
 
 /** @internal Returns false when an inspected directory identity was already retained. */
@@ -449,15 +480,20 @@ async function packEntry(
   const version = stringValue(manifest.version);
   const declarationKey = manifestName.value ?? dependencyName.value;
 
-  const primaryDeclarations = suppliedDataSections.primaryAndSiblingDeclarations === 'ok'
-    && isRecord(supplied.primaryAndSiblingDeclarations)
+  const primaryDeclarations = isRecord(supplied.primaryAndSiblingDeclarations)
     ? supplied.primaryAndSiblingDeclarations
     : {};
   const declaration = declarationKey ? primaryDeclarations[declarationKey] : undefined;
-  const declarationRecord = isRecord(declaration) ? declaration : null;
-  const primary = stringValue(declarationRecord?.primary);
+  const declarationIsValid = isAgentDeclarationEntry(declaration);
+  const declarationRecord = declarationIsValid && isRecord(declaration)
+    ? declaration
+    : null;
+  const primary = declarationIsValid
+    ? stringValue(typeof declaration === 'string' ? declaration : declarationRecord?.primary)
+    : { status: 'unknown' as const, value: null };
   const siblingValues = declarationRecord?.siblings;
-  const siblingsWereSupplied = Array.isArray(siblingValues)
+  const siblingsWereSupplied = Boolean(declarationIsValid)
+    && Array.isArray(siblingValues)
     && siblingValues.every((value) =>
       typeof value === 'string' && Boolean(value.trim()));
   const siblings = {
@@ -498,15 +534,16 @@ async function packEntry(
   const promptNames = await markdownFiles(path.join(packRoot, '.apm', 'prompts'));
   const prompts = promptNames.map((name) => `.apm/prompts/${name}`);
   const instructionNames = await markdownFiles(path.join(packRoot, '.apm', 'instructions'));
-  const contractDeclarations = suppliedDataSections.contractInstructions === 'ok'
-    && isRecord(supplied.contractInstructions)
+  const contractDeclarations = isRecord(supplied.contractInstructions)
     ? supplied.contractInstructions
     : {};
   const contractValue = declarationKey ? contractDeclarations[declarationKey] : undefined;
   const contractKnown = Boolean(declarationKey)
     && Object.hasOwn(contractDeclarations, declarationKey!)
-    && (contractValue === null || stringValue(contractValue).status === 'present');
-  const contractName = stringValue(contractValue);
+    && isOptionalStringEntry(contractValue);
+  const contractName = contractKnown
+    ? stringValue(contractValue)
+    : { status: 'unknown' as const, value: null };
   const instructions = instructionNames.map((name) => {
     const instruction = name.replace(/\.md$/i, '');
     return {
@@ -530,11 +567,15 @@ async function packEntry(
       filesBelow(path.join(packRoot, folder), packRoot)))
   ).flat().sort();
 
-  const releaseTags = suppliedDataSections.releaseTags === 'ok'
-    && isRecord(supplied.releaseTags)
+  const releaseTags = isRecord(supplied.releaseTags)
     ? supplied.releaseTags
     : {};
-  const releaseTagValue = declarationKey ? stringValue(releaseTags[declarationKey]) : null;
+  const rawReleaseTag = declarationKey ? releaseTags[declarationKey] : undefined;
+  const releaseTagValue = declarationKey
+    && Object.hasOwn(releaseTags, declarationKey)
+    && isOptionalStringEntry(rawReleaseTag)
+    ? stringValue(rawReleaseTag)
+    : null;
   const releaseTag = releaseTagValue?.status === 'present'
     ? { status: 'present' as const, value: releaseTagValue.value }
     : { status: 'missing/unknown' as const, value: null };
@@ -716,7 +757,7 @@ export async function readPackDiscoveryReportFromFixtureRoot(
     seenDeclaredRoots.add(relativeCatalogPath);
 
     try {
-      const rootStats = await lstat(packRoot);
+      const rootStats = await lstat(packRoot, { bigint: true });
       if (!rootStats.isDirectory()) {
         rootIssues.push({ index, root: rootLabel, status: 'not-a-directory' });
         continue;

@@ -59,10 +59,14 @@ TOKEN = os.environ.get("BRIDGE_TOKEN", "")
 FIXTURE_TOKEN = "fixture+only/encoding?"
 
 
-def is_fixture_probe():
-    if not BASE or "?" in BASE or "#" in BASE:
+def is_fixture_probe(base=None):
+    candidate = BASE if base is None else base
+    if not candidate or "?" in candidate or "#" in candidate:
         return False
-    target = urlsplit(BASE)
+    try:
+        target = urlsplit(candidate)
+    except ValueError:
+        return False
     try:
         is_loopback = bool(
             target.hostname and ipaddress.ip_address(target.hostname).is_loopback
@@ -139,6 +143,26 @@ def check(name, cond, detail=""):
         failures.append(name)
 
 
+def response_body_error(status, body):
+    if status is not None and 300 <= status < 400:
+        return f"refused redirect (HTTP status {status})"
+    if not body:
+        return None
+    try:
+        json.loads(body)
+    except (TypeError, ValueError):
+        return f"response body is not valid JSON (HTTP status {status})"
+    return None
+
+
+def checked_response_body(status, body, label):
+    error = response_body_error(status, body)
+    if error:
+        check(label, False, error)
+        return ""
+    return body
+
+
 def redirect_safety_check():
     forwarded_tokens = []
 
@@ -163,8 +187,11 @@ def redirect_safety_check():
                 "Location",
                 "http://127.0.0.1:{}/target".format(target.server_port),
             )
-            self.send_header("Content-Length", "0")
+            redirect_body = b"<html>redirected</html>"
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(redirect_body)))
             self.end_headers()
+            self.wfile.write(redirect_body)
 
         def log_message(self, _format, *_args):
             pass
@@ -173,13 +200,17 @@ def redirect_safety_check():
     origin_thread = threading.Thread(target=origin.serve_forever, daemon=True)
     origin_thread.start()
     try:
-        status, _, _ = request_at_base(
+        status, _, body = request_at_base(
             "GET",
             "/start",
             FIXTURE_TOKEN,
             base="http://127.0.0.1:{}".format(origin.server_port),
         )
-        return status == 302 and forwarded_tokens == []
+        return (
+            status == 302
+            and response_body_error(status, body) == "refused redirect (HTTP status 302)"
+            and forwarded_tokens == []
+        )
     except OSError:
         return False
     finally:
@@ -218,6 +249,11 @@ def probe_safety_checks():
         == "the base URL must include a hostname",
     )
     check(
+        "malformed IPv6 base is refused without a traceback",
+        not is_fixture_probe("https://[")
+        and base_url_error("https://[", False) == "the base URL is invalid",
+    )
+    check(
         "raw request target preserves HTTPS and path prefix",
         raw_request_path("https://localhost/prefix/", "/api/tasks")
         == "/prefix/api/tasks"
@@ -247,7 +283,7 @@ def probe_safety_checks():
     )
     if FIXTURE_PROBE:
         check(
-            "authenticated redirects are refused without forwarding the token",
+            "HTML redirect is reported by status without forwarding the token",
             redirect_safety_check(),
         )
     else:
@@ -256,7 +292,13 @@ def probe_safety_checks():
 
 def req(method, path, token=None, body=None, headers=None):
     base = BASE
-    return request_at_base(method, path, token, body, headers, base)
+    status, response_headers, body_text = request_at_base(
+        method, path, token, body, headers, base)
+    return (
+        status,
+        response_headers,
+        checked_response_body(status, body_text, "API response"),
+    )
 
 
 class RefuseRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -312,8 +354,9 @@ def raw_content_length_request(value):
     except ValueError:
         return None, ""
     connection = connection_type(target.hostname, target.port, timeout=2)
-    return raw_content_length_exchange(
+    status, body = raw_content_length_exchange(
         connection, raw_request_path(BASE, "/api/tasks"), TOKEN, value)
+    return status, checked_response_body(status, body, "raw wire response")
 
 
 def board_tasks(token):
