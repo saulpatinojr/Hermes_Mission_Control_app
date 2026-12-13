@@ -582,7 +582,15 @@ def main():
             [sys.executable, "-B", os.path.join(HERE, "doctor_probe.py")],
             timeout=120,
         )
-        return doctor_probe.returncode
+        if doctor_probe.returncode != 0:
+            return doctor_probe.returncode
+        # Unwired pairing core: in-process fixture tests only; the
+        # bridge above never imports it.
+        pairing_probe = subprocess.run(
+            [sys.executable, "-B", os.path.join(HERE, "pairing_probe.py")],
+            timeout=120,
+        )
+        return pairing_probe.returncode
     finally:
         empty_bridge.terminate()
         try:

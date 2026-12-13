@@ -61,6 +61,52 @@ bridge-owned push database, in a separate table from browser subscriptions and
 the kanban database. The route never logs the device token. It stores
 preferences only; it does not send notifications.
 
+### Pairing core (not wired in)
+
+`pairing.py` holds the pairing store, state machine, and payload format that
+a later step will connect. The bridge does not import it, and it adds no
+route, command, QR code, or app behaviour. Nothing here changes how the
+bridge checks its token today. Its fixture tests are
+`python3 bridge/pairing_probe.py`; `run_fixture_probe.py` also runs them.
+
+How a pairing moves, in plain words:
+
+1. **Offer.** The host creates an offer with a random pairing id and a
+   one-time code (128 random bits). The store keeps only a hash of the
+   code. An offer lasts 120 seconds by default, and that limit covers the
+   whole pairing, not just the first step.
+2. **Payload.** The offer can be written as `mc-pair:v1:<data>`. The data
+   holds only the bridge's HTTPS address (given by the caller), the
+   pairing id, the one-time code, the expiry time, and optional display
+   labels. It has no place for the shared bridge token, a device
+   credential, a permission level, or a state. Reading a payload refuses
+   other versions, oversized or malformed data, addresses that are not
+   HTTPS or that contain a user name or password, blank or missing
+   fields, and any field it does not recognise.
+3. **Claim.** A device presents the code with a short plain device name
+   (up to 64 characters). Only one claim can win. The winner gets a claim
+   secret once; the store keeps only its hash. A claim gives no access.
+4. **Decision.** The host approves or rejects. Approval records what was
+   granted: `read` by default, `controls` only when the host explicitly
+   grants it. Nothing in the payload or the request can raise the level.
+   Approval does not create a credential. Rejection ends the pairing.
+5. **Collect.** The device presents its claim secret once. In the same
+   store step that marks the pairing collected, the store creates a device
+   record and a device credential (256 random bits). The credential is
+   returned once and only its hash is stored. A second collect gets
+   nothing. If the device loses that reply, it must pair again; there is
+   no way to issue the same credential twice.
+
+Expiry is checked at claim, at decision, and at collect, and an expired
+pairing cannot be revived. Wrong codes and wrong claim secrets do not end
+the pairing, so a stray attempt cannot block the real device. Revoking a
+device marks it revoked and can be repeated safely. Lookups report a device
+as unknown, active, or revoked and never hand back a stored hash. Codes,
+claim secrets, and credentials never appear in the store, in error
+messages, or in printed values. Every state change runs in one locked store
+transaction with a conditional update, so racing claims or collects have at
+most one winner. Every secret comparison uses `hmac.compare_digest`.
+
 ### Native notification planning core
 
 `native_push_sender.py` is an explicitly invoked planning layer, not a sender.
