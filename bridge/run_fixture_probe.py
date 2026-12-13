@@ -601,7 +601,13 @@ def main():
             [sys.executable, "-B", os.path.join(HERE, "pairing_routes_probe.py")],
             timeout=120,
         )
-        return pairing_routes_probe.returncode
+        if pairing_routes_probe.returncode != 0:
+            return pairing_routes_probe.returncode
+        pairing_cli_probe = subprocess.run(
+            [sys.executable, "-B", os.path.join(HERE, "pairing_cli_probe.py")],
+            timeout=120,
+        )
+        return pairing_cli_probe.returncode
     finally:
         empty_bridge.terminate()
         try:

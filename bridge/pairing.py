@@ -230,6 +230,15 @@ class Claim:
 
 
 @dataclass(frozen=True)
+class PairingStatus:
+    """A host-side pairing view without codes, hashes, or credentials."""
+
+    state: str
+    expires_at: float
+    device_label: object
+
+
+@dataclass(frozen=True)
 class Collected:
     device_id: str
     credential: Secret
@@ -307,6 +316,11 @@ def _valid_stored_expiry(value):
             and isinstance(value, (int, float))
             and math.isfinite(value)
             and value > 0)
+
+
+def _valid_stored_hash(value):
+    return (isinstance(value, str) and len(value) == 64
+            and _STORED_HASH_RE.match(value) is not None)
 
 
 def _sqlite_uri(path, mode):
@@ -411,16 +425,61 @@ class PairingStore:
     # -- offer -----------------------------------------------------------
 
     def create_offer(self, requested_scope=SCOPE_READ,
-                     ttl_seconds=DEFAULT_TTL_SECONDS):
+                     ttl_seconds=DEFAULT_TTL_SECONDS,
+                     refuse_if_active=False):
         if requested_scope not in SCOPES:
             raise ValueError("requested scope must be read or controls")
         if (isinstance(ttl_seconds, bool) or not isinstance(ttl_seconds, int)
                 or ttl_seconds <= 0 or ttl_seconds > MAX_TTL_SECONDS):
             raise ValueError("pairing lifetime is out of range")
+        if not isinstance(refuse_if_active, bool):
+            raise ValueError("active pairing option must be boolean")
         pairing_id = secrets.token_hex(PAIRING_ID_BYTES)
         code = secrets.token_urlsafe(CODE_BYTES)
 
         def run(conn, now):
+            if refuse_if_active:
+                pending = conn.execute(
+                    "SELECT pairing_id, state, expires_at, device_label,"
+                    " code_hash, claim_secret_hash, requested_scope,"
+                    " approved_scope"
+                    " FROM pairing_offers WHERE state IN (?, ?, ?)",
+                    (STATE_OFFERED, STATE_CLAIMED, STATE_APPROVED)).fetchall()
+                for row in pending:
+                    if (not _valid_stored_expiry(row["expires_at"])
+                            or not _valid_stored_hash(row["code_hash"])
+                            or row["requested_scope"] not in SCOPES
+                            or (row["state"] == STATE_OFFERED
+                                and row["claim_secret_hash"] is not None)
+                            or (row["state"] in (STATE_CLAIMED, STATE_APPROVED)
+                                and not _valid_stored_hash(
+                                    row["claim_secret_hash"]))
+                            or (row["state"] == STATE_APPROVED
+                                and row["approved_scope"] not in SCOPES)):
+                        raise ValueError("pairing store contains invalid data")
+                    if (row["state"] in (STATE_OFFERED, STATE_CLAIMED)
+                            and row["approved_scope"] is not None):
+                        raise ValueError("pairing store contains invalid data")
+                    label = row["device_label"]
+                    if label is not None:
+                        if not isinstance(label, str):
+                            raise ValueError("pairing store contains invalid data")
+                        try:
+                            if _clean_label(label) != label:
+                                raise ValueError(
+                                    "pairing store contains invalid data")
+                        except ValueError:
+                            raise ValueError(
+                                "pairing store contains invalid data") from None
+                    elif row["state"] in (STATE_CLAIMED, STATE_APPROVED):
+                        raise ValueError("pairing store contains invalid data")
+                    if (row["state"] == STATE_OFFERED
+                            and row["device_label"] is not None):
+                        raise ValueError("pairing store contains invalid data")
+                    if now >= row["expires_at"]:
+                        self._expire(conn, row["pairing_id"], row["state"])
+                    else:
+                        return None
             expires_at = now + ttl_seconds
             conn.execute(
                 "INSERT INTO pairing_offers (pairing_id, code_hash, created_at,"
@@ -651,6 +710,38 @@ class PairingStore:
             conn.close()
         return None if row is None else self._record(row)
 
+    def list_devices(self):
+        """Return safe device records in creation order; never returns hashes."""
+        conn = self._connect_readonly()
+        try:
+            rows = conn.execute(
+                "SELECT device_id, label, scope, created_at, last_seen_at,"
+                " revoked_at, credential_hash FROM paired_devices"
+                " ORDER BY created_at, device_id").fetchall()
+        finally:
+            conn.close()
+        records = []
+        for row in rows:
+            record = self._record(row)
+            if (not _valid_id(record.device_id)
+                    or not _valid_stored_hash(row["credential_hash"])
+                    or not isinstance(record.label, str)
+                    or not isinstance(record.scope, str)
+                    or record.scope not in SCOPES
+                    or not _valid_stored_expiry(record.created_at)
+                    or not _valid_stored_expiry(record.last_seen_at)
+                    or (record.revoked_at is not None
+                        and not _valid_stored_expiry(record.revoked_at))):
+                raise ValueError("pairing store contains invalid device data")
+            try:
+                if _clean_label(record.label) != record.label:
+                    raise ValueError("pairing store contains invalid device data")
+            except ValueError:
+                raise ValueError(
+                    "pairing store contains invalid device data") from None
+            records.append(record)
+        return records
+
     def touch_device(self, device_id, timeout=None):
         """Update ``last_seen_at`` for an active device. Returns True if updated.
 
@@ -706,6 +797,64 @@ class PairingStore:
         finally:
             conn.close()
         return None if row is None else row["state"]
+
+    def pairing_status(self, pairing_id):
+        """Return safe state, expiry, and label details for host-side prompts."""
+        if not _valid_id(pairing_id):
+            return None
+        conn = self._connect_readonly()
+        try:
+            row = conn.execute(
+                "SELECT state, expires_at, device_label, code_hash,"
+                " claim_secret_hash, requested_scope, approved_scope"
+                " FROM pairing_offers"
+                " WHERE pairing_id = ?", (pairing_id,)).fetchone()
+        finally:
+            conn.close()
+        if row is None:
+            return None
+        state = row["state"]
+        expiry = row["expires_at"]
+        label = row["device_label"]
+        if (state not in (STATE_OFFERED, STATE_CLAIMED, STATE_APPROVED,
+                          STATE_COLLECTED, STATE_REJECTED, STATE_EXPIRED)
+                or not _valid_stored_expiry(expiry)
+                or not _valid_stored_hash(row["code_hash"])
+                or row["requested_scope"] not in SCOPES):
+            raise ValueError("pairing store contains invalid pairing data")
+        claim_hash = row["claim_secret_hash"]
+        if (claim_hash is not None and not _valid_stored_hash(claim_hash)):
+            raise ValueError("pairing store contains invalid pairing data")
+        if (state in (STATE_CLAIMED, STATE_APPROVED, STATE_COLLECTED)
+                and not _valid_stored_hash(claim_hash)):
+            raise ValueError("pairing store contains invalid pairing data")
+        if (state in (STATE_APPROVED, STATE_COLLECTED)
+                and row["approved_scope"] not in SCOPES):
+            raise ValueError("pairing store contains invalid pairing data")
+        if (row["approved_scope"] is not None
+                and row["approved_scope"] not in SCOPES):
+            raise ValueError("pairing store contains invalid pairing data")
+        if (state == STATE_OFFERED
+                and (label is not None
+                     or row["claim_secret_hash"] is not None
+                     or row["approved_scope"] is not None)):
+            raise ValueError("pairing store contains invalid pairing data")
+        if (state == STATE_CLAIMED and row["approved_scope"] is not None):
+            raise ValueError("pairing store contains invalid pairing data")
+        if (state in (STATE_CLAIMED, STATE_APPROVED, STATE_COLLECTED)
+                and label is None):
+            raise ValueError("pairing store contains invalid pairing data")
+        if label is not None:
+            if not isinstance(label, str):
+                raise ValueError("pairing store contains invalid pairing data")
+            try:
+                if _clean_label(label) != label:
+                    raise ValueError(
+                        "pairing store contains invalid pairing data")
+            except ValueError:
+                raise ValueError(
+                    "pairing store contains invalid pairing data") from None
+        return PairingStatus(state, expiry, label)
 
 
 # -- payload codec -------------------------------------------------------

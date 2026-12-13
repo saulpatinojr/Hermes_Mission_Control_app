@@ -67,12 +67,43 @@ preferences only; it does not send notifications.
 `bridge.py` opens an existing pairing store through
 `PairingStore.open_existing` to authenticate `X-Device-Credential`
 requests and to serve the two network pairing routes below. Initiation
-(creating an offer) and approval or rejection stay host-side; the bridge
-exposes no offer, approve, reject, CLI, QR, or app routes, and leaves
-legacy token handling unchanged. Its fixture tests are
+(creating an offer) and approval or rejection stay host-side in
+`pairing_cli.py`; the bridge exposes no offer, approve, reject, QR, or app
+routes and leaves legacy authentication unchanged. Fixture tests include
 `python3 bridge/pairing_probe.py`, `python3 bridge/device_auth_probe.py`,
-and `python3 bridge/pairing_routes_probe.py`; `run_fixture_probe.py` runs
-all three.
+`python3 bridge/pairing_routes_probe.py`, and
+`python3 bridge/pairing_cli_probe.py`; `run_fixture_probe.py` runs them.
+
+### Connect and manage phones on the bridge machine
+
+Set `BRIDGE_PAIRING_DB` to the intended file location first. The folder that
+contains it must already exist. From the bridge folder, the owner explicitly
+runs `python pairing_cli.py init-store` on first use; that command creates
+storage only at the configured location. The `pair`, `devices`, and `revoke`
+commands never create storage. A missing, unreadable, corrupt, or folder
+location produces a plain error and a repair instruction.
+
+Run `python pairing_cli.py pair` in the owner's interactive terminal. The
+command asks for the phone's HTTPS bridge address, creates one short-lived
+request, and shows its text once in that terminal. The text is not written to
+a file or log. The request expires after the core's default 120 seconds.
+Press Ctrl+C to cancel. If another request is still active, the command
+refuses to start a second one; after an old request expires, starting again
+marks it expired first. The pairing core has no matching confirmation phrase
+or number, so the owner compares the phone label instead.
+
+The command waits up to the request's expiry for the phone. It shows the
+phone's label and asks for an exact `yes` to approve; empty or unclear answers
+reject it. Approval allows the phone to view the board by default. A separate
+exact `yes` is required before the phone can also make changes. Approval only
+records the owner's choice; the phone completes its one-time collection over
+the existing claim and collect routes.
+
+Run `python pairing_cli.py devices` to show each phone's ID, label, abilities,
+creation time, last-seen time, and whether access is connected or turned off.
+Run `python pairing_cli.py revoke <device-id>` to show the label and confirm
+before turning off access. Unknown IDs and phones already turned off produce
+plain messages without a store change.
 
 Network pairing routes (frozen contract):
 
