@@ -13,15 +13,25 @@ import sys
 
 MIN_PYTHON = (3, 8)
 DEFAULT_HOME = os.path.expandvars(r"%LOCALAPPDATA%\hermes")
-REQUIRED_TABLES = (
-    # Board tables referenced by the bridge's read queries.
-    "tasks",
-    "task_links",
-    "task_comments",
-    "task_runs",
-    "task_events",
-    "task_attachments",
-)
+# Minimum columns used by bridge.py's SQL filters, ordering, and direct
+# required lookups. Optional SELECT * fields stay optional.
+REQUIRED_COLUMNS = {
+    "tasks": (
+        "id", "title", "status", "assignee", "tenant", "created_at",
+        "idempotency_key",
+    ),
+    "task_links": ("parent_id", "child_id"),
+    "task_comments": ("task_id", "created_at"),
+    "task_runs": (
+        "id", "task_id", "profile", "outcome", "status", "started_at",
+        "ended_at", "last_heartbeat_at",
+    ),
+    "task_events": (
+        "id", "task_id", "run_id", "kind", "payload", "created_at",
+    ),
+    "task_attachments": ("id", "task_id"),
+}
+REQUIRED_TABLES = tuple(REQUIRED_COLUMNS)
 
 
 def emit(label, state, message):
@@ -52,6 +62,22 @@ def check_database():
                     "SELECT name FROM sqlite_master WHERE type = 'table'"
                 )
             }
+            missing_tables = [
+                table for table in REQUIRED_TABLES if table not in existing
+            ]
+            missing_columns = {}
+            for table in REQUIRED_TABLES:
+                if table not in existing:
+                    continue
+                found_columns = {
+                    row[1]
+                    for row in connection.execute(
+                        'PRAGMA table_info("{}")'.format(table)
+                    )
+                }
+                missing = sorted(set(REQUIRED_COLUMNS[table]) - found_columns)
+                if missing:
+                    missing_columns[table] = missing
         finally:
             connection.close()
     except (OSError, sqlite3.Error, ValueError):
@@ -60,12 +86,20 @@ def check_database():
             "and file access."
         )
 
-    if any(table not in existing for table in REQUIRED_TABLES):
+    if missing_tables:
         return False, (
             "a table the bridge needs is missing; point BRIDGE_DB to the "
             "correct board database."
         )
-    return True, "the board database opens read-only and has the tables the bridge reads."
+    if missing_columns:
+        return False, (
+            "the board database is missing columns the bridge reads; point "
+            "BRIDGE_DB to the correct board database."
+        )
+    return True, (
+        "the board database opens read-only and has the tables and columns "
+        "the bridge reads."
+    )
 
 
 def check_port_setting():
@@ -110,7 +144,12 @@ def check_local_health(port):
         connection.request("GET", "/api/health")
         response = connection.getresponse()
         payload = json.loads(response.read(4096).decode("utf-8"))
-        if response.status == 200 and payload.get("ok") is True:
+        if (
+            response.status == 200
+            and isinstance(payload, dict)
+            and payload.get("ok") is True
+            and payload.get("service") == "mission-control-bridge"
+        ):
             return True
     except (OSError, ValueError, http.client.HTTPException):
         pass
@@ -210,7 +249,8 @@ def run(skip_port_check=False):
         emit(
             "Local health check",
             "needs attention (advisory)",
-            "nothing answered; start the bridge if it should be running.",
+            "the expected bridge health check did not answer; check that the "
+            "bridge is running on the configured port.",
         )
 
     if required_failures:

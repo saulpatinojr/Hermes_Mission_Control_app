@@ -51,7 +51,7 @@ import urllib.request
 from urllib.parse import urlsplit
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-TOKEN = "fixture-token"
+TOKEN = "fixture+only/encoding?"
 BASE = "http://127.0.0.1:8791"
 
 SCHEMA = """
@@ -71,8 +71,8 @@ CREATE TABLE task_runs (
     last_heartbeat_at INTEGER, summary TEXT, error TEXT, metadata TEXT
 );
 CREATE TABLE task_events (
-    id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT, kind TEXT,
-    payload TEXT, created_at INTEGER
+    id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT, run_id INTEGER,
+    kind TEXT, payload TEXT, created_at INTEGER
 );
 CREATE TABLE task_attachments (
     id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT, filename TEXT,
@@ -481,6 +481,7 @@ def main():
             return 1
         probe_env = dict(env)
         probe_env["BRIDGE_PROBE_WRITES"] = "1"
+        probe_env["BRIDGE_PROBE_FIXTURE"] = "1"
         probe = subprocess.run(
             [sys.executable, os.path.join(HERE, "contract_probe.py"), BASE],
             env=probe_env)

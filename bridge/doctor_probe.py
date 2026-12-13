@@ -12,17 +12,11 @@ import sys
 import tempfile
 import threading
 
+from doctor import REQUIRED_COLUMNS
+
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DOCTOR = os.path.join(HERE, "doctor.py")
-TABLES = (
-    "tasks",
-    "task_links",
-    "task_comments",
-    "task_runs",
-    "task_events",
-    "task_attachments",
-)
 FIXTURE_TOKEN = "doctor-fixture-token"
 FIXTURE_LABELS = {
     "BRIDGE_ENV_ID": "fixture-id",
@@ -31,31 +25,49 @@ FIXTURE_LABELS = {
 }
 
 
-def create_database(path, missing=()):
+def create_database(path, missing=(), missing_column=None):
     connection = sqlite3.connect(path)
     try:
-        for table in TABLES:
+        for table, required_columns in REQUIRED_COLUMNS.items():
             if table not in missing:
-                connection.execute(
-                    'CREATE TABLE "{}" (id INTEGER PRIMARY KEY)'.format(table)
-                )
+                columns = [
+                    column for column in required_columns
+                    if missing_column != (table, column)
+                ]
+                definitions = [
+                    '"{}" INTEGER PRIMARY KEY'.format(column)
+                    if column == "id"
+                    else '"{}" TEXT'.format(column)
+                    for column in columns
+                ]
+                connection.execute('CREATE TABLE "{}" ({})'.format(
+                    table, ", ".join(definitions)))
         connection.commit()
     finally:
         connection.close()
 
 
-def create_cli(bin_dir):
+def create_cli(bin_dir, windows=None):
+    if windows is None:
+        windows = os.name == "nt"
     os.makedirs(bin_dir, exist_ok=True)
-    cli = os.path.join(bin_dir, "hermes")
+    cli = os.path.join(bin_dir, "hermes.cmd" if windows else "hermes")
     with open(cli, "w", encoding="utf-8") as handle:
-        handle.write("fixture locator only; doctor must not run this file\n")
-    os.chmod(cli, 0o755)
+        if windows:
+            handle.write("@echo off\r\n")
+        else:
+            handle.write("#!/bin/sh\nexit 0\n")
+    if not windows:
+        os.chmod(cli, 0o755)
+    return cli
 
 
-def base_environment(root, database):
+def base_environment(root, database, windows=None):
+    if windows is None:
+        windows = os.name == "nt"
     bin_dir = os.path.join(root, "with-cli")
-    create_cli(bin_dir)
-    return {
+    create_cli(bin_dir, windows=windows)
+    env = {
         "BRIDGE_DB": database,
         "BRIDGE_TOKEN": FIXTURE_TOKEN,
         "BRIDGE_ENV_ID": FIXTURE_LABELS["BRIDGE_ENV_ID"],
@@ -65,6 +77,9 @@ def base_environment(root, database):
         "BRIDGE_EXTRA_ROOTS": "",
         "PATH": bin_dir,
     }
+    if windows:
+        env["PATHEXT"] = ".COM;.EXE;.BAT;.CMD"
+    return env
 
 
 def snapshot(root):
@@ -147,24 +162,24 @@ def run_case(name, setup, mutate_env, expected_status, expected_lines):
         return all(checks)
 
 
-class HealthHandler(BaseHTTPRequestHandler):
-    def do_GET(self):
-        body = json.dumps({"ok": True}).encode("utf-8")
-        self.send_response(200 if self.path == "/api/health" else 404)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    def log_message(self, _format, *_args):
-        pass
-
-
-def run_loopback_case():
+def run_loopback_case(label, body, expected_health):
     with tempfile.TemporaryDirectory() as root:
         database = os.path.join(root, "board.db")
         create_database(database)
         env = base_environment(root, database)
+
+        class HealthHandler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                response_body = body
+                self.send_response(200 if self.path == "/api/health" else 404)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(response_body)))
+                self.end_headers()
+                self.wfile.write(response_body)
+
+            def log_message(self, _format, *_args):
+                pass
+
         server = HTTPServer(("127.0.0.1", 0), HealthHandler)
         env["BRIDGE_PORT"] = str(server.server_port)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -172,10 +187,15 @@ def run_loopback_case():
         try:
             process, unchanged = run_doctor(root, env, skip_port=False)
             lines = process.stdout.splitlines()
+            health_line = (
+                "Local health check: OK — the bridge answered its health check on this computer."
+                if expected_health
+                else "Local health check: needs attention (advisory) — the expected bridge health check did not answer; check that the bridge is running on the configured port."
+            )
             checks = [
                 process.returncode == 0,
-                "Local health check: OK — the bridge answered its health check on this computer."
-                in lines,
+                health_line in lines,
+                "Required checks: OK — all required setup checks passed." in lines,
                 process.stderr == "",
                 FIXTURE_TOKEN not in process.stdout,
                 root not in process.stdout,
@@ -184,18 +204,64 @@ def run_loopback_case():
             labels = (
                 "exit code",
                 "loopback health line",
+                "required summary is printed",
                 "no diagnostic leakage to stderr",
                 "token value is not printed",
                 "temporary file path is not printed",
                 "no file was created or changed",
             )
             for item, ok in zip(labels, checks):
-                report("loopback health check — {}".format(item), ok)
+                report("{} — {}".format(label, item), ok)
             return all(checks)
         finally:
             server.shutdown()
             server.server_close()
             thread.join(timeout=2)
+
+
+def run_windows_cli_fixture_shape():
+    with tempfile.TemporaryDirectory() as root:
+        database = os.path.join(root, "board.db")
+        create_database(database)
+        env = base_environment(root, database, windows=True)
+        cli = os.path.join(root, "with-cli", "hermes.cmd")
+        with open(cli, "r", encoding="utf-8") as handle:
+            stub_body = handle.read()
+        checks = [
+            os.path.isfile(cli),
+            stub_body.strip() == "@echo off",
+            ".CMD" in env.get("PATHEXT", "").upper().split(";"),
+        ]
+        if os.name == "nt":
+            lookup_env = dict(os.environ)
+            lookup_env.update(env)
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    "-c",
+                    "import shutil; print(shutil.which('hermes') or '')",
+                ],
+                env=lookup_env,
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            checks.append(
+                result.returncode == 0
+                and result.stdout.strip().lower() == cli.lower()
+            )
+        else:
+            checks.append(True)
+        labels = (
+            "Windows command stub exists",
+            "Windows command stub is a no-op",
+            "PATHEXT includes CMD",
+            "Windows command lookup resolves the stub",
+        )
+        for label, ok in zip(labels, checks):
+            report("Windows-resolvable Hermes fixture — {}".format(label), ok)
+        return all(checks)
 
 
 def main():
@@ -208,7 +274,7 @@ def main():
         0,
         (
             "Python version: OK — Python 3.8 or newer is available.",
-            "Board database: OK — the board database opens read-only and has the tables the bridge reads.",
+            "Board database: OK — the board database opens read-only and has the tables and columns the bridge reads.",
             "Hermes command: OK — found on PATH; it was not run.",
             "Bridge access: OK — a bridge token is set.",
             "Environment labels: OK — all three labels are set.",
@@ -242,6 +308,20 @@ def main():
         1,
         (
             "Board database: needs attention — a table the bridge needs is missing; point BRIDGE_DB to the correct board database.",
+            "Required checks: needs attention — fix the required items before relying on protected routes and controls.",
+        ),
+    )
+
+    def missing_required_column_database(path):
+        create_database(path, missing_column=("tasks", "title"))
+
+    all_ok &= run_case(
+        "database missing a required column",
+        missing_required_column_database,
+        lambda _root, _env: None,
+        1,
+        (
+            "Board database: needs attention — the board database is missing columns the bridge reads; point BRIDGE_DB to the correct board database.",
             "Required checks: needs attention — fix the required items before relying on protected routes and controls.",
         ),
     )
@@ -332,7 +412,28 @@ def main():
         ),
     )
 
-    all_ok &= run_loopback_case()
+    for label, body, expected_health in (
+        (
+            "valid loopback health response",
+            json.dumps({
+                "ok": True,
+                "service": "mission-control-bridge",
+            }).encode("utf-8"),
+            True,
+        ),
+        ("array loopback health response", b"[]", False),
+        (
+            "wrong-service loopback health response",
+            json.dumps({
+                "ok": True,
+                "service": "different-service",
+            }).encode("utf-8"),
+            False,
+        ),
+        ("non-JSON loopback health response", b"not-json", False),
+    ):
+        all_ok &= run_loopback_case(label, body, expected_health)
+    all_ok &= run_windows_cli_fixture_shape()
     print("Bridge doctor fixture checks: {}".format(
         "passed" if all_ok else "failed"
     ))

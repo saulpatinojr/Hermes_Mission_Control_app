@@ -1,11 +1,13 @@
 import { createHash } from 'node:crypto';
-import { readFile, readdir, stat } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { tmpdir } from 'node:os';
 import { beforeAll, describe, expect, it } from 'vitest';
 import {
   formatPackDiscoveryReport,
   readPackDiscoveryReport,
+  readPackDiscoveryReportFromFixtureRoot,
   type PackDiscoveryReport,
 } from './packs-discovery';
 
@@ -61,6 +63,17 @@ function packNamed(name: string) {
   return found!;
 }
 
+async function withFixtureCopy<T>(run: (root: string) => Promise<T>): Promise<T> {
+  const temporaryParent = await mkdtemp(path.join(tmpdir(), 'packs-discovery-fixture-'));
+  const root = path.join(temporaryParent, 'fixtures');
+  await cp(FIXTURE_ROOT, root, { recursive: true });
+  try {
+    return await run(root);
+  } finally {
+    await rm(temporaryParent, { recursive: true, force: true });
+  }
+}
+
 beforeAll(async () => {
   supplied = JSON.parse(
     await readFile(path.join(FIXTURE_ROOT, 'supplied-data.json'), 'utf8'),
@@ -97,6 +110,9 @@ describe('synthetic pack discovery and supplied loss report', () => {
     await collect(path.join(FIXTURE_ROOT, 'catalog'));
     expect(allManifestFiles).toContain('catalog/apm.yml');
     expect(allManifestFiles.length).toBeGreaterThan(report.packs.length);
+    expect(report.catalogStatus).toBe('ok');
+    expect(report.suppliedDataStatus).toBe('ok');
+    expect(report.catalogNoteStatus).toBe('ok');
   });
 
   it('reports the normal single-agent pack and applies supplied loss items', () => {
@@ -227,5 +243,218 @@ describe('synthetic pack discovery and supplied loss report', () => {
     expect(formatPackDiscoveryReport(report)).toContain(
       'Additional catalog pack: absent/unknown; shape unknown.',
     );
+  });
+
+  it('preserves the supplied absent-pack shape in the formatted report', async () => {
+    await withFixtureCopy(async (root) => {
+      const notePath = path.join(root, 'catalog-note.json');
+      const note = JSON.parse(await readFile(notePath, 'utf8'));
+      note.absentPack.shape = 'fixture-recorded-shape';
+      await writeFile(notePath, JSON.stringify(note), 'utf8');
+
+      const result = await readPackDiscoveryReportFromFixtureRoot(root);
+      expect(result.absentCatalogPack.shape).toBe('fixture-recorded-shape');
+      expect(formatPackDiscoveryReport(result))
+        .toContain('Additional catalog pack: absent/unknown; shape fixture-recorded-shape.');
+    });
+  });
+
+  it('does not count missing or non-directory dependency roots', async () => {
+    await withFixtureCopy(async (root) => {
+      const catalog = path.join(root, 'catalog');
+      await writeFile(path.join(catalog, 'file-root'), 'fixture file', 'utf8');
+      await writeFile(path.join(catalog, 'apm.yml'), [
+        'name: fixture-catalog',
+        'version: "1"',
+        'dependencies:',
+        '  - name: missing-pack',
+        '    path: missing-root',
+        '  - name: file-pack',
+        '    path: file-root',
+        '',
+      ].join('\n'), 'utf8');
+
+      const result = await readPackDiscoveryReportFromFixtureRoot(root);
+      expect(result.catalogStatus).toBe('ok');
+      expect(result.packs).toEqual([]);
+      expect(result.discoveredPackRoots).toEqual([]);
+      expect(result.rootIssues).toEqual([
+        { index: 0, root: 'catalog/missing-root', status: 'missing' },
+        { index: 1, root: 'catalog/file-root', status: 'not-a-directory' },
+      ]);
+      expect(formatPackDiscoveryReport(result)).toContain('it was not counted as a pack');
+    });
+  });
+
+  it('distinguishes missing, empty, and invalid catalogs', async () => {
+    await withFixtureCopy(async (root) => {
+      const catalogPath = path.join(root, 'catalog', 'apm.yml');
+      await rm(catalogPath);
+      expect((await readPackDiscoveryReportFromFixtureRoot(root)).catalogStatus)
+        .toBe('missing');
+    });
+    await withFixtureCopy(async (root) => {
+      await writeFile(path.join(root, 'catalog', 'apm.yml'), [
+        'name: empty-catalog',
+        'version: "1"',
+        'dependencies: []',
+        '',
+      ].join('\n'), 'utf8');
+      expect((await readPackDiscoveryReportFromFixtureRoot(root)).catalogStatus)
+        .toBe('empty');
+    });
+    await withFixtureCopy(async (root) => {
+      await writeFile(path.join(root, 'catalog', 'apm.yml'), 'dependencies: [', 'utf8');
+      const result = await readPackDiscoveryReportFromFixtureRoot(root);
+      expect(result.catalogStatus).toBe('invalid');
+      expect(result.packs).toEqual([]);
+      expect(formatPackDiscoveryReport(result)).toContain('Catalog status: invalid');
+    });
+    await withFixtureCopy(async (root) => {
+      const catalogPath = path.join(root, 'catalog', 'apm.yml');
+      await rm(catalogPath);
+      await mkdir(catalogPath);
+      expect((await readPackDiscoveryReportFromFixtureRoot(root)).catalogStatus)
+        .toBe('unreadable');
+    });
+  });
+
+  it('reports duplicate roots and malformed dependencies instead of dropping them', async () => {
+    await withFixtureCopy(async (root) => {
+      await writeFile(path.join(root, 'catalog', 'apm.yml'), [
+        'name: fixture-catalog',
+        'version: "1"',
+        'dependencies:',
+        '  - name: first-entry',
+        '    path: example-garden',
+        '  - name: duplicate-entry',
+        '    path: example-garden',
+        '  - name: missing-path',
+        '  - path: example-harbor',
+        '  - malformed-entry',
+        '  - name: nested-root',
+        '    path: orchestrators/example-nested',
+        '  - name: traversal-root',
+        '    path: ../example-garden',
+        '',
+      ].join('\n'), 'utf8');
+
+      const result = await readPackDiscoveryReportFromFixtureRoot(root);
+      expect(result.catalogStatus).toBe('invalid');
+      expect(result.packs.map((pack) => pack.root)).toEqual([
+        'catalog/example-garden',
+      ]);
+      expect(result.discoveredPackRoots).toHaveLength(1);
+      expect(result.dependencyIssues.map((issue) => issue.index))
+        .toEqual([1, 2, 3, 4, 5, 6]);
+      expect(result.dependencyIssues[0].reason).toContain('duplicate');
+      expect(formatPackDiscoveryReport(result)).toContain('Invalid dependency entry');
+    });
+  });
+
+  it('reports compatibility JSON scalars, invalid JSON, dates, and binary values accurately', async () => {
+    await withFixtureCopy(async (root) => {
+      const compatibility = path.join(root, 'catalog', 'example-garden', 'compatibility');
+      await writeFile(path.join(compatibility, 'scalar.json'), JSON.stringify('fixture value'), 'utf8');
+      await writeFile(path.join(compatibility, 'invalid.json'), '{invalid json', 'utf8');
+      await writeFile(path.join(compatibility, 'date.yml'), '2026-12-13\n', 'utf8');
+      await writeFile(path.join(compatibility, 'binary.yml'), '!!binary SGVsbG8=\n', 'utf8');
+
+      const result = await readPackDiscoveryReportFromFixtureRoot(root);
+      const garden = result.packs.find((pack) => pack.manifestName.value === 'example-garden')!;
+      expect(garden.compatibility.find((file) => file.file.endsWith('scalar.json')))
+        .toMatchObject({ format: 'json', shape: 'scalar', keys: [] });
+      expect(garden.compatibility.find((file) => file.file.endsWith('invalid.json')))
+        .toMatchObject({ format: 'invalid', shape: 'unknown', keys: null });
+      expect(garden.compatibility.find((file) => file.file.endsWith('date.yml')))
+        .toMatchObject({ format: 'yaml', shape: 'date', keys: [] });
+      expect(garden.compatibility.find((file) => file.file.endsWith('binary.yml')))
+        .toMatchObject({ format: 'yaml', shape: 'binary', keys: [] });
+    });
+  });
+
+  it('keeps absent, unreadable, invalid, and empty supplied-data statuses explicit', async () => {
+    await withFixtureCopy(async (root) => {
+      await rm(path.join(root, 'supplied-data.json'));
+      const result = await readPackDiscoveryReportFromFixtureRoot(root);
+      expect(result.suppliedDataStatus).toBe('missing');
+      expect(result.packs[0].agents.primary).toEqual({ status: 'unknown', value: null });
+      expect(result.packs[0].losses.every((loss) =>
+        loss.items.every((item) => item.status.includes('supplied data status is missing'))))
+        .toBe(true);
+      expect(formatPackDiscoveryReport(result)).toContain('Supplied audit data status: missing.');
+    });
+    await withFixtureCopy(async (root) => {
+      await writeFile(path.join(root, 'supplied-data.json'), '{invalid json', 'utf8');
+      expect((await readPackDiscoveryReportFromFixtureRoot(root)).suppliedDataStatus)
+        .toBe('invalid');
+    });
+    await withFixtureCopy(async (root) => {
+      await writeFile(path.join(root, 'supplied-data.json'), '{}', 'utf8');
+      expect((await readPackDiscoveryReportFromFixtureRoot(root)).suppliedDataStatus)
+        .toBe('empty');
+    });
+    await withFixtureCopy(async (root) => {
+      const suppliedPath = path.join(root, 'supplied-data.json');
+      await rm(suppliedPath);
+      await mkdir(suppliedPath);
+      expect((await readPackDiscoveryReportFromFixtureRoot(root)).suppliedDataStatus)
+        .toBe('unreadable');
+    });
+    await withFixtureCopy(async (root) => {
+      await rm(path.join(root, 'catalog-note.json'));
+      const result = await readPackDiscoveryReportFromFixtureRoot(root);
+      expect(result.catalogNoteStatus).toBe('missing');
+      expect(result.absentCatalogPack).toMatchObject({
+        status: 'unknown',
+        present: null,
+        shape: 'unknown',
+        note: null,
+      });
+    });
+    await withFixtureCopy(async (root) => {
+      await writeFile(path.join(root, 'catalog-note.json'), '{invalid json', 'utf8');
+      expect((await readPackDiscoveryReportFromFixtureRoot(root)).catalogNoteStatus)
+        .toBe('invalid');
+    });
+    await withFixtureCopy(async (root) => {
+      const notePath = path.join(root, 'catalog-note.json');
+      await rm(notePath);
+      await mkdir(notePath);
+      expect((await readPackDiscoveryReportFromFixtureRoot(root)).catalogNoteStatus)
+        .toBe('unreadable');
+    });
+  });
+
+  it('marks a loss unknown when its supplied category is absent', async () => {
+    await withFixtureCopy(async (root) => {
+      const suppliedPath = path.join(root, 'supplied-data.json');
+      const source = JSON.parse(await readFile(suppliedPath, 'utf8'));
+      source.lossCategoriesFromAudit.categories =
+        source.lossCategoriesFromAudit.categories.filter(
+          (category: { id: string }) => category.id !== 'prompts',
+        );
+      await writeFile(suppliedPath, JSON.stringify(source), 'utf8');
+
+      const result = await readPackDiscoveryReportFromFixtureRoot(root);
+      const promptLoss = result.packs[0].losses.find((loss) => loss.categoryId === 'prompts');
+      expect(promptLoss?.description).toBeNull();
+      expect(promptLoss?.items[0].status).toBe('unknown; category not supplied');
+    });
+  });
+
+  it('treats whitespace primary-agent names and release tags as unknown', async () => {
+    await withFixtureCopy(async (root) => {
+      const suppliedPath = path.join(root, 'supplied-data.json');
+      const source = JSON.parse(await readFile(suppliedPath, 'utf8'));
+      source.primaryAndSiblingDeclarations['example-garden'].primary = ' \t ';
+      source.releaseTags['example-garden'] = '   ';
+      await writeFile(suppliedPath, JSON.stringify(source), 'utf8');
+
+      const result = await readPackDiscoveryReportFromFixtureRoot(root);
+      const garden = result.packs.find((pack) => pack.manifestName.value === 'example-garden')!;
+      expect(garden.agents.primary).toEqual({ status: 'unknown', value: null });
+      expect(garden.releaseTag).toEqual({ status: 'missing/unknown', value: null });
+    });
   });
 });

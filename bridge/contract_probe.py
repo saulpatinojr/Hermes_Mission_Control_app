@@ -36,10 +36,13 @@ run_fixture_probe.py), never against production. Without the flag the
 read-only groups still run and the write groups report SKIP.
 
 Usage: BRIDGE_TOKEN=<token> python3 contract_probe.py [base_url]
-Exits 0 when every assertion passes, 1 otherwise. Standard library only.
+Non-fixture probes require HTTPS. Query-token and raw wire checks run only
+against the synthetic fixture bridge. Exits 0 when every assertion passes,
+1 otherwise. Standard library only.
 """
 import hashlib
 import http.client
+import ipaddress
 import json
 import os
 import sqlite3
@@ -47,10 +50,60 @@ import sys
 import time
 import urllib.error
 import urllib.request
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 BASE = (sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8791").rstrip("/")
 TOKEN = os.environ.get("BRIDGE_TOKEN", "")
+FIXTURE_TOKEN = "fixture+only/encoding?"
+
+
+def is_fixture_probe():
+    target = urlsplit(BASE)
+    try:
+        is_loopback = bool(
+            target.hostname and ipaddress.ip_address(target.hostname).is_loopback
+        )
+    except ValueError:
+        is_loopback = False
+    return (
+        os.environ.get("BRIDGE_PROBE_FIXTURE") == "1"
+        and TOKEN == FIXTURE_TOKEN
+        and target.scheme.lower() == "http"
+        and is_loopback
+    )
+
+
+FIXTURE_PROBE = is_fixture_probe()
+
+
+def query_token_path(path, token, fixture_mode):
+    """Only create a query-token URL for the synthetic fixture probe."""
+    if not fixture_mode or token != FIXTURE_TOKEN:
+        return None
+    return path + "?" + urlencode({"token": token})
+
+
+def raw_request_path(base, endpoint):
+    prefix = urlsplit(base).path.rstrip("/")
+    return prefix + "/" + endpoint.lstrip("/")
+
+
+def connection_class_for_scheme(scheme):
+    if scheme.lower() == "https":
+        return http.client.HTTPSConnection
+    if scheme.lower() == "http":
+        return http.client.HTTPConnection
+    raise ValueError("unsupported URL scheme")
+
+
+def authenticated_transport_allowed(base, fixture_mode):
+    target = urlsplit(base)
+    return (
+        not target.query
+        and not target.fragment
+        and (fixture_mode or target.scheme.lower() == "https")
+    )
+
 
 failures = []
 total = 0
@@ -62,6 +115,34 @@ def check(name, cond, detail=""):
     print(f"{'PASS' if cond else 'FAIL'}  {name}" + (f"  ({detail})" if detail else ""))
     if not cond:
         failures.append(name)
+
+
+def probe_safety_checks():
+    encoded = query_token_path("/api/board", FIXTURE_TOKEN, True)
+    check(
+        "fixture query token is URL-encoded",
+        encoded == "/api/board?token=fixture%2Bonly%2Fencoding%3F",
+    )
+    check(
+        "live query-token URL builder refuses configured tokens",
+        query_token_path("/api/board", "configured-token", False) is None,
+    )
+    check(
+        "configured-token checks require HTTPS outside fixtures",
+        not authenticated_transport_allowed("http:///prefix", False)
+        and authenticated_transport_allowed("https:///prefix", False)
+        and authenticated_transport_allowed("http:///prefix", True),
+    )
+    check(
+        "base query and fragment are refused",
+        not authenticated_transport_allowed("https:///prefix?token=synthetic", False)
+        and not authenticated_transport_allowed("https:///prefix#fragment", False),
+    )
+    check(
+        "raw request target preserves HTTPS and path prefix",
+        raw_request_path("https:///prefix/", "/api/tasks") == "/prefix/api/tasks"
+        and connection_class_for_scheme("https") is http.client.HTTPSConnection,
+    )
 
 
 def req(method, path, token=None, body=None, headers=None):
@@ -84,11 +165,16 @@ def req(method, path, token=None, body=None, headers=None):
 
 def raw_content_length_request(value):
     """Send no body, so an over-cap read must return promptly instead of waiting."""
+    if not FIXTURE_PROBE:
+        return None, ""
     target = urlsplit(BASE)
-    connection = http.client.HTTPConnection(
-        target.hostname, target.port, timeout=2)
     try:
-        connection.putrequest("POST", "/api/tasks")
+        connection_type = connection_class_for_scheme(target.scheme)
+    except ValueError:
+        return None, ""
+    connection = connection_type(target.hostname, target.port, timeout=2)
+    try:
+        connection.putrequest("POST", raw_request_path(BASE, "/api/tasks"))
         connection.putheader("X-Bridge-Token", TOKEN)
         connection.putheader("Content-Type", "application/json")
         connection.putheader("Content-Length", str(value))
@@ -125,8 +211,14 @@ def fixture_dispatch_count():
         return 0
 
 
+probe_safety_checks()
+
 if not TOKEN:
     print("FAIL  BRIDGE_TOKEN env var is required")
+    sys.exit(1)
+
+if not authenticated_transport_allowed(BASE, FIXTURE_PROBE):
+    print("FAIL  refusing authenticated checks over plain HTTP; no token was sent")
     sys.exit(1)
 
 status, headers, body = req("GET", "/api/health")
@@ -143,25 +235,32 @@ check("board with token is 200", status == 200, f"got {status}")
 check("board body has tasks + status_order",
       isinstance(data.get("tasks"), list) and isinstance(data.get("status_order"), list))
 
-status, _, body = req("GET", f"/api/board?token={TOKEN}")
-data = json.loads(body) if body else {}
-check("board with query token is 200",
-      status == 200 and isinstance(data.get("tasks"), list), f"got {status}")
-
-# The bridge caps JSON bodies at 1 MiB. Sending no body with a larger declared
-# length proves rejection is prompt rather than waiting for the declared bytes.
-for label, length in (
-    ("over-cap", 1_048_577),
-    ("negative", -1),
-    ("invalid", "not-a-length"),
-):
-    status, body = raw_content_length_request(length)
+if FIXTURE_PROBE:
+    query_path = query_token_path("/api/board", TOKEN, True)
+    status, _, body = req("GET", query_path)
     data = json.loads(body) if body else {}
-    check(
-        f"{label} Content-Length returns invalid-body 400 promptly",
-        status == 400 and data.get("error") == "invalid JSON body",
-        f"got {status if status is not None else 'timeout'}",
-    )
+    check("fixture board with encoded query token is 200",
+          status == 200 and isinstance(data.get("tasks"), list), f"got {status}")
+else:
+    print("SKIP  fixture-only query-token wire check")
+
+# The bridge caps JSON bodies at 1 MiB. Raw wire checks are fixture-only so
+# configured tokens are never sent over HTTP to a non-fixture target.
+if FIXTURE_PROBE:
+    for label, length in (
+        ("over-cap", 1_048_577),
+        ("negative", -1),
+        ("invalid", "not-a-length"),
+    ):
+        status, body = raw_content_length_request(length)
+        data = json.loads(body) if body else {}
+        check(
+            f"{label} Content-Length returns invalid-body 400 promptly",
+            status == 400 and data.get("error") == "invalid JSON body",
+            f"got {status if status is not None else 'timeout'}",
+        )
+else:
+    print("SKIP  fixture-only raw Content-Length checks")
 
 status, headers, _ = req("OPTIONS", "/api/board")
 check("preflight is 204", status == 204, f"got {status}")
@@ -744,10 +843,14 @@ if os.environ.get("BRIDGE_PROBE_WRITES") == "1":
           status == 401, f"got {status}")
     status, _, _ = req("DELETE", native_push_path, body=native_removal)
     check("native push DELETE anonymous is 401", status == 401, f"got {status}")
-    status, _, _ = req(
-        "PUT", native_push_path + "?token=not-a-real-token",
-        body=native_registration)
-    check("native push rejects URL token", status == 400, f"got {status}")
+    if FIXTURE_PROBE:
+        invalid_query = native_push_path + "?" + urlencode(
+            {"token": "synthetic-invalid-token"})
+        status, _, _ = req(
+            "PUT", invalid_query, body=native_registration)
+        check("native push rejects URL token", status == 400, f"got {status}")
+    else:
+        print("SKIP  fixture-only native push URL-token check")
 
     status, _, body = req(
         "PUT", native_push_path, TOKEN, native_registration)
