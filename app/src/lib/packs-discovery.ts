@@ -88,6 +88,7 @@ export type PackDiscoveryReport = {
     status: 'present' | 'absent/unknown' | 'unknown';
     present: boolean | null;
     shape: string;
+    shapeStatus: 'present' | 'unknown';
     note: string | null;
   };
   lossCategories: Array<{ id: string; description: string }>;
@@ -276,8 +277,7 @@ function hasCatalogNoteShape(value: JsonRecord | null): boolean {
     value
     && stringValue(value.note).status === 'present'
     && isRecord(absentPack)
-    && typeof absentPack.present === 'boolean'
-    && stringValue(absentPack.shape).status === 'present',
+    && typeof absentPack.present === 'boolean',
   );
 }
 
@@ -887,6 +887,10 @@ export async function readPackDiscoveryReportFromFixtureRoot(
   const absentPackShape = catalogNoteStatus === 'ok'
     ? stringValue(absentPackObject.shape).value ?? 'unknown'
     : 'unknown';
+  const absentPackShapeStatus = catalogNoteStatus === 'ok'
+    && stringValue(absentPackObject.shape).status === 'present'
+    ? 'present'
+    : 'unknown';
   const absentPackNote = catalogNoteStatus === 'ok'
     ? stringValue(catalogNote.note).value
     : null;
@@ -917,6 +921,7 @@ export async function readPackDiscoveryReportFromFixtureRoot(
           : 'unknown',
       present: absentPackPresent,
       shape: absentPackShape,
+      shapeStatus: absentPackShapeStatus,
       note: absentPackNote,
     },
     lossCategories: categories.map(({ id, description }) => ({ id, description })),

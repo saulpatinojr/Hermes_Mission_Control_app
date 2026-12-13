@@ -451,6 +451,7 @@ describe('synthetic pack discovery and supplied loss report', () => {
         status: 'unknown',
         present: null,
         shape: 'unknown',
+        shapeStatus: 'unknown',
         note: null,
       });
     });

@@ -92,7 +92,7 @@ function normalizeAbsentPack(
   const statusMatchesPresent = typeof value.present === 'boolean'
     && value.status === (value.present ? 'present' : 'absent/unknown');
   const shapeText = textOrUnknown(value.shape);
-  const shapeIsSupplied = shapeText.status === 'known';
+  const shapeIsSupplied = value.shapeStatus === 'present' && shapeText.status === 'known';
   const shape = shapeText.status === 'known' && shapeText.value !== 'unknown'
     ? shapeText
     : { status: 'unknown' as const, value: null };
