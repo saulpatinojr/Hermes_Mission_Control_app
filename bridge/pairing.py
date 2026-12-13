@@ -98,6 +98,18 @@ _AUTHORITY_V6_RE = re.compile(
 _AUTHORITY_RE = re.compile(
     r"\A(?P<host>[A-Za-z0-9.-]+)(?::(?P<port>[0-9]{1,5}))?\Z", re.ASCII)
 _IPV4_LIKE_RE = re.compile(r"\A[0-9.]+\Z", re.ASCII)
+# A final DNS label that is all digits or a 0x hex literal makes a URL
+# parser read the whole host as an IPv4 address (for example in hex or
+# mixed-radix form), so such names are refused rather than reinterpreted.
+_NUMERIC_LABEL_RE = re.compile(r"\A(?:[0-9]+|0[xX][0-9A-Fa-f]*)\Z", re.ASCII)
+_PORT_RE = re.compile(r"\A[1-9][0-9]{0,4}\Z", re.ASCII)
+# One path segment: RFC 3986 pchar (unreserved, sub-delims, ":", "@") or a
+# percent escape with two hex digits. Angle brackets, quotes, braces, "|",
+# "^", and backtick are not pchar and are refused.
+_PATH_SEGMENT_RE = re.compile(
+    r"\A(?:[A-Za-z0-9._~!$&'()*+,;=:@-]|%[0-9A-Fa-f]{2})*\Z", re.ASCII)
+_PERCENT_RE = re.compile(r"%([0-9A-Fa-f]{2})", re.ASCII)
+_STORED_HASH_RE = re.compile(r"\A[0-9a-f]{64}\Z", re.ASCII)
 # Unicode categories refused in plain text: controls (C0, DEL, C1),
 # format characters (including bidi overrides and zero-width marks),
 # surrogates, private use, unassigned, and line/paragraph separators.
@@ -150,8 +162,11 @@ class Secret:
     def __eq__(self, other):
         if not isinstance(other, Secret):
             return NotImplemented
-        return hmac.compare_digest(
-            self._value.encode("utf-8"), other._value.encode("utf-8"))
+        mine = getattr(self, "_value", None)
+        theirs = getattr(other, "_value", None)
+        if not (_valid_token_text(mine) and _valid_token_text(theirs)):
+            return False  # a malformed value never compares equal
+        return hmac.compare_digest(mine.encode("ascii"), theirs.encode("ascii"))
 
     __hash__ = None
 
@@ -183,7 +198,8 @@ def _hash(purpose, value):
 
 
 def _hash_matches(stored_hash, purpose, presented):
-    if not isinstance(stored_hash, str) or len(stored_hash) != 64:
+    if (not isinstance(stored_hash, str) or len(stored_hash) != 64
+            or _STORED_HASH_RE.match(stored_hash) is None):
         return False
     text = _token(presented)
     if text is None:
@@ -360,10 +376,24 @@ class PairingStore:
     # -- claim -----------------------------------------------------------
 
     def claim(self, pairing_id, code, device_label):
-        """Claim an offered pairing. Returns ``Claim`` or None."""
-        label = _clean_label(device_label)
+        """Claim an offered pairing. Returns ``Claim`` or None.
+
+        A malformed id or code returns None before the device name is
+        looked at. A refused device name raises ValueError with a fixed
+        message; the presented code is dropped first so the error's
+        traceback frame does not hold it.
+        """
         if not _valid_id(pairing_id) or _token(code) is None:
             return None
+        try:
+            label = _clean_label(device_label)
+        except ValueError as exc:
+            message = exc.args[0]
+        else:
+            message = None
+        if message is not None:
+            del code, device_label
+            raise ValueError(message) from None
         claim_secret = secrets.token_urlsafe(CLAIM_SECRET_BYTES)
 
         def run(conn, now):
@@ -607,24 +637,56 @@ def _check_host(host):
         return
     if len(host) > 253:
         raise PayloadError("base URL host is too long")
-    for label in host.split("."):
+    labels = host.split(".")
+    for label in labels:
         if not _DNS_LABEL_RE.match(label):
             raise PayloadError("base URL host is not a valid name")
+    if _NUMERIC_LABEL_RE.match(labels[-1]):
+        raise PayloadError("base URL host is not a valid name")
 
 
 def _check_port(port):
     if port is None:
         return
-    if not 0 < int(port) < 65536:
+    if not _PORT_RE.match(port) or not 0 < int(port) < 65536:
         raise PayloadError("base URL port is out of range")
+
+
+def _check_path(path):
+    """Refuse path text a server or URL joiner could read differently.
+
+    Each segment must be RFC 3986 path characters or a two-digit percent
+    escape. Refused: empty segments (``//``), "." and ".." segments in
+    plain or percent-encoded form, and escapes that decode to a control
+    character (including NUL), "/", "\\", or a non-ASCII byte.
+    """
+    if path is None or path == "/":
+        return
+    segments = path[1:].split("/")
+    for index, segment in enumerate(segments):
+        if segment == "":
+            if index == len(segments) - 1:
+                continue  # one trailing slash is allowed
+            raise PayloadError("base URL path is malformed")
+        if not _PATH_SEGMENT_RE.match(segment):
+            raise PayloadError("base URL path is malformed")
+        for escape in _PERCENT_RE.findall(segment):
+            byte = int(escape, 16)
+            if byte < 0x20 or byte >= 0x7f or byte in (0x2f, 0x5c):
+                raise PayloadError("base URL path is malformed")
+        decoded = _PERCENT_RE.sub(lambda m: chr(int(m.group(1), 16)), segment)
+        if decoded in (".", ".."):
+            raise PayloadError("base URL path is malformed")
 
 
 def _check_base_url(value):
     """Validate the whole URL text explicitly (scheme, authority, path).
 
-    Accepts only ``https://`` followed by an ASCII host name, an IPv4
-    address, or a bracketed IPv6 address, an optional numeric port, and an
-    optional path. Everything else is refused.
+    Accepts only ``https://`` followed by an ASCII host name (whose final
+    label is not numeric or a 0x hex literal), a dotted-decimal IPv4
+    address, or a bracketed IPv6 address, an optional port with no
+    leading zero, and an optional path checked by ``_check_path``.
+    Everything else is refused.
     """
     if not isinstance(value, str) or not value.strip():
         raise PayloadError("base URL is missing")
@@ -640,6 +702,7 @@ def _check_base_url(value):
     if match is None:
         raise PayloadError("base URL must use HTTPS")
     authority = match.group("authority")
+    path = match.group("path")
     if "@" in authority:
         raise PayloadError("base URL must not contain credentials")
     if not authority:
@@ -651,12 +714,14 @@ def _check_base_url(value):
         except ValueError:
             raise PayloadError("base URL host is not a valid address") from None
         _check_port(v6.group("port"))
+        _check_path(path)
         return value
     plain = _AUTHORITY_RE.match(authority)
     if plain is None:
         raise PayloadError("base URL host or port is malformed")
     _check_host(plain.group("host"))
     _check_port(plain.group("port"))
+    _check_path(path)
     return value
 
 
@@ -718,7 +783,25 @@ def payload_for_offer(offer, base_url, labels=None):
 
 
 def encode_payload(payload):
-    """Encode a ``PairingPayload`` as ``mc-pair:v1:<base64url JSON>``."""
+    """Encode a ``PairingPayload`` as ``mc-pair:v1:<base64url JSON>``.
+
+    Raises ``PayloadError`` when refused. As with decoding, the raised
+    error carries a fixed message and no traceback frames that hold the
+    payload, its code, or the encoded text.
+    """
+    try:
+        result = _encode_payload(payload)
+    except PayloadError as exc:
+        error = PayloadError(exc.args[0] if exc.args else "payload is refused")
+    else:
+        return result
+    del payload
+    raise error from None
+
+
+def _encode_payload(payload):
+    if not isinstance(payload, PairingPayload):
+        raise PayloadError("payload is malformed")
     checked = _check_fields(payload.base_url, payload.pairing_id, payload.code,
                             payload.expires_at, payload.labels)
     body = {

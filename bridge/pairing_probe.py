@@ -139,6 +139,49 @@ def _frames(exc):
         tb = tb.tb_next
 
 
+NUMERIC_HOSTS = (
+    "https://0x7f000001",
+    "https://0X7F000001",
+    "https://0x7f.0.0.1",
+    "https://0x7f.1",
+    "https://127.0.0.0x1",
+    "https://127.1.0x0",
+    "https://example.123",
+    "https://example.0x",
+    "https://example.0xAbC",
+    "https://bridge.example.test.0x10:8443/mission",
+    "https://10.0x0.0.1",
+    "https://2130706433",
+    "https://0x",
+)
+NAMED_HOSTS = (
+    "https://123.example.test",
+    "https://0x7f.example.test",
+    "https://example.0xg",
+    "https://host-1.example.test:8443",
+)
+LEADING_ZERO_PORTS = (
+    "https://bridge.example.test:08443",
+    "https://bridge.example.test:0443/mission",
+    "https://bridge.example.test:00001",
+    "https://192.0.2.10:0443",
+    "https://[2001:db8::1]:08443",
+)
+BAD_PATHS = (
+    "/<mission>", "/a<b", "/a>b", '/a"b', "/a{b}", "/a|b", "/a^b", "/a`b",
+    "/%", "/%4", "/%zz", "/%g0", "/a%2", "/%00", "/a%00b", "/%0a", "/%0D",
+    "/%1f", "/%7f", "/%7F", "/%c3%a9", "/%ff", "/%2f", "/%2F", "/a%2fb",
+    "/%5c", "/%5C", "/.", "/./", "/..", "/../", "/a/./b", "/a/../b",
+    "/a/..", "/%2e", "/%2E", "/%2e%2e", "/.%2E", "/%2e./x", "/a/%2E%2e/b",
+    "//", "//evil.example.test", "/a//b", "/a/b//",
+)
+GOOD_PATHS = (
+    "/", "/mission", "/mission/", "/a/b/c", "/a%20b", "/%25", "/a%2Db",
+    "/a.b/c..d/...", "/.well-known/x", "/~team/x;y=1,z", "/@scope:1",
+    "/!$&'()*+=", "/%41%42",
+)
+
+
 def _race(fn, count=8):
     barrier = threading.Barrier(count)
     results = [None] * count
@@ -169,6 +212,21 @@ class PairingProbe(unittest.TestCase):
         self.store = PairingStore(self.path, clock=self.clock)
 
     # -- helpers ---------------------------------------------------------
+
+    def forbid_store_access(self):
+        """Make any store connection fail loudly for the rest of a test."""
+        opened = []
+
+        def refuse_connect():
+            opened.append(1)
+            raise AssertionError("the store was opened")
+
+        self.store._connect = refuse_connect
+        self.addCleanup(self.allow_store_access)
+        return opened
+
+    def allow_store_access(self):
+        self.store.__dict__.pop("_connect", None)
 
     def rows(self, table):
         con = sqlite3.connect(self.path)
@@ -703,19 +761,26 @@ class PairingProbe(unittest.TestCase):
 
         pairing._hash = counting_hash
         try:
+            opened = self.forbid_store_access()
             for bad in BAD_TOKENS:
                 self.assertIsNone(self.store.claim(offer.pairing_id, bad, "Phone"))
             self.assertEqual(calls, [])
+            self.assertEqual(opened, [])
+            self.allow_store_access()
             claim = self.store.claim(offer.pairing_id, offer.code, "Phone")
             self.assertTrue(self.store.approve(offer.pairing_id))
             calls.clear()
+            opened = self.forbid_store_access()
             for bad in BAD_TOKENS:
                 self.assertIsNone(self.store.collect(offer.pairing_id, bad))
                 self.assertEqual(self.store.lookup_credential(bad),
                                  ("unknown", None))
             self.assertEqual(calls, [])
+            self.assertEqual(opened, [])
+            self.allow_store_access()
         finally:
             pairing._hash = real_hash
+            self.allow_store_access()
         self.assertEqual(self.store.pairing_state(offer.pairing_id), "approved")
         self.assertIsNotNone(self.store.collect(offer.pairing_id, claim.claim_secret))
 
@@ -738,6 +803,7 @@ class PairingProbe(unittest.TestCase):
         offer = self.store.create_offer()
         locker = sqlite3.connect(self.path, isolation_level=None)
         locker.execute("BEGIN IMMEDIATE")
+        opened = self.forbid_store_access()
         try:
             started = time.monotonic()
             for bad in BAD_IDS:
@@ -751,10 +817,13 @@ class PairingProbe(unittest.TestCase):
                     self.assertIsNone(self.store.pairing_state(bad))
                     self.assertIsNone(self.store.claim(bad, offer.code, "Phone"))
                     self.assertIsNone(self.store.collect(bad, offer.code))
-            # The external write lock was held throughout; any store access
-            # would have waited for it.
+            # Store access is stubbed to fail and the external write lock
+            # was held throughout, so any store work would have failed or
+            # waited.
+            self.assertEqual(opened, [])
             self.assertLess(time.monotonic() - started, 5)
         finally:
+            self.allow_store_access()
             locker.execute("ROLLBACK")
             locker.close()
         self.assertEqual(self.store.pairing_state(offer.pairing_id), "offered")
@@ -877,6 +946,167 @@ class PairingProbe(unittest.TestCase):
         self.clock.advance(120)
         self.assertFalse(self.store.reject(later.pairing_id))
         self.assertEqual(self.store.pairing_state(later.pairing_id), "expired")
+
+    # -- authority differentials and frame hygiene (second review) --------
+
+    def assert_url_refused(self, offer, body, url):
+        with self.assertRaises(PayloadError):
+            payload_for_offer(offer, url, {})
+        with self.assertRaises(PayloadError):
+            decode_payload(_encode_body(dict(body, base_url=url)))
+
+    def assert_url_accepted(self, offer, url):
+        text = encode_payload(payload_for_offer(offer, url, {}))
+        self.assertEqual(decode_payload(text).base_url, url)
+
+    def test_numeric_final_label_hosts_are_refused(self):
+        offer = self.store.create_offer()
+        body = self.body_of(encode_payload(payload_for_offer(offer, BASE_URL, {})))
+        for index, url in enumerate(NUMERIC_HOSTS):
+            with self.subTest(case=index):
+                self.assert_url_refused(offer, body, url)
+        for url in NAMED_HOSTS:
+            self.assert_url_accepted(offer, url)
+
+    def test_leading_zero_ports_are_refused(self):
+        offer = self.store.create_offer()
+        body = self.body_of(encode_payload(payload_for_offer(offer, BASE_URL, {})))
+        for index, url in enumerate(LEADING_ZERO_PORTS):
+            with self.subTest(case=index):
+                self.assert_url_refused(offer, body, url)
+        for url in ("https://bridge.example.test:1",
+                    "https://bridge.example.test:65535",
+                    "https://[2001:db8::1]:10"):
+            self.assert_url_accepted(offer, url)
+
+    def test_url_paths_are_validated(self):
+        offer = self.store.create_offer()
+        body = self.body_of(encode_payload(payload_for_offer(offer, BASE_URL, {})))
+        for index, path in enumerate(BAD_PATHS):
+            with self.subTest(case=index):
+                self.assert_url_refused(offer, body, "https://bridge.example.test" + path)
+                self.assert_url_refused(offer, body, "https://[2001:db8::1]:8443" + path)
+        for path in GOOD_PATHS:
+            self.assert_url_accepted(offer, "https://bridge.example.test" + path)
+
+    def test_stored_hashes_must_be_lowercase_hex(self):
+        offer, claim, collected = self.full_pair()
+        self.assertEqual(self.store.lookup_credential(collected.credential)[0], "active")
+        con = sqlite3.connect(self.path)
+        try:
+            con.execute("UPDATE paired_devices SET credential_hash = upper(credential_hash)")
+            con.commit()
+        finally:
+            con.close()
+        self.assertEqual(self.store.lookup_credential(collected.credential),
+                         ("unknown", None))
+        other = self.store.create_offer()
+        con = sqlite3.connect(self.path)
+        try:
+            con.execute("UPDATE pairing_offers SET code_hash = upper(code_hash)"
+                        " WHERE pairing_id = ?", (other.pairing_id,))
+            con.commit()
+        finally:
+            con.close()
+        self.assertIsNone(self.store.claim(other.pairing_id, other.code, "Phone"))
+        self.assertEqual(self.store.pairing_state(other.pairing_id), "offered")
+        for stored in (None, 5, "", "a" * 63, "a" * 65, "g" * 64, "A" * 64,
+                       "a" * 63 + SURROGATE, "a" * 63 + "\u0661"):
+            self.assertFalse(pairing._hash_matches(stored, "code", other.code))
+        good = pairing._hash("code", other.code.reveal())
+        self.assertTrue(pairing._hash_matches(good, "code", other.code))
+
+    def test_secret_equality_with_malformed_values_is_false(self):
+        good = Secret("A" * 22)
+        forged = []
+        for value in (SURROGATE * 22, "A" * 21, "\u00e9" * 22, None, 5,
+                      "A" * (pairing.MAX_SECRET_CHARS + 1)):
+            item = object.__new__(Secret)
+            object.__setattr__(item, "_value", value)
+            forged.append(item)
+        forged.append(object.__new__(Secret))  # value never set
+        for item in forged:
+            self.assertFalse(good == item)
+            self.assertFalse(item == good)
+            self.assertFalse(item == item)
+            self.assertTrue(good != item)
+        self.assertFalse(good == "A" * 22)
+        self.assertTrue(good == Secret("A" * 22))
+
+    def test_malformed_code_or_id_with_invalid_label_returns_none(self):
+        offer = self.store.create_offer()
+        opened = self.forbid_store_access()
+        try:
+            for label in ("", "bad\nlabel", None, 7, "\u202e", SURROGATE, "x" * 1000):
+                for bad in BAD_TOKENS:
+                    self.assertIsNone(self.store.claim(offer.pairing_id, bad, label))
+                for bad in BAD_IDS:
+                    self.assertIsNone(self.store.claim(bad, offer.code, label))
+            self.assertEqual(opened, [])
+        finally:
+            self.allow_store_access()
+        self.assertEqual(self.store.pairing_state(offer.pairing_id), "offered")
+
+    def test_invalid_label_error_frame_drops_the_code(self):
+        offer = self.store.create_offer()
+        code_text = offer.code.reveal()
+        opened = self.forbid_store_access()
+        try:
+            for presented in (offer.code, code_text):
+                for label in ("", "bad\nlabel", None, "x" * 1000):
+                    exc = _caught(self.store.claim, offer.pairing_id, presented, label)
+                    self.assertIs(type(exc), ValueError)
+                    self.assertFalse(code_text in str(exc))
+                    self.assertIsNone(exc.__cause__)
+                    self.assertIsNone(exc.__context__)
+                    claim_frames = [f for f in _frames(exc) if f.f_code.co_name == "claim"]
+                    self.assertEqual(len(claim_frames), 1)
+                    self.assertFalse("code" in claim_frames[0].f_locals,
+                                     "presented code kept in a traceback frame")
+                    del exc, claim_frames
+            self.assertEqual(opened, [])
+        finally:
+            self.allow_store_access()
+        self.assertEqual(self.store.pairing_state(offer.pairing_id), "offered")
+
+    def assert_encode_error_is_clean(self, payload, code_text):
+        exc = _caught(encode_payload, payload)
+        self.assertIs(type(exc), PayloadError)
+        self.assertFalse(code_text in str(exc))
+        self.assertIsNone(exc.__cause__)
+        self.assertIsNone(exc.__context__)
+        frames = list(_frames(exc))
+        names = [f.f_code.co_name for f in frames]
+        self.assertTrue("encode_payload" in names)
+        self.assertFalse("_encode_payload" in names)
+        self.assertFalse("_check_fields" in names)
+        for frame in frames:
+            if frame.f_code.co_name == "encode_payload":
+                for name in ("payload", "result", "text", "raw", "body", "checked"):
+                    self.assertFalse(name in frame.f_locals,
+                                     "payload data kept in a traceback frame")
+        del exc, frames
+
+    def test_encode_errors_hold_no_payload_frames(self):
+        offer = self.store.create_offer()
+        code_text = offer.code.reveal()
+        wide = "\U0001F600" * pairing.MAX_LABEL_CHARS
+        overflow = PairingPayload(
+            "https://bridge.example.test/" + "m" * 400, offer.pairing_id,
+            offer.code, int(offer.expires_at),
+            tuple((key, wide) for key in pairing.PAYLOAD_LABEL_KEYS))
+        self.assert_encode_error_is_clean(overflow, code_text)
+        good = payload_for_offer(offer, BASE_URL, {})
+        bad_url = PairingPayload("https://0x7f000001", good.pairing_id, good.code,
+                                 good.expires_at, ())
+        self.assert_encode_error_is_clean(bad_url, code_text)
+        self.assert_encode_error_is_clean(object(), code_text)
+        self.assert_encode_error_is_clean(None, code_text)
+        # A payload just under the limit still encodes.
+        fits = PairingPayload(BASE_URL, good.pairing_id, good.code,
+                              good.expires_at, (("environment_name", wide),))
+        self.assertTrue(decode_payload(encode_payload(fits)) == fits,
+                        "near-limit payload did not round-trip")
 
     # -- isolation from the running bridge -------------------------------
 

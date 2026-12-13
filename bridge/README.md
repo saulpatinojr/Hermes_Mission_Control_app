@@ -83,10 +83,16 @@ How a pairing moves, in plain words:
    other versions, oversized or malformed data, addresses that are not
    HTTPS or that contain a user name or password, blank or missing
    fields, and any field it does not recognise. The address must be plain
-   ASCII: `https://`, then a host name, an IPv4 address, or a bracketed
-   IPv6 address, an optional numeric port, and an optional path. Anything
-   else in that position, such as an empty port, a backslash, or an
-   encoded or bracketed non-address, is refused. Labels must be plain
+   ASCII: `https://`, then a host name, a dotted-decimal IPv4 address, or
+   a bracketed IPv6 address, an optional numeric port, and an optional
+   path. Anything else in that position, such as an empty port, a port
+   with a leading zero, a backslash, or an encoded or bracketed
+   non-address, is refused. A host name whose last part is a number or a
+   `0x` hex number (which some readers treat as an address) is refused.
+   Each path segment must use standard URL path characters or valid
+   two-digit `%` escapes; empty segments, `.` and `..` segments (plain or
+   escaped), and escapes for control characters, `/`, `\`, or non-ASCII
+   bytes are refused. Labels must be plain
    text: no control characters, invisible formatting or direction marks,
    line separators, or broken characters. The expiry must be a positive
    whole number no larger than 2^53 − 1.
@@ -107,7 +113,10 @@ How a pairing moves, in plain words:
 Codes, claim secrets, and credentials must be short ASCII tokens (22 to
 128 characters). Anything else is refused before it is hashed or compared,
 with the normal "nothing" result. Pairing and device ids are checked the
-same way before the store is touched. Device names must be plain text. The
+same way before the store is touched, and a malformed id or code gets the
+normal "nothing" result even when the device name is also invalid. Device
+names must be plain text. A stored hash that is not exactly 64 lowercase
+hex characters never matches. The
 store must be a file; an in-memory store is refused.
 
 Expiry is checked at claim, at decision, and at collect, and an expired
