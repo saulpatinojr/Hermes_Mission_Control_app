@@ -1,0 +1,17 @@
+name: example-catalog
+version: 1.0.0
+description: Invented catalog root listing synthetic example packs.
+author: Example Contributors
+license: MIT
+repository: https://example.invalid/example-catalog
+dependencies:
+  - name: example-garden
+    path: example-garden
+  - name: example-harbor
+    path: example-harbor
+  - name: example-minimal
+    path: example-minimal
+  - name: example-oddkeys
+    path: example-oddkeys
+targets:
+  - example-target

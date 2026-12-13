@@ -1,0 +1,106 @@
+{
+  "synthetic": true,
+  "purpose": "Supplied data for the D1 read-only discovery and loss report. Categories and declarations below are given, not to be re-derived or measured by the implementer.",
+  "packRootRule": {
+    "rule": "A pack root is a top-level pack directory listed in the root manifest (catalog/apm.yml dependencies).",
+    "wrongApproach": "A naive recursive scan for any apm.yml is wrong: it also counts the root manifest and the nested helper under catalog/orchestrators/, giving the wrong pack count.",
+    "expectedPackRoots": [
+      "example-garden",
+      "example-harbor",
+      "example-minimal",
+      "example-oddkeys"
+    ],
+    "excludedDecoys": [
+      "catalog/apm.yml (root manifest)",
+      "catalog/orchestrators/example-nested (nested, not root-listed)"
+    ]
+  },
+  "primaryAndSiblingDeclarations": {
+    "note": "Primary is not uniformly declared in apm.yml, so it is supplied here and must never be guessed by discovery.",
+    "example-garden": {
+      "primary": "garden-planner",
+      "siblings": []
+    },
+    "example-harbor": {
+      "primary": "harbor-guide",
+      "siblings": [
+        "tide-watcher",
+        "dock-keeper"
+      ]
+    },
+    "example-minimal": {
+      "primary": null,
+      "siblings": [],
+      "state": "unknown - no agents in fixture"
+    },
+    "example-oddkeys": {
+      "primary": "oddkeys-guide",
+      "siblings": []
+    }
+  },
+  "contractInstructions": {
+    "example-garden": "garden-contract",
+    "example-harbor": "harbor-contract",
+    "example-minimal": null,
+    "example-oddkeys": "oddkeys-contract"
+  },
+  "releaseTags": {
+    "note": "Fixtures have no git, so a release tag exists only where supplied here; a missing tag is unknown, never inferred from the manifest version.",
+    "example-garden": "example-garden-v1.2.0",
+    "example-harbor": null,
+    "example-minimal": null,
+    "example-oddkeys": null
+  },
+  "lossCategoriesFromAudit": {
+    "note": "Pinned from a prior verified audit of the current converter. Apply these categories to fixture items item by item; do not claim to have measured converter behaviour.",
+    "categories": [
+      {
+        "id": "prompts",
+        "description": "All prompts in converted packs are dropped."
+      },
+      {
+        "id": "non-contract-instructions",
+        "description": "Non-contract instructions are dropped, including safety/security-flavoured ones; the primary agent and contract instruction are carried."
+      },
+      {
+        "id": "sibling-agent-bodies-and-permissions",
+        "description": "Sibling agent bodies and permissions are lost; siblings are flattened to bullets."
+      },
+      {
+        "id": "permission-model",
+        "description": "The entire permission model is lost: tool-permissions.yml intent is not enforced in converter output. Report intent present/absent only; claim no enforcement."
+      },
+      {
+        "id": "hooks-examples-tests",
+        "description": "Hooks, examples, and tests are dropped."
+      },
+      {
+        "id": "pack-version",
+        "description": "Pack version is dropped."
+      }
+    ],
+    "relatedDefectsReportedSeparately": [
+      "Deletions do not propagate: removed skills linger in output.",
+      "Capability extraction by regex misses JSON-in-.yml maps, so some routing descriptions carry no capabilities.",
+      "Hard-coded target and rename maps, and a moving HEAD rather than manifest discovery and release tags."
+    ]
+  },
+  "compatibilityShapeRule": "Compatibility files have heterogeneous top-level key sets, and some .yml files contain JSON. Report the shape and keys actually present; do not assume a schema, crash on unrecognised keys, or guess missing fields. tool-permissions.yml is the uniform case (version + agents).",
+  "yamlRouteDecision": {
+    "status": "recommendation stated in the D1 brief",
+    "decision": "Add js-yaml as an explicit direct dependency of the app package; it is already override-pinned at 4.3.2 in the workspace, so this pins an existing version rather than introducing a new one.",
+    "where": "D1 lives in TypeScript with vitest, where the app tests already live. No YAML parsing in the bridge for D1 (the bridge is Python standard-library only); installation-side bridge YAML is a later, separate decision.",
+    "typingNote": "Typing needs were NOT verified in prep. Check them at implementation; if a separate typing package would be required, stop and report before adding anything beyond js-yaml.",
+    "rejected": [
+      "Hand-written/regex YAML parsing (the audit already shows regex parsing failing on exactly these files).",
+      "Pre-normalising fixtures to JSON (dependency-free, but it would no longer test discovery of apm.yml)."
+    ]
+  },
+  "unknowns": [
+    "APM 0.40.0 binary behaviour - not installed or run; claim nothing about it.",
+    "The 22nd catalog pack: absent from the shaped-from snapshot, shape unknown (see catalog-note.json).",
+    "Catalog hosting and trust - undecided.",
+    "Hermes distribution semantics - not established by D1."
+  ],
+  "missingFieldRule": "Missing or unknown fields stay explicitly unknown in the report, never guessed or defaulted silently."
+}

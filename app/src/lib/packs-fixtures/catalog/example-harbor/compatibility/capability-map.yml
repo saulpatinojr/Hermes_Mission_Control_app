@@ -1,0 +1,9 @@
+{
+  "pack": "example-harbor",
+  "primary_agent": "harbor-guide",
+  "capabilities": [
+    "tide-reading",
+    "dock-log",
+    "route-notes"
+  ]
+}

@@ -1,0 +1,5 @@
+pack: example-garden
+primary: garden-planner
+capabilities:
+  - bed-planning
+  - watering-notes

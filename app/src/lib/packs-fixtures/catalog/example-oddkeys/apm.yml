@@ -1,0 +1,10 @@
+name: example-oddkeys
+version: 2.0.0
+description: Invented pack whose compatibility map uses made-up keys.
+author: Example Contributors
+license: MIT
+repository: https://example.invalid/example-oddkeys
+keywords:
+  - oddkeys
+targets:
+  - example-target

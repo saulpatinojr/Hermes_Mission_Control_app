@@ -1,0 +1,6 @@
+{
+  "pack": "example-harbor",
+  "targets": {
+    "example-target": "supported-example"
+  }
+}

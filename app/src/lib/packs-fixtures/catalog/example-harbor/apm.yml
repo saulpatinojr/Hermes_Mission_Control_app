@@ -1,0 +1,11 @@
+name: example-harbor
+version: 0.9.0
+description: Invented pack for running a pretend toy harbor.
+author: Example Contributors
+license: MIT
+repository: https://example.invalid/example-harbor
+keywords:
+  - harbor
+  - tides
+targets:
+  - example-target

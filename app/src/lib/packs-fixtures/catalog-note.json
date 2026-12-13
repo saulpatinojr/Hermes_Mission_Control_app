@@ -1,0 +1,9 @@
+{
+  "synthetic": true,
+  "note": "One additional catalog pack (the 22nd in the audited catalog) is absent from the snapshot these fixtures were shaped from.",
+  "absentPack": {
+    "present": false,
+    "shape": "unknown",
+    "rule": "Record as absent/unknown. Never fabricate a name, manifest, counts, or schema for it."
+  }
+}
