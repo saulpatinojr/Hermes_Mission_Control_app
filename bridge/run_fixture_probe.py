@@ -461,7 +461,39 @@ def check_empty_token_auth():
     return 0 if all(checks) else 1
 
 
+def check_contract_probe_requires_base():
+    env = dict(os.environ)
+    env["BRIDGE_TOKEN"] = TOKEN
+    env.pop("BRIDGE_PROBE_FIXTURE", None)
+    result = subprocess.run(
+        [sys.executable, os.path.join(HERE, "contract_probe.py")],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    expected_message = (
+        "FAIL  pass an explicit HTTPS base URL for a live probe; "
+        "use run_fixture_probe.py for local checks"
+    )
+    passed = (
+        result.returncode == 1
+        and expected_message in result.stdout
+        and "http://" not in result.stdout
+        and TOKEN not in result.stdout
+    )
+    print(
+        "{}  contract probe requires explicit live base and has no HTTP default".format(
+            "PASS" if passed else "FAIL"
+        )
+    )
+    return 0 if passed else 1
+
+
 def main():
+    if check_contract_probe_requires_base() != 0:
+        return 1
+
     tmp = tempfile.mkdtemp(prefix="bridge-fixture-")
     db, bin_dir, roots = make_fixture(tmp)
     env = dict(os.environ)

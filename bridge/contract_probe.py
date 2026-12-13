@@ -35,29 +35,33 @@ BRIDGE_PROBE_WRITES=1 is set — use them against a fixture bridge (see
 run_fixture_probe.py), never against production. Without the flag the
 read-only groups still run and the write groups report SKIP.
 
-Usage: BRIDGE_TOKEN=<token> python3 contract_probe.py [base_url]
+Usage: BRIDGE_TOKEN=<token> python3 contract_probe.py <https-base-url>
 Non-fixture probes require HTTPS. Query-token and raw wire checks run only
 against the synthetic fixture bridge. Exits 0 when every assertion passes,
 1 otherwise. Standard library only.
 """
 import hashlib
 import http.client
+import http.server
 import ipaddress
 import json
 import os
 import sqlite3
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
 from urllib.parse import urlencode, urlsplit
 
-BASE = (sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8791").rstrip("/")
+BASE = (sys.argv[1] if len(sys.argv) > 1 else "").rstrip("/")
 TOKEN = os.environ.get("BRIDGE_TOKEN", "")
 FIXTURE_TOKEN = "fixture+only/encoding?"
 
 
 def is_fixture_probe():
+    if not BASE or "?" in BASE or "#" in BASE:
+        return False
     target = urlsplit(BASE)
     try:
         is_loopback = bool(
@@ -96,13 +100,31 @@ def connection_class_for_scheme(scheme):
     raise ValueError("unsupported URL scheme")
 
 
+def base_url_error(base, fixture_mode):
+    if not base:
+        return "pass an explicit base URL"
+    if "?" in base or "#" in base:
+        return "the base URL must not contain a query or fragment"
+    try:
+        target = urlsplit(base)
+        hostname = target.hostname
+        target.port
+    except ValueError:
+        return "the base URL is invalid"
+    if not target.netloc or not hostname:
+        return "the base URL must include a hostname"
+    scheme = target.scheme.lower()
+    if scheme not in ("http", "https"):
+        return "the base URL must use HTTP or HTTPS"
+    if fixture_mode:
+        return None if scheme == "http" else "the fixture base must use HTTP"
+    if scheme != "https":
+        return "configured-token checks require HTTPS"
+    return None
+
+
 def authenticated_transport_allowed(base, fixture_mode):
-    target = urlsplit(base)
-    return (
-        not target.query
-        and not target.fragment
-        and (fixture_mode or target.scheme.lower() == "https")
-    )
+    return base_url_error(base, fixture_mode) is None
 
 
 failures = []
@@ -117,6 +139,58 @@ def check(name, cond, detail=""):
         failures.append(name)
 
 
+def redirect_safety_check():
+    forwarded_tokens = []
+
+    class TargetHandler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            forwarded_tokens.append(self.headers.get("X-Bridge-Token"))
+            self.send_response(200)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, _format, *_args):
+            pass
+
+    target = http.server.HTTPServer(("127.0.0.1", 0), TargetHandler)
+    target_thread = threading.Thread(target=target.serve_forever, daemon=True)
+    target_thread.start()
+
+    class RedirectHandler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(302)
+            self.send_header(
+                "Location",
+                "http://127.0.0.1:{}/target".format(target.server_port),
+            )
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, _format, *_args):
+            pass
+
+    origin = http.server.HTTPServer(("127.0.0.1", 0), RedirectHandler)
+    origin_thread = threading.Thread(target=origin.serve_forever, daemon=True)
+    origin_thread.start()
+    try:
+        status, _, _ = request_at_base(
+            "GET",
+            "/start",
+            FIXTURE_TOKEN,
+            base="http://127.0.0.1:{}".format(origin.server_port),
+        )
+        return status == 302 and forwarded_tokens == []
+    except OSError:
+        return False
+    finally:
+        origin.shutdown()
+        origin.server_close()
+        origin_thread.join(timeout=2)
+        target.shutdown()
+        target.server_close()
+        target_thread.join(timeout=2)
+
+
 def probe_safety_checks():
     encoded = query_token_path("/api/board", FIXTURE_TOKEN, True)
     check(
@@ -128,39 +202,104 @@ def probe_safety_checks():
         query_token_path("/api/board", "configured-token", False) is None,
     )
     check(
-        "configured-token checks require HTTPS outside fixtures",
-        not authenticated_transport_allowed("http:///prefix", False)
-        and authenticated_transport_allowed("https:///prefix", False)
-        and authenticated_transport_allowed("http:///prefix", True),
+        "live checks require explicit HTTPS and a hostname",
+        base_url_error("", False) == "pass an explicit base URL"
+        and base_url_error("http://127.0.0.1/prefix", False)
+        == "configured-token checks require HTTPS"
+        and authenticated_transport_allowed("https://localhost/prefix", False),
     )
     check(
-        "base query and fragment are refused",
-        not authenticated_transport_allowed("https:///prefix?token=synthetic", False)
-        and not authenticated_transport_allowed("https:///prefix#fragment", False),
+        "bare query, fragment, and missing hostname are refused",
+        base_url_error("https://localhost/prefix?", False)
+        == "the base URL must not contain a query or fragment"
+        and base_url_error("https://localhost/prefix#", False)
+        == "the base URL must not contain a query or fragment"
+        and base_url_error("https:///prefix", False)
+        == "the base URL must include a hostname",
     )
     check(
         "raw request target preserves HTTPS and path prefix",
-        raw_request_path("https:///prefix/", "/api/tasks") == "/prefix/api/tasks"
+        raw_request_path("https://localhost/prefix/", "/api/tasks")
+        == "/prefix/api/tasks"
         and connection_class_for_scheme("https") is http.client.HTTPSConnection,
     )
+    class BrokenConnection:
+        def putrequest(self, *_args):
+            pass
+
+        def putheader(self, *_args):
+            pass
+
+        def endheaders(self):
+            pass
+
+        def getresponse(self):
+            raise http.client.BadStatusLine("fixture status")
+
+        def close(self):
+            pass
+
+    failed_status, failed_body = raw_content_length_exchange(
+        BrokenConnection(), "/api/tasks", FIXTURE_TOKEN, 1)
+    check(
+        "raw HTTP protocol errors become failed checks",
+        failed_status is None and failed_body == "",
+    )
+    if FIXTURE_PROBE:
+        check(
+            "authenticated redirects are refused without forwarding the token",
+            redirect_safety_check(),
+        )
+    else:
+        print("SKIP  fixture-only authenticated redirect check")
 
 
 def req(method, path, token=None, body=None, headers=None):
+    base = BASE
+    return request_at_base(method, path, token, body, headers, base)
+
+
+class RefuseRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+NO_REDIRECT_OPENER = urllib.request.build_opener(RefuseRedirectHandler)
+
+
+def request_at_base(method, path, token=None, body=None, headers=None, base=None):
     data = None
-    r = urllib.request.Request(BASE + path, method=method)
+    request_base = (BASE if base is None else base).rstrip("/")
+    r = urllib.request.Request(request_base + path, method=method)
     if body is not None:
         data = json.dumps(body).encode()
-        r = urllib.request.Request(BASE + path, data=data, method=method)
+        r = urllib.request.Request(request_base + path, data=data, method=method)
         r.add_header("Content-Type", "application/json")
     if token:
         r.add_header("X-Bridge-Token", token)
     for name, value in (headers or {}).items():
         r.add_header(name, value)
     try:
-        with urllib.request.urlopen(r, timeout=15) as resp:
+        with NO_REDIRECT_OPENER.open(r, timeout=15) as resp:
             return resp.status, resp.headers, resp.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
         return e.code, e.headers, e.read().decode("utf-8", "replace")
+
+
+def raw_content_length_exchange(connection, request_target, token, value):
+    try:
+        connection.putrequest("POST", request_target)
+        connection.putheader("X-Bridge-Token", token)
+        connection.putheader("Content-Type", "application/json")
+        connection.putheader("Content-Length", str(value))
+        connection.endheaders()
+        response = connection.getresponse()
+        body = response.read().decode("utf-8", "replace")
+        return response.status, body
+    except (OSError, TimeoutError, http.client.HTTPException):
+        return None, ""
+    finally:
+        connection.close()
 
 
 def raw_content_length_request(value):
@@ -173,19 +312,8 @@ def raw_content_length_request(value):
     except ValueError:
         return None, ""
     connection = connection_type(target.hostname, target.port, timeout=2)
-    try:
-        connection.putrequest("POST", raw_request_path(BASE, "/api/tasks"))
-        connection.putheader("X-Bridge-Token", TOKEN)
-        connection.putheader("Content-Type", "application/json")
-        connection.putheader("Content-Length", str(value))
-        connection.endheaders()
-        response = connection.getresponse()
-        body = response.read().decode("utf-8", "replace")
-        return response.status, body
-    except (OSError, TimeoutError):
-        return None, ""
-    finally:
-        connection.close()
+    return raw_content_length_exchange(
+        connection, raw_request_path(BASE, "/api/tasks"), TOKEN, value)
 
 
 def board_tasks(token):
@@ -213,12 +341,17 @@ def fixture_dispatch_count():
 
 probe_safety_checks()
 
+if not BASE:
+    print("FAIL  pass an explicit HTTPS base URL for a live probe; use run_fixture_probe.py for local checks")
+    sys.exit(1)
+
 if not TOKEN:
     print("FAIL  BRIDGE_TOKEN env var is required")
     sys.exit(1)
 
-if not authenticated_transport_allowed(BASE, FIXTURE_PROBE):
-    print("FAIL  refusing authenticated checks over plain HTTP; no token was sent")
+base_error = base_url_error(BASE, FIXTURE_PROBE)
+if base_error:
+    print(f"FAIL  {base_error}; no token was sent")
     sys.exit(1)
 
 status, headers, body = req("GET", "/api/health")

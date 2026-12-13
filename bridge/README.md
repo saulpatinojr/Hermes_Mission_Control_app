@@ -237,9 +237,18 @@ endpoints: per-endpoint anonymous 401s, create body validation, the
 idempotent-create replay, and CLI-driven state visible on the board. It
 exits non-zero on any drift:
 
+For a live, read-only contract check, pass the bridge's HTTPS base URL
+explicitly:
+
 ```text
-BRIDGE_TOKEN=<token> python3 contract_probe.py http://127.0.0.1:8791
+BRIDGE_TOKEN=<token> python3 contract_probe.py <HTTPS-base-URL>
 ```
+
+There is no HTTP default. The probe refuses configured-token checks over
+HTTP, including loopback, and it does not follow redirects. It never puts a
+configured token in a URL. Use the local fixture runner below for local
+contract proof; its synthetic token and query-token/raw-wire checks stay
+inside the throwaway fixture.
 
 The write probes mutate the board, so they are gated behind
 `BRIDGE_PROBE_WRITES=1` and must only run against a fixture bridge.

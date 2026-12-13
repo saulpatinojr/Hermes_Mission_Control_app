@@ -1,13 +1,17 @@
 import { createHash } from 'node:crypto';
-import { cp, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import {
+  chmod, cp, lstat, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile,
+} from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { beforeAll, describe, expect, it } from 'vitest';
 import {
   formatPackDiscoveryReport,
+  directoryIdentityKey,
   readPackDiscoveryReport,
   readPackDiscoveryReportFromFixtureRoot,
+  retainUniqueDirectoryIdentity,
   type PackDiscoveryReport,
 } from './packs-discovery';
 
@@ -259,6 +263,60 @@ describe('synthetic pack discovery and supplied loss report', () => {
     });
   });
 
+  it('keeps valid supplied sections when release tags are missing or malformed', async () => {
+    for (const releaseTags of ['missing', 'malformed'] as const) {
+      await withFixtureCopy(async (root) => {
+        const suppliedPath = path.join(root, 'supplied-data.json');
+        const source = JSON.parse(await readFile(suppliedPath, 'utf8'));
+        if (releaseTags === 'missing') {
+          delete source.releaseTags;
+        } else {
+          source.releaseTags = [];
+        }
+        await writeFile(suppliedPath, JSON.stringify(source), 'utf8');
+
+        const result = await readPackDiscoveryReportFromFixtureRoot(root);
+        const garden = result.packs.find(
+          (pack) => pack.manifestName.value === 'example-garden',
+        )!;
+        expect(result.suppliedDataStatus).toBe('invalid');
+        expect(result.suppliedDataSections.releaseTags)
+          .toBe(releaseTags === 'missing' ? 'missing' : 'invalid');
+        expect(result.suppliedDataSections.primaryAndSiblingDeclarations).toBe('ok');
+        expect(result.suppliedDataSections.lossCategories).toBe('ok');
+        expect(result.suppliedDataSections.packRootRule).toBe('ok');
+        expect(result.suppliedDataSections.unknowns).toBe('ok');
+        expect(result.suppliedDataSections.relatedDefectsReportedSeparately).toBe('ok');
+        expect(garden.agents.primary.status).toBe('present');
+        expect(garden.losses.find((loss) => loss.categoryId === 'prompts')
+          ?.items[0].status).toBe('supplied audit reports this prompt dropped');
+        expect(result.excludedDecoys).toEqual(report.excludedDecoys);
+        expect(result.unknowns).toEqual(report.unknowns);
+        expect(result.relatedDefectsReportedSeparately)
+          .toEqual(report.relatedDefectsReportedSeparately);
+        expect(garden.releaseTag).toEqual({ status: 'missing/unknown', value: null });
+      });
+    }
+  });
+
+  it('treats whitespace-only catalog notes as invalid and gates absent-pack details', async () => {
+    await withFixtureCopy(async (root) => {
+      const notePath = path.join(root, 'catalog-note.json');
+      const note = JSON.parse(await readFile(notePath, 'utf8'));
+      note.note = ' \t ';
+      await writeFile(notePath, JSON.stringify(note), 'utf8');
+
+      const result = await readPackDiscoveryReportFromFixtureRoot(root);
+      expect(result.catalogNoteStatus).toBe('invalid');
+      expect(result.absentCatalogPack).toEqual({
+        status: 'unknown',
+        present: null,
+        shape: 'unknown',
+        note: null,
+      });
+    });
+  });
+
   it('does not count missing or non-directory dependency roots', async () => {
     await withFixtureCopy(async (root) => {
       const catalog = path.join(root, 'catalog');
@@ -352,6 +410,98 @@ describe('synthetic pack discovery and supplied loss report', () => {
     });
   });
 
+  it('reports unreadable roots without counting them when permissions can enforce it', async (context) => {
+    if (process.platform === 'win32') {
+      context.skip('This platform does not enforce the fixture directory mode.');
+    }
+    await withFixtureCopy(async (root) => {
+      const catalog = path.join(root, 'catalog');
+      const blockedRoot = path.join(catalog, 'unreadable-root');
+      await mkdir(blockedRoot);
+      await writeFile(path.join(catalog, 'apm.yml'), [
+        'name: fixture-catalog',
+        'version: "1"',
+        'dependencies:',
+        '  - name: unreadable-pack',
+        '    path: unreadable-root',
+        '',
+      ].join('\n'), 'utf8');
+      await chmod(blockedRoot, 0);
+      try {
+        let readable = true;
+        try {
+          await readdir(blockedRoot);
+        } catch {
+          readable = false;
+        }
+        if (readable) {
+          context.skip('The current user can still inspect mode-restricted directories.');
+        }
+
+        const result = await readPackDiscoveryReportFromFixtureRoot(root);
+        expect(result.packs).toEqual([]);
+        expect(result.rootIssues).toContainEqual({
+          index: 0,
+          root: 'catalog/unreadable-root',
+          status: 'unreadable',
+        });
+      } finally {
+        await chmod(blockedRoot, 0o700);
+      }
+    });
+  });
+
+  it('uses non-zero filesystem identity and falls back when unavailable', () => {
+    expect(directoryIdentityKey({ dev: 12, ino: 34 })).toBe('12:34');
+    expect(directoryIdentityKey({ dev: 0, ino: 34 })).toBeNull();
+    expect(directoryIdentityKey({ dev: 12, ino: 0 })).toBeNull();
+    const seen = new Set<string>();
+    expect(retainUniqueDirectoryIdentity('12:34', seen)).toBe(true);
+    expect(retainUniqueDirectoryIdentity('12:34', seen)).toBe(false);
+    expect(retainUniqueDirectoryIdentity(null, seen)).toBe(true);
+    expect(retainUniqueDirectoryIdentity(null, seen)).toBe(true);
+  });
+
+  it('deduplicates aliases by filesystem identity where the filesystem supports them', async (context) => {
+    await withFixtureCopy(async (root) => {
+      const catalog = path.join(root, 'catalog');
+      const originalRoot = path.join(catalog, 'example-garden');
+      const alternateCaseRoot = path.join(catalog, 'Example-garden');
+      let alternateStats: Awaited<ReturnType<typeof lstat>> | null = null;
+      try {
+        alternateStats = await lstat(alternateCaseRoot);
+      } catch {
+        context.skip('The filesystem treats differently cased names as separate paths.');
+      }
+      const originalStats = await lstat(originalRoot);
+      if (
+        directoryIdentityKey(originalStats) === null
+        || !alternateStats
+        || directoryIdentityKey(originalStats) !== directoryIdentityKey(alternateStats)
+      ) {
+        context.skip('This filesystem does not expose a shared identity for case aliases.');
+      }
+      await writeFile(path.join(catalog, 'apm.yml'), [
+        'name: fixture-catalog',
+        'version: "1"',
+        'dependencies:',
+        '  - name: original',
+        '    path: example-garden',
+        '  - name: alias',
+        '    path: Example-garden',
+        '',
+      ].join('\n'), 'utf8');
+
+      const result = await readPackDiscoveryReportFromFixtureRoot(root);
+      expect(result.packs.map((pack) => pack.root)).toEqual(['catalog/example-garden']);
+      expect(result.dependencyIssues).toContainEqual({
+        index: 1,
+        root: 'catalog/Example-garden',
+        reason: 'duplicate pack root; the first entry is retained',
+      });
+    });
+  });
+
   it('reports compatibility JSON scalars, invalid JSON, dates, and binary values accurately', async () => {
     await withFixtureCopy(async (root) => {
       const compatibility = path.join(root, 'catalog', 'example-garden', 'compatibility');
@@ -380,7 +530,7 @@ describe('synthetic pack discovery and supplied loss report', () => {
       expect(result.suppliedDataStatus).toBe('missing');
       expect(result.packs[0].agents.primary).toEqual({ status: 'unknown', value: null });
       expect(result.packs[0].losses.every((loss) =>
-        loss.items.every((item) => item.status.includes('supplied data status is missing'))))
+        loss.items.every((item) => item.status.includes('loss categories status is missing'))))
         .toBe(true);
       expect(formatPackDiscoveryReport(result)).toContain('Supplied audit data status: missing.');
     });

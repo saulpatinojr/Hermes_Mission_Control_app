@@ -12,6 +12,15 @@ type CompatibilityShape =
   | 'object' | 'array' | 'scalar' | 'null' | 'empty' | 'date' | 'binary' | 'unknown';
 type CompatibilityFormat =
   | 'yaml' | 'json' | 'json-in-yml' | 'invalid' | 'unreadable';
+type SuppliedDataSections = {
+  packRootRule: DocumentStatus;
+  primaryAndSiblingDeclarations: DocumentStatus;
+  contractInstructions: DocumentStatus;
+  releaseTags: DocumentStatus;
+  lossCategories: DocumentStatus;
+  relatedDefectsReportedSeparately: DocumentStatus;
+  unknowns: DocumentStatus;
+};
 
 export type PackCompatibilityFile = {
   file: string;
@@ -56,6 +65,7 @@ export type PackDiscoveryReport = {
   rootManifest: string;
   catalogStatus: DocumentStatus;
   suppliedDataStatus: DocumentStatus;
+  suppliedDataSections: SuppliedDataSections;
   catalogNoteStatus: DocumentStatus;
   discoveredPackRoots: string[];
   dependencyIssues: Array<{ index: number; root: string | null; reason: string }>;
@@ -134,36 +144,77 @@ function isStringList(value: unknown): boolean {
     && value.every((item) => typeof item === 'string' && Boolean(item.trim()));
 }
 
-function hasSuppliedDataShape(value: JsonRecord | null): boolean {
-  if (!value) return false;
-  const packRootRule = value.packRootRule;
-  const primaryDeclarations = value.primaryAndSiblingDeclarations;
-  const contracts = value.contractInstructions;
-  const releaseTags = value.releaseTags;
-  const audit = value.lossCategoriesFromAudit;
-  if (
-    !isRecord(packRootRule)
-    || !isStringList(packRootRule.excludedDecoys)
-    || !isRecord(primaryDeclarations)
-    || !isRecord(contracts)
-    || !isRecord(releaseTags)
-    || !isRecord(audit)
-    || !Array.isArray(audit.categories)
-    || !isStringList(audit.relatedDefectsReportedSeparately)
-    || !isStringList(value.unknowns)
-  ) {
-    return false;
-  }
-  return audit.categories.every((category) =>
+function isLossCategoryList(value: unknown): boolean {
+  return Array.isArray(value) && value.every((category) =>
     isRecord(category)
     && stringValue(category.id).status === 'present'
     && stringValue(category.description).status === 'present');
 }
 
+function sectionStatus(
+  documentStatus: DocumentStatus,
+  source: JsonRecord | null,
+  key: string,
+  isValid: (value: unknown) => boolean,
+): DocumentStatus {
+  if (documentStatus !== 'ok') return documentStatus;
+  if (!source || !Object.hasOwn(source, key)) return 'missing';
+  return isValid(source[key]) ? 'ok' : 'invalid';
+}
+
+function nestedSectionStatus(
+  documentStatus: DocumentStatus,
+  source: JsonRecord | null,
+  parentKey: string,
+  key: string,
+  isValid: (value: unknown) => boolean,
+): DocumentStatus {
+  if (documentStatus !== 'ok') return documentStatus;
+  if (!source || !Object.hasOwn(source, parentKey)) return 'missing';
+  const parent = source[parentKey];
+  if (!isRecord(parent)) return 'invalid';
+  if (!Object.hasOwn(parent, key)) return 'missing';
+  return isValid(parent[key]) ? 'ok' : 'invalid';
+}
+
+function suppliedDataSectionStatuses(
+  documentStatus: DocumentStatus,
+  source: JsonRecord | null,
+): SuppliedDataSections {
+  return {
+    packRootRule: sectionStatus(
+      documentStatus,
+      source,
+      'packRootRule',
+      (value) => isRecord(value) && isStringList(value.excludedDecoys),
+    ),
+    primaryAndSiblingDeclarations: sectionStatus(
+      documentStatus, source, 'primaryAndSiblingDeclarations', isRecord),
+    contractInstructions: sectionStatus(
+      documentStatus, source, 'contractInstructions', isRecord),
+    releaseTags: sectionStatus(documentStatus, source, 'releaseTags', isRecord),
+    lossCategories: nestedSectionStatus(
+      documentStatus,
+      source,
+      'lossCategoriesFromAudit',
+      'categories',
+      isLossCategoryList,
+    ),
+    relatedDefectsReportedSeparately: nestedSectionStatus(
+      documentStatus,
+      source,
+      'lossCategoriesFromAudit',
+      'relatedDefectsReportedSeparately',
+      isStringList,
+    ),
+    unknowns: sectionStatus(documentStatus, source, 'unknowns', isStringList),
+  };
+}
+
 function hasCatalogNoteShape(value: JsonRecord | null): boolean {
   return Boolean(
     value
-    && typeof value.note === 'string'
+    && stringValue(value.note).status === 'present'
     && isRecord(value.absentPack),
   );
 }
@@ -193,6 +244,32 @@ function safeRelativePath(root: string, candidate: string): string | null {
     return null;
   }
   return relative.split(path.sep).join('/');
+}
+
+/** @internal Used by fixture tests for filesystem identity and fallback behavior. */
+export function directoryIdentityKey(stats: { dev: number; ino: number }): string | null {
+  // If the filesystem does not expose stable non-zero identifiers, fall back
+  // to exact normalized path spelling; do not infer case behavior by OS.
+  if (
+    !Number.isFinite(stats.dev)
+    || !Number.isFinite(stats.ino)
+    || stats.dev === 0
+    || stats.ino === 0
+  ) {
+    return null;
+  }
+  return `${stats.dev}:${stats.ino}`;
+}
+
+/** @internal Returns false when an inspected directory identity was already retained. */
+export function retainUniqueDirectoryIdentity(
+  identity: string | null,
+  seen: Set<string>,
+): boolean {
+  if (identity === null) return true;
+  if (seen.has(identity)) return false;
+  seen.add(identity);
+  return true;
 }
 
 async function readYamlFile(filePath: string): Promise<unknown> {
@@ -325,12 +402,14 @@ function lossCategory(
   categories: Array<{ id: string; description: string }>,
   categoryId: string,
   items: PackLossItem[],
-  suppliedDataStatus: DocumentStatus,
+  suppliedDataSectionStatus: DocumentStatus,
 ): PackLossCategory {
   const category = categories.find((item) => item.id === categoryId);
-  const grounded = suppliedDataStatus === 'ok' && category !== undefined;
-  const unknownStatus = suppliedDataStatus !== 'ok'
-    ? `unknown; supplied data status is ${suppliedDataStatus}`
+  const sectionCanContainKnownItems = suppliedDataSectionStatus === 'ok'
+    || suppliedDataSectionStatus === 'invalid';
+  const grounded = sectionCanContainKnownItems && category !== undefined;
+  const unknownStatus = !sectionCanContainKnownItems
+    ? `unknown; loss categories status is ${suppliedDataSectionStatus}`
     : 'unknown; category not supplied';
   return {
     categoryId,
@@ -356,7 +435,7 @@ async function packEntry(
   dependencyName: KnownString,
   supplied: JsonRecord,
   categories: Array<{ id: string; description: string }>,
-  suppliedDataStatus: DocumentStatus,
+  suppliedDataSections: SuppliedDataSections,
 ): Promise<PackDiscoveryEntry> {
 
   let manifest: JsonRecord = {};
@@ -370,7 +449,7 @@ async function packEntry(
   const version = stringValue(manifest.version);
   const declarationKey = manifestName.value ?? dependencyName.value;
 
-  const primaryDeclarations = suppliedDataStatus === 'ok'
+  const primaryDeclarations = suppliedDataSections.primaryAndSiblingDeclarations === 'ok'
     && isRecord(supplied.primaryAndSiblingDeclarations)
     ? supplied.primaryAndSiblingDeclarations
     : {};
@@ -419,7 +498,7 @@ async function packEntry(
   const promptNames = await markdownFiles(path.join(packRoot, '.apm', 'prompts'));
   const prompts = promptNames.map((name) => `.apm/prompts/${name}`);
   const instructionNames = await markdownFiles(path.join(packRoot, '.apm', 'instructions'));
-  const contractDeclarations = suppliedDataStatus === 'ok'
+  const contractDeclarations = suppliedDataSections.contractInstructions === 'ok'
     && isRecord(supplied.contractInstructions)
     ? supplied.contractInstructions
     : {};
@@ -451,7 +530,8 @@ async function packEntry(
       filesBelow(path.join(packRoot, folder), packRoot)))
   ).flat().sort();
 
-  const releaseTags = suppliedDataStatus === 'ok' && isRecord(supplied.releaseTags)
+  const releaseTags = suppliedDataSections.releaseTags === 'ok'
+    && isRecord(supplied.releaseTags)
     ? supplied.releaseTags
     : {};
   const releaseTagValue = declarationKey ? stringValue(releaseTags[declarationKey]) : null;
@@ -463,7 +543,7 @@ async function packEntry(
     lossCategory(categories, 'prompts', prompts.map((item) => ({
       item,
       status: 'supplied audit reports this prompt dropped',
-    })), suppliedDataStatus),
+    })), suppliedDataSections.lossCategories),
     lossCategory(categories, 'non-contract-instructions', instructions.map((instruction) => ({
       item: instruction.file,
       status: instruction.role === 'contract'
@@ -471,7 +551,7 @@ async function packEntry(
         : instruction.role === 'non-contract'
           ? 'supplied audit reports this non-contract instruction dropped'
           : 'contract role is unknown; no loss inferred',
-    })), suppliedDataStatus),
+    })), suppliedDataSections.lossCategories),
     lossCategory(categories, 'sibling-agent-bodies-and-permissions', [
       ...siblings.names.map((name) => ({
         item: `sibling agent ${name}`,
@@ -482,7 +562,7 @@ async function packEntry(
           ? 'sibling declaration is unknown'
           : 'none supplied; no sibling loss assigned' }]
         : []),
-    ], suppliedDataStatus),
+    ], suppliedDataSections.lossCategories),
     lossCategory(categories, 'permission-model', [{
       item: permissionIntent === 'present'
         ? 'compatibility/tool-permissions.yml'
@@ -490,17 +570,17 @@ async function packEntry(
       status: permissionIntent === 'present'
         ? 'permission intent is present; supplied audit says it is not enforced'
         : 'permission intent is absent; enforcement is not claimed',
-    }], suppliedDataStatus),
+    }], suppliedDataSections.lossCategories),
     lossCategory(categories, 'hooks-examples-tests', hooksExamplesTests.map((item) => ({
       item,
       status: 'supplied audit reports this item dropped',
-    })), suppliedDataStatus),
+    })), suppliedDataSections.lossCategories),
     lossCategory(categories, 'pack-version', [{
       item: 'apm.yml#version',
       status: version.status === 'present'
         ? `supplied audit reports manifest version ${version.value} dropped`
         : 'manifest version is unknown; no version loss inferred',
-    }], suppliedDataStatus),
+    }], suppliedDataSections.lossCategories),
   ];
 
   return {
@@ -537,37 +617,38 @@ export async function readPackDiscoveryReportFromFixtureRoot(
   const rootManifestRelative = 'catalog/apm.yml';
   const suppliedPath = path.join(absoluteFixtureRoot, 'supplied-data.json');
   const catalogNotePath = path.join(absoluteFixtureRoot, 'catalog-note.json');
-  const suppliedResult = await readJsonObject(suppliedPath, [
-    'packRootRule',
-    'primaryAndSiblingDeclarations',
-    'contractInstructions',
-    'releaseTags',
-    'lossCategoriesFromAudit',
-    'unknowns',
-  ]);
+  const suppliedResult = await readJsonObject(suppliedPath, []);
   const catalogResult = await readCatalog(path.join(absoluteFixtureRoot, rootManifestRelative));
   const catalogNoteResult = await readJsonObject(catalogNotePath, ['note', 'absentPack']);
-  const suppliedDataStatus = suppliedResult.status === 'ok'
-    && !hasSuppliedDataShape(suppliedResult.value)
-    ? 'invalid'
-    : suppliedResult.status;
   const supplied = suppliedResult.value ?? {};
   const catalogNote = catalogNoteResult.value ?? {};
+  const suppliedDataSections = suppliedDataSectionStatuses(
+    suppliedResult.status,
+    suppliedResult.value,
+  );
+  const suppliedDataStatus = suppliedResult.status === 'ok'
+    && Object.values(suppliedDataSections).some((status) => status !== 'ok')
+    ? 'invalid'
+    : suppliedResult.status;
   let catalogStatus = catalogResult.status;
   const catalogNoteStatus = catalogNoteResult.status === 'ok'
     && !hasCatalogNoteShape(catalogNoteResult.value)
     ? 'invalid'
     : catalogNoteResult.status;
 
-  const categoriesObject = suppliedDataStatus === 'ok'
-    && isRecord(supplied.lossCategoriesFromAudit)
+  const categoriesObject = isRecord(supplied.lossCategoriesFromAudit)
     ? supplied.lossCategoriesFromAudit
     : {};
   const categories = Array.isArray(categoriesObject.categories)
     ? categoriesObject.categories
       .filter(isRecord)
-      .filter((category): category is JsonRecord & { id: string; description: string } =>
-        typeof category.id === 'string' && typeof category.description === 'string')
+      .flatMap((category) => {
+        const id = stringValue(category.id);
+        const description = stringValue(category.description);
+        return id.status === 'present' && description.status === 'present'
+          ? [{ id: id.value, description: description.value }]
+          : [];
+      })
     : [];
   const dependencies = isRecord(catalogResult.value)
     && Array.isArray(catalogResult.value.dependencies)
@@ -576,7 +657,8 @@ export async function readPackDiscoveryReportFromFixtureRoot(
   const packs: PackDiscoveryEntry[] = [];
   const dependencyIssues: PackDiscoveryReport['dependencyIssues'] = [];
   const rootIssues: PackDiscoveryReport['rootIssues'] = [];
-  const seenRoots = new Set<string>();
+  const seenDeclaredRoots = new Set<string>();
+  const seenDirectoryIdentities = new Set<string>();
   for (const [index, dependency] of dependencies.entries()) {
     if (!isRecord(dependency)) {
       dependencyIssues.push({
@@ -623,10 +705,7 @@ export async function readPackDiscoveryReportFromFixtureRoot(
       continue;
     }
     const rootLabel = `catalog/${relativeCatalogPath}`;
-    const dedupeKey = process.platform === 'win32'
-      ? relativeCatalogPath.toLowerCase()
-      : relativeCatalogPath;
-    if (seenRoots.has(dedupeKey)) {
+    if (seenDeclaredRoots.has(relativeCatalogPath)) {
       dependencyIssues.push({
         index,
         root: rootLabel,
@@ -634,12 +713,22 @@ export async function readPackDiscoveryReportFromFixtureRoot(
       });
       continue;
     }
-    seenRoots.add(dedupeKey);
+    seenDeclaredRoots.add(relativeCatalogPath);
 
     try {
       const rootStats = await lstat(packRoot);
       if (!rootStats.isDirectory()) {
         rootIssues.push({ index, root: rootLabel, status: 'not-a-directory' });
+        continue;
+      }
+      const identity = directoryIdentityKey(rootStats);
+      await readdir(packRoot);
+      if (!retainUniqueDirectoryIdentity(identity, seenDirectoryIdentities)) {
+        dependencyIssues.push({
+          index,
+          root: rootLabel,
+          reason: 'duplicate pack root; the first entry is retained',
+        });
         continue;
       }
     } catch (error) {
@@ -666,14 +755,15 @@ export async function readPackDiscoveryReportFromFixtureRoot(
       dependencyName,
       supplied,
       categories,
-      suppliedDataStatus,
+      suppliedDataSections,
     ));
   }
   if (dependencyIssues.length > 0 && catalogStatus === 'ok') {
     catalogStatus = 'invalid';
   }
 
-  const suppliedRule = suppliedDataStatus === 'ok' && isRecord(supplied.packRootRule)
+  const suppliedRule = suppliedDataSections.packRootRule === 'ok'
+    && isRecord(supplied.packRootRule)
     ? supplied.packRootRule
     : {};
   const excludedDecoys = stringArray(suppliedRule.excludedDecoys);
@@ -688,7 +778,8 @@ export async function readPackDiscoveryReportFromFixtureRoot(
   const absentPackNote = catalogNoteStatus === 'ok'
     ? stringValue(catalogNote.note).value
     : null;
-  const relatedDefectsReportedSeparately = stringArray(suppliedDataStatus === 'ok'
+  const relatedDefectsReportedSeparately = stringArray(
+    suppliedDataSections.relatedDefectsReportedSeparately === 'ok'
     && isRecord(supplied.lossCategoriesFromAudit)
     ? supplied.lossCategoriesFromAudit.relatedDefectsReportedSeparately
     : undefined);
@@ -697,6 +788,7 @@ export async function readPackDiscoveryReportFromFixtureRoot(
     rootManifest: rootManifestRelative,
     catalogStatus,
     suppliedDataStatus,
+    suppliedDataSections,
     catalogNoteStatus,
     discoveredPackRoots: packs.map((pack) => pack.root),
     dependencyIssues,
@@ -717,7 +809,8 @@ export async function readPackDiscoveryReportFromFixtureRoot(
     },
     lossCategories: categories.map(({ id, description }) => ({ id, description })),
     relatedDefectsReportedSeparately,
-    unknowns: stringArray(suppliedDataStatus === 'ok' ? supplied.unknowns : undefined),
+    unknowns: stringArray(
+      suppliedDataSections.unknowns === 'ok' ? supplied.unknowns : undefined),
   };
 }
 
@@ -729,8 +822,9 @@ export function formatPackDiscoveryReport(report: PackDiscoveryReport): string {
   const lines = [
     `Catalog status: ${report.catalogStatus}; manifest ${report.rootManifest}; ${report.packs.length} valid pack roots discovered.`,
     `Supplied audit data status: ${report.suppliedDataStatus}.`,
+    `Supplied sections: pack root rule ${report.suppliedDataSections.packRootRule}; agent declarations ${report.suppliedDataSections.primaryAndSiblingDeclarations}; contract instructions ${report.suppliedDataSections.contractInstructions}; release tags ${report.suppliedDataSections.releaseTags}; loss categories ${report.suppliedDataSections.lossCategories}; related defects ${report.suppliedDataSections.relatedDefectsReportedSeparately}; unknowns ${report.suppliedDataSections.unknowns}.`,
     `Catalog note status: ${report.catalogNoteStatus}.`,
-    `Excluded decoys from supplied data: ${report.suppliedDataStatus === 'ok' ? listOrUnknown(report.excludedDecoys) : 'unknown; supplied data is unavailable or invalid'}.`,
+    `Excluded decoys from supplied data: ${report.suppliedDataSections.packRootRule === 'ok' ? listOrUnknown(report.excludedDecoys) : `unknown; pack root rule status is ${report.suppliedDataSections.packRootRule}`}.`,
   ];
   for (const issue of report.dependencyIssues) {
     lines.push(
@@ -770,8 +864,8 @@ export function formatPackDiscoveryReport(report: PackDiscoveryReport): string {
   }
   lines.push(
     `\nAdditional catalog pack: ${report.absentCatalogPack.status}; shape ${report.absentCatalogPack.shape}${report.absentCatalogPack.note ? `. ${report.absentCatalogPack.note}` : '.'}`,
-    `Unknowns supplied with the fixtures: ${report.suppliedDataStatus === 'ok' ? listOrUnknown(report.unknowns) : `unknown; supplied data status is ${report.suppliedDataStatus}`}.`,
-    `Related defects supplied separately: ${report.suppliedDataStatus === 'ok' ? listOrUnknown(report.relatedDefectsReportedSeparately) : 'unknown; supplied data is unavailable or invalid'}.`,
+    `Unknowns supplied with the fixtures: ${report.suppliedDataSections.unknowns === 'ok' ? listOrUnknown(report.unknowns) : `unknown; section status is ${report.suppliedDataSections.unknowns}`}.`,
+    `Related defects supplied separately: ${report.suppliedDataSections.relatedDefectsReportedSeparately === 'ok' ? listOrUnknown(report.relatedDefectsReportedSeparately) : `unknown; section status is ${report.suppliedDataSections.relatedDefectsReportedSeparately}`}.`,
     'Audit findings above are supplied inputs, not measurements of converter, APM, permission enforcement, or distribution behavior.',
   );
   return lines.join('\n');
