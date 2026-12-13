@@ -43,6 +43,8 @@ export type PackLossCategory = {
 
 export type PackDiscoveryEntry = {
   root: string;
+  manifestStatus: 'valid' | 'invalid' | 'missing' | 'unreadable';
+  manifestPath: string | null;
   dependencyName: KnownString;
   manifestName: KnownString;
   version: KnownString;
@@ -323,10 +325,6 @@ export function retainUniqueDirectoryIdentity(
   return true;
 }
 
-async function readYamlFile(filePath: string): Promise<unknown> {
-  return load(await readFile(filePath, 'utf8'));
-}
-
 async function directFiles(directory: string, extensions?: Set<string>): Promise<string[]> {
   try {
     const entries = await readdir(directory, { withFileTypes: true });
@@ -488,13 +486,25 @@ async function packEntry(
   categories: Array<{ id: string; description: string }>,
   suppliedDataSections: SuppliedDataSections,
 ): Promise<PackDiscoveryEntry> {
-
   let manifest: JsonRecord = {};
+  let manifestStatus: PackDiscoveryEntry['manifestStatus'] = 'missing';
+  let manifestPath: string | null = null;
   try {
-    const parsed = await readYamlFile(path.join(packRoot, 'apm.yml'));
-    if (isRecord(parsed)) manifest = parsed;
-  } catch {
-    // Keep absent or unreadable manifest fields explicitly unknown.
+    const manifestSource = await readFile(path.join(packRoot, 'apm.yml'), 'utf8');
+    manifestPath = `${relativeRoot}/apm.yml`;
+    try {
+      const parsed = load(manifestSource);
+      if (isRecord(parsed)) {
+        manifest = parsed;
+        manifestStatus = 'valid';
+      } else {
+        manifestStatus = 'invalid';
+      }
+    } catch {
+      manifestStatus = 'invalid';
+    }
+  } catch (error) {
+    manifestStatus = readErrorStatus(error);
   }
   const manifestName = stringValue(manifest.name);
   const version = stringValue(manifest.version);
@@ -655,6 +665,8 @@ async function packEntry(
 
   return {
     root: relativeRoot,
+    manifestStatus,
+    manifestPath,
     dependencyName,
     manifestName,
     version,
