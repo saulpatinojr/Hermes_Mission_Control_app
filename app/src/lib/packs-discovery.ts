@@ -55,6 +55,7 @@ export type PackDiscoveryEntry = {
     files: string[];
   };
   description: KnownString;
+  skillsDirectoryStatus: 'readable' | 'absent' | 'unreadable' | 'not-a-directory';
   skills: Array<{
     directory: string;
     name: KnownString;
@@ -548,13 +549,23 @@ async function packEntry(
 
   const skillsDirectory = path.join(packRoot, '.apm', 'skills');
   let skillDirectories: string[] = [];
+  let skillsDirectoryStatus: PackDiscoveryEntry['skillsDirectoryStatus'] = 'absent';
   try {
     skillDirectories = (await readdir(skillsDirectory, { withFileTypes: true }))
       .filter((entry) => entry.isDirectory())
       .map((entry) => entry.name)
       .sort();
-  } catch {
+    skillsDirectoryStatus = 'readable';
+  } catch (error) {
     skillDirectories = [];
+    const errorCode = typeof error === 'object' && error !== null && 'code' in error
+      ? (error as NodeJS.ErrnoException).code
+      : undefined;
+    skillsDirectoryStatus = errorCode === 'ENOENT'
+      ? 'absent'
+      : errorCode === 'ENOTDIR'
+        ? 'not-a-directory'
+        : 'unreadable';
   }
   const skills: PackDiscoveryEntry['skills'] = [];
   for (const directory of skillDirectories) {
@@ -671,6 +682,7 @@ async function packEntry(
     manifestName,
     version,
     description,
+    skillsDirectoryStatus,
     releaseTag,
     agents: {
       primary,
