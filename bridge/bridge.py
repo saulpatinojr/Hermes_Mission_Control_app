@@ -9,7 +9,10 @@ PAIRING_DB = os.environ.get("BRIDGE_PAIRING_DB", "").strip()
 try:
     import pairing as _pairing
 except ImportError:
-    from . import pairing as _pairing
+    try:
+        from . import pairing as _pairing
+    except ImportError:
+        _pairing = None
 # 1 MiB leaves ample room for long task/comment text and JSON overhead while
 # keeping ordinary write requests far below an unbounded read.
 MAX_JSON_BODY_BYTES = 1_048_576
@@ -1160,28 +1163,43 @@ def classify_route(method, path):
     return ROUTE_UNKNOWN
 
 
+LAST_SEEN_TIMEOUT_SECONDS = 0.25
+
+
 def _lookup_device_credential(presented):
     """Look up a device credential without ever creating a pairing store.
 
-    Any unset, absent, unreadable, or corrupt store fails closed as
-    ("unknown", None). Credentials are never logged or echoed.
+    Any missing pairing module or unset, absent, unreadable, or corrupt
+    store fails closed as ("unknown", None). Credentials are never logged
+    or echoed.
     """
-    if not PAIRING_DB:
-        return None, _pairing.DEVICE_UNKNOWN, None
+    if _pairing is None or not PAIRING_DB:
+        return None, "unknown", None
     try:
         store = _pairing.PairingStore.open_existing(PAIRING_DB)
         status, record = store.lookup_credential(presented)
     except (ValueError, sqlite3.Error, OSError):
-        return None, _pairing.DEVICE_UNKNOWN, None
+        return None, "unknown", None
     return store, status, record
 
 
+def _device_is_active(device_id):
+    """Recheck whether a device id is still active without retaining secrets."""
+    if _pairing is None or not PAIRING_DB or not device_id:
+        return False
+    try:
+        store = _pairing.PairingStore.open_existing(PAIRING_DB)
+        return store.device_status(device_id) == _pairing.DEVICE_ACTIVE
+    except (ValueError, sqlite3.Error, OSError):
+        return False
+
+
 def _touch_device_best_effort(store, device_id):
-    """Update last-seen for an active device without failing the request."""
+    """Update last-seen for an active device with a bounded lock timeout."""
     if store is None:
         return
     try:
-        store.touch_device(device_id)
+        store.touch_device(device_id, timeout=LAST_SEEN_TIMEOUT_SECONDS)
     except (ValueError, sqlite3.Error, OSError):
         print("PAIRING last_seen update failed", flush=True)
 
@@ -1202,6 +1220,8 @@ SPINE_POLL_SECONDS = _spine_env_float("BRIDGE_SPINE_POLL_SECONDS", 0.5, 0.05, 30
 SPINE_HEARTBEAT_SECONDS = _spine_env_float(
     "BRIDGE_SPINE_HEARTBEAT_SECONDS", 15.0, 0.1, 120.0)
 SPINE_MAX_STREAMS = _spine_env_int("BRIDGE_SPINE_MAX_STREAMS", 16, 1, 128)
+DEVICE_STREAM_RECHECK_SECONDS = _spine_env_float(
+    "BRIDGE_DEVICE_STREAM_RECHECK_SECONDS", 2.0, 0.05, 30.0)
 
 _SPINE_SELECT = (
     "SELECT e.*, t.id AS _t_id, t.title AS _t_title,"
@@ -1877,27 +1897,28 @@ class H(BaseHTTPRequestHandler):
     def _authorize_device(self, method, u):
         """Authorize a request carrying X-Device-Credential.
 
-        When the header is present it governs: never falls back to legacy
-        auth, and refuses requests that also put a token or credential in
-        the query string. Credentials and their lengths are never logged
-        or echoed.
+        Returns the active device_id on success, or None after sending an
+        error response. When the header is present it governs: never falls
+        back to legacy auth, and refuses requests that also put a token or
+        credential in the query string (case-insensitive). Credentials and
+        their lengths are never logged or echoed.
         """
         raw_q = parse_qs(u.query, keep_blank_values=True)
-        if any(k in raw_q for k in _DEVICE_QUERY_PARAMS):
+        if any(k.lower() in _DEVICE_QUERY_PARAMS for k in raw_q):
             self._json(
                 {"ok": False,
                  "error": "device credentials belong in the "
                           "X-Device-Credential header, never in the URL"},
                 400)
-            return False
+            return None
         headers = self._device_credential_headers()
         if len(headers) != 1:
             self._json({"ok": False, "error": "unauthorized"}, 401)
-            return False
+            return None
         store, status, record = _lookup_device_credential(headers[0])
-        if status != _pairing.DEVICE_ACTIVE or record is None:
+        if _pairing is None or status != _pairing.DEVICE_ACTIVE or record is None:
             self._json({"ok": False, "error": "unauthorized"}, 401)
-            return False
+            return None
         route_class = classify_route(method, u.path)
         if route_class == ROUTE_READ:
             allowed = record.scope in (_pairing.SCOPE_READ, _pairing.SCOPE_CONTROLS)
@@ -1907,14 +1928,18 @@ class H(BaseHTTPRequestHandler):
             allowed = False
         if not allowed:
             self._json({"ok": False, "error": "forbidden"}, 403)
-            return False
+            return None
         _touch_device_best_effort(store, record.device_id)
-        return True
-    def _auth(self, q):
+        return record.device_id
+    def _auth(self, q, raw_query=""):
         got = q.get("token", [""])[0] or self.headers.get("X-Bridge-Token") or ""
         ok = _token_matches(got)
         if not ok:
-            print(f"AUTH FAIL got_len={len(got)} want_len={len(TOKEN)}", flush=True)
+            raw_keys = {k.lower() for k in parse_qs(raw_query, keep_blank_values=True)}
+            if raw_keys & _DEVICE_QUERY_PARAMS:
+                print("AUTH FAIL", flush=True)
+            else:
+                print(f"AUTH FAIL got_len={len(got)} want_len={len(TOKEN)}", flush=True)
         return ok
     def _native_push_auth(self, q):
         if "token" in q:
@@ -1936,12 +1961,12 @@ class H(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
-    def _spine(self, u, q, device_authed=False):
+    def _spine(self, u, q, device_id=None):
         """Argon Phase 0 event spine routes. Header-only auth, on
         purpose: a stream URL is long-lived and gets logged, cached and
         copied, so the bridge token never travels in one. The older
         routes keep their existing auth forms unchanged."""
-        if not device_authed:
+        if device_id is None:
             if "token" in q:
                 return self._json(
                     {"ok": False,
@@ -1993,13 +2018,15 @@ class H(BaseHTTPRequestHandler):
                  "next_after": events[-1]["seq"] if events else after,
                  "has_more": bool(events)
                  and events[-1]["seq"] < b["head_seq"]})
-        return self._spine_stream(after)
-    def _spine_stream(self, after):
+        return self._spine_stream(after, device_id=device_id)
+    def _spine_stream(self, after, device_id=None):
         """Server-Sent Events over the ring. Bounded on every side: a
         capped number of concurrent streams, a socket write timeout so
         a client that stops reading is dropped, and an explicit
         snapshot_required (then close) if the ring ever laps a slow
-        client -- never a silent gap."""
+        client -- never a silent gap. Device-authenticated streams also
+        recheck revocation by device_id on a bounded interval and before
+        delivering events, closing immediately if revoked or unreadable."""
         if not SPINE.stream_slots.acquire(blocking=False):
             return self._json(
                 {"ok": False, "error": "too many event streams"}, 503)
@@ -2026,6 +2053,12 @@ class H(BaseHTTPRequestHandler):
                                  "heartbeat_seconds":
                                      SPINE_HEARTBEAT_SECONDS})
             last_write = time.monotonic()
+            last_auth_check = last_write
+            wait_cap = (
+                min(SPINE_HEARTBEAT_SECONDS, DEVICE_STREAM_RECHECK_SECONDS, 1.0)
+                if device_id is not None
+                else min(SPINE_HEARTBEAT_SECONDS, 1.0)
+            )
             while True:
                 with SPINE.cond:
                     problem = None
@@ -2037,10 +2070,16 @@ class H(BaseHTTPRequestHandler):
                     events = [e for e in SPINE.ring
                               if e["seq"] > after][:500]
                     if not events and problem is None:
-                        SPINE.cond.wait(timeout=min(
-                            SPINE_HEARTBEAT_SECONDS, 1.0))
+                        SPINE.cond.wait(timeout=wait_cap)
                         events = [e for e in SPINE.ring
                                   if e["seq"] > after][:500]
+                if device_id is not None:
+                    now = time.monotonic()
+                    if events or problem is not None or \
+                            now - last_auth_check >= DEVICE_STREAM_RECHECK_SECONDS:
+                        if not _device_is_active(device_id):
+                            return
+                        last_auth_check = now
                 if problem is not None:
                     send_event("snapshot_required",
                                {**problem, **SPINE.bounds()})
@@ -2064,16 +2103,16 @@ class H(BaseHTTPRequestHandler):
         if u.path == "/api/health":
             b = board()
             return self._json(health_payload(b["counts"]))
-        device_authed = False
+        device_id = None
         if self._has_device_credential():
-            if not self._authorize_device("GET", u):
+            device_id = self._authorize_device("GET", u)
+            if device_id is None:
                 return
-            device_authed = True
         if u.path.startswith("/api/spine/"):
-            return self._spine(u, q, device_authed=device_authed)
+            return self._spine(u, q, device_id=device_id)
         if u.path in ("/api/pressure", "/api/addons") or \
                 u.path.endswith("/provenance"):
-            if not device_authed:
+            if device_id is None:
                 # Argon 1/2 routes: header-only, like the spine.
                 if "token" in q:
                     return self._json(
@@ -2096,7 +2135,7 @@ class H(BaseHTTPRequestHandler):
                     parts[2], unquote(parts[4]))
                 return self._json(payload, code)
             return self._json({"ok": False, "error": "not found"}, 404)
-        if not device_authed and not self._auth(q):
+        if device_id is None and not self._auth(q, u.query):
             return self._json({"ok": False, "error": "unauthorized"}, 401)
         if u.path == "/":
             body = PAGE.replace("__ENV_LABEL__", env_label_html()).encode()
@@ -2385,9 +2424,9 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         u = urlparse(self.path); q = parse_qs(u.query)
         if self._has_device_credential():
-            if not self._authorize_device("POST", u):
+            if self._authorize_device("POST", u) is None:
                 return
-        elif not self._auth(q):
+        elif not self._auth(q, u.query):
             return self._json({"ok": False, "error": "unauthorized"}, 401)
         if u.path == "/api/dispatch":
             key, error = dispatch_idempotency_key(self.headers)
@@ -2418,7 +2457,7 @@ class H(BaseHTTPRequestHandler):
     def do_PUT(self):
         u = urlparse(self.path); q = parse_qs(u.query, keep_blank_values=True)
         if self._has_device_credential():
-            if not self._authorize_device("PUT", u):
+            if self._authorize_device("PUT", u) is None:
                 return
         elif not self._native_push_auth(q):
             return
@@ -2435,7 +2474,7 @@ class H(BaseHTTPRequestHandler):
     def do_DELETE(self):
         u = urlparse(self.path); q = parse_qs(u.query, keep_blank_values=True)
         if self._has_device_credential():
-            if not self._authorize_device("DELETE", u):
+            if self._authorize_device("DELETE", u) is None:
                 return
         elif not self._native_push_auth(q):
             return

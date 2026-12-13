@@ -1149,16 +1149,31 @@ class PairingProbe(unittest.TestCase):
         self.assertFalse(existing.touch_device(collected.device_id))
         self.assertEqual(existing.device(collected.device_id).last_seen_at, updated)
         self.assertFalse(existing.touch_device("0" * 32))
-        # A read-only store still serves lookup_credential, while touch_device fails.
+        # Deterministic write failure under a held write lock (works even as root):
+        # lookup_credential still succeeds while touch_device fails within the bounded timeout.
         _, _, active = self.full_pair()
-        os.chmod(self.path, 0o444)
-        self.addCleanup(os.chmod, self.path, 0o600)
-        ro_store = PairingStore.open_existing(self.path, clock=self.clock)
-        status, record = ro_store.lookup_credential(active.credential)
-        self.assertEqual(status, "active")
-        self.assertEqual(record.device_id, active.device_id)
-        with self.assertRaises(sqlite3.Error):
-            ro_store.touch_device(active.device_id)
+        locker = sqlite3.connect(self.path, isolation_level=None)
+        locker.execute("BEGIN IMMEDIATE")
+        try:
+            ro_store = PairingStore.open_existing(self.path, clock=self.clock)
+            status, record = ro_store.lookup_credential(active.credential)
+            self.assertEqual(status, "active")
+            self.assertEqual(record.device_id, active.device_id)
+            started = time.monotonic()
+            with self.assertRaises(sqlite3.Error):
+                ro_store.touch_device(active.device_id, timeout=0.1)
+            self.assertLess(time.monotonic() - started, 3.0)
+        finally:
+            locker.execute("ROLLBACK")
+            locker.close()
+        if hasattr(os, "geteuid") and os.geteuid() != 0:
+            os.chmod(self.path, 0o444)
+            self.addCleanup(os.chmod, self.path, 0o600)
+            ro_store = PairingStore.open_existing(self.path, clock=self.clock)
+            status, record = ro_store.lookup_credential(active.credential)
+            self.assertEqual(status, "active")
+            with self.assertRaises(sqlite3.Error):
+                ro_store.touch_device(active.device_id, timeout=0.1)
 
     def test_token_helper_rejects_forged_secret_instances(self):
         for value in (SURROGATE * 22, "A" * 21, "\u00e9" * 22, None, 5,

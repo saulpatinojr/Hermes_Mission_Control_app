@@ -10,6 +10,7 @@ and never printed; assertions avoid echoing any credential or token.
 import http.client
 import json
 import os
+import shutil
 import socket
 import sqlite3
 import subprocess
@@ -53,13 +54,15 @@ def _seed_device(store, label, grant_controls=False, revoke=False):
 class _FixtureBridge:
     """Managed real bridge.py process on an ephemeral local port."""
 
-    def __init__(self, tmp, pairing_db=None):
+    def __init__(self, tmp, pairing_db=None, script_path=None, extra_env=None):
         self.tmp = tmp
         self.port = _free_port()
         self.db, self.bin_dir, self.roots = fixture_support.make_fixture(tmp)
         self.dispatch_log = os.path.join(tmp, "dispatch-calls.log")
         self.push_db = os.path.join(tmp, "bridge-push.db")
         self.pairing_db = pairing_db
+        self.script_path = script_path or os.path.join(HERE, "bridge.py")
+        self.extra_env = dict(extra_env or {})
         self.proc = None
         self.output = ""
 
@@ -77,8 +80,9 @@ class _FixtureBridge:
             env.pop("BRIDGE_PAIRING_DB", None)
         else:
             env["BRIDGE_PAIRING_DB"] = self.pairing_db
+        env.update(self.extra_env)
         self.proc = subprocess.Popen(
-            [sys.executable, "-B", os.path.join(HERE, "bridge.py")],
+            [sys.executable, "-B", self.script_path],
             env=env,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -279,6 +283,17 @@ class DeviceAuthProbe(unittest.TestCase):
         )
         # 1. Read-scoped device gets 403 on every write route with zero side effects.
         dispatches_before = self.bridge.dispatch_calls()
+        con = sqlite3.connect(self.bridge.db)
+        try:
+            tasks_before = con.execute("SELECT COUNT(*) FROM tasks").fetchone()[0]
+            comments_before = con.execute("SELECT COUNT(*) FROM task_comments").fetchone()[0]
+            seed_before = con.execute(
+                "SELECT status, assignee FROM tasks WHERE id = 't_seed0001'").fetchone()
+            run_before = con.execute(
+                "SELECT status FROM tasks WHERE id = 't_run'").fetchone()[0]
+        finally:
+            con.close()
+
         for path, body in writes:
             with self.subTest(role="read", path=path):
                 status, _, data = self.bridge.request(
@@ -286,15 +301,49 @@ class DeviceAuthProbe(unittest.TestCase):
                 self.assertEqual(status, 403)
                 self._assert_no_secret_in_body(data)
         self.assertEqual(self.bridge.dispatch_calls(), dispatches_before)
+        con = sqlite3.connect(self.bridge.db)
+        try:
+            self.assertEqual(con.execute("SELECT COUNT(*) FROM tasks").fetchone()[0], tasks_before)
+            self.assertEqual(con.execute("SELECT COUNT(*) FROM task_comments").fetchone()[0], comments_before)
+            self.assertEqual(
+                con.execute("SELECT status, assignee FROM tasks WHERE id = 't_seed0001'").fetchone(),
+                seed_before)
+            self.assertEqual(
+                con.execute("SELECT status FROM tasks WHERE id = 't_run'").fetchone()[0],
+                run_before)
+        finally:
+            con.close()
 
-        # 2. Controls-scoped device passes auth on every write route.
+        # 2. Controls-scoped device passes auth, returns ok:true, and applies real state changes.
+        created_id = None
         for path, body in writes:
             with self.subTest(role="controls", path=path):
                 status, _, data = self.bridge.request(
                     "POST", path, headers=self._dev_hdr(self.ctrl_dev), body=body)
                 self.assertIn(status, (200, 201))
                 self._assert_no_secret_in_body(data)
+                parsed = json.loads(data.decode("utf-8"))
+                self.assertTrue(parsed.get("ok"), f"{path} did not return ok:true")
+                if path == "/api/tasks":
+                    created_id = parsed.get("task_id")
+                    self.assertTrue(bool(created_id))
         self.assertEqual(self.bridge.dispatch_calls(), dispatches_before + 1)
+        con = sqlite3.connect(self.bridge.db)
+        try:
+            self.assertIsNotNone(
+                con.execute("SELECT id FROM tasks WHERE id = ?", (created_id,)).fetchone())
+            self.assertIsNotNone(
+                con.execute(
+                    "SELECT id FROM task_comments WHERE task_id = 't_seed0001' AND body = 'device comment'"
+                ).fetchone())
+            seed_after = con.execute(
+                "SELECT status, assignee FROM tasks WHERE id = 't_seed0001'").fetchone()
+            self.assertEqual(seed_after, ("archived", "beta"))
+            run_after = con.execute(
+                "SELECT status FROM tasks WHERE id = 't_run'").fetchone()[0]
+            self.assertEqual(run_after, "blocked")
+        finally:
+            con.close()
 
     # -- revoked, unknown, malformed, duplicate, no fallback -------------
 
@@ -331,33 +380,51 @@ class DeviceAuthProbe(unittest.TestCase):
 
     def test_query_form_credentials_never_authenticate_and_mixed_is_refused(self):
         cred = self.ctrl_dev.credential.reveal()
-        # Query-only device credential never authenticates.
-        for path, expected in (
-            (f"/api/board?token={cred}", 401),
-            (f"/api/board?credential={cred}", 401),
-            (f"/api/board?device_credential={cred}", 401),
-            (f"/api/spine/snapshot?token={cred}", 400),
-            (f"/api/pressure?token={cred}", 400),
-        ):
-            status, _, data = self.bridge.request("GET", path)
-            self.assertEqual(status, expected)
-            self._assert_no_secret_in_body(data)
+        # Use a dedicated bridge instance so we can assert its logs contain
+        # no got_len for any query-form credential attempt.
+        with tempfile.TemporaryDirectory(prefix="dev-auth-query-") as d:
+            br = _FixtureBridge(d, pairing_db=self.pairing_db)
+            br.start()
+            try:
+                for path, expected in (
+                    (f"/api/board?token={cred}", 401),
+                    (f"/api/board?TOKEN={cred}", 401),
+                    (f"/api/board?credential={cred}", 401),
+                    (f"/api/board?Credential={cred}", 401),
+                    (f"/api/board?device_credential={cred}", 401),
+                    (f"/api/board?Device_Credential={cred}", 401),
+                    (f"/api/spine/snapshot?token={cred}", 400),
+                    (f"/api/pressure?token={cred}", 400),
+                ):
+                    status, _, data = br.request("GET", path)
+                    self.assertEqual(status, expected)
+                    self._assert_no_secret_in_body(data)
 
-        # Header + any token/credential query param is refused with 400.
-        for suffix in (
-            f"?token={LEGACY_TOKEN}",
-            "?token=",
-            f"?credential={cred}",
-            "?credential=",
-            f"?device_credential={cred}",
-            "?device_credential=",
-        ):
-            for method, base in (("GET", "/api/board"), ("POST", "/api/dispatch"),
-                                 ("PUT", "/api/push/subscription")):
-                status, _, data = self.bridge.request(
-                    method, base + suffix, headers=self._dev_hdr(self.ctrl_dev))
-                self.assertEqual(status, 400)
-                self._assert_no_secret_in_body(data)
+                # Header + any token/credential query param (case-insensitive) is refused with 400.
+                for suffix in (
+                    f"?token={LEGACY_TOKEN}",
+                    "?token=",
+                    f"?TOKEN={LEGACY_TOKEN}",
+                    "?TOKEN=",
+                    f"?Token={LEGACY_TOKEN}",
+                    f"?credential={cred}",
+                    "?credential=",
+                    f"?CREDENTIAL={cred}",
+                    f"?device_credential={cred}",
+                    "?device_credential=",
+                    f"?Device_Credential={cred}",
+                ):
+                    for method, base in (("GET", "/api/board"), ("POST", "/api/dispatch"),
+                                         ("PUT", "/api/push/subscription")):
+                        status, _, data = br.request(
+                            method, base + suffix, headers=self._dev_hdr(self.ctrl_dev))
+                        self.assertEqual(status, 400)
+                        self._assert_no_secret_in_body(data)
+            finally:
+                self._stop_and_check_logs(br)
+            self.assertFalse(
+                "got_len=" in br.output,
+                "query-form credential attempt logged got_len")
 
     # -- legacy-only routes ----------------------------------------------
 
@@ -411,6 +478,11 @@ class DeviceAuthProbe(unittest.TestCase):
             status, _, _ = self.bridge.request(
                 method, path, headers=self._legacy_hdr())
             self.assertEqual(status, 404)
+
+        # Unsupported HTTP methods fail closed with 501 before any handler runs.
+        for hdrs in (self._dev_hdr(self.ctrl_dev), self._dev_hdr(self.revoked_dev), self._legacy_hdr()):
+            status, _, _ = self.bridge.request("PATCH", "/api/board", headers=hdrs)
+            self.assertEqual(status, 501)
 
     # -- legacy header/query/header-only rules unchanged -----------------
 
@@ -505,15 +577,157 @@ class DeviceAuthProbe(unittest.TestCase):
             finally:
                 self._stop_and_check_logs(br)
 
-        # 4. Read-only store file — last-seen write fails, valid request still served.
-        os.chmod(self.pairing_db, 0o444)
-        self.addCleanup(os.chmod, self.pairing_db, 0o600)
+        # 4. Unreadable store path (directory) — fails closed 401, legacy + health work.
+        with tempfile.TemporaryDirectory(prefix="dev-auth-dir-") as d:
+            store_dir = os.path.join(d, "not-a-file")
+            os.mkdir(store_dir)
+            br = _FixtureBridge(d, pairing_db=store_dir)
+            br.start()
+            try:
+                st, _, _ = br.request("GET", "/api/board", headers=self._dev_hdr(self.read_dev))
+                self.assertEqual(st, 401)
+                st, _, _ = br.request("GET", "/api/board", headers=self._legacy_hdr())
+                self.assertEqual(st, 200)
+                st, _, _ = br.request("GET", "/api/health")
+                self.assertEqual(st, 200)
+                self.assertTrue(os.path.isdir(store_dir))
+            finally:
+                self._stop_and_check_logs(br)
+
+        # 5. Deterministic last-seen write failure under a held SQLite write lock
+        # (works even as root): request is still served within bounded timeout (<3s).
         before = self.store.device(self.read_dev.device_id).last_seen_at
-        st, _, data = self.bridge.request(
-            "GET", "/api/board", headers=self._dev_hdr(self.read_dev))
+        locker = sqlite3.connect(self.pairing_db, isolation_level=None)
+        locker.execute("BEGIN IMMEDIATE")
+        try:
+            started = time.monotonic()
+            st, _, data = self.bridge.request(
+                "GET", "/api/board", headers=self._dev_hdr(self.read_dev))
+            elapsed = time.monotonic() - started
+        finally:
+            locker.execute("ROLLBACK")
+            locker.close()
         self.assertEqual(st, 200)
+        self.assertLess(elapsed, 3.0)
         self._assert_no_secret_in_body(data)
         self.assertEqual(self.store.device(self.read_dev.device_id).last_seen_at, before)
+
+        # 6. Read-only store file (non-root): valid request still served promptly.
+        if hasattr(os, "geteuid") and os.geteuid() != 0:
+            os.chmod(self.pairing_db, 0o444)
+            self.addCleanup(os.chmod, self.pairing_db, 0o600)
+            started = time.monotonic()
+            st, _, data = self.bridge.request(
+                "GET", "/api/board", headers=self._dev_hdr(self.read_dev))
+            elapsed = time.monotonic() - started
+            self.assertEqual(st, 200)
+            self.assertLess(elapsed, 3.0)
+            self._assert_no_secret_in_body(data)
+            self.assertEqual(self.store.device(self.read_dev.device_id).last_seen_at, before)
+
+    # -- standalone bridge.py without pairing.py -------------------------
+
+    def test_standalone_bridge_without_pairing_module_fails_closed(self):
+        with tempfile.TemporaryDirectory(prefix="dev-auth-standalone-") as d:
+            alone_dir = os.path.join(d, "alone")
+            os.mkdir(alone_dir)
+            alone_bridge = os.path.join(alone_dir, "bridge.py")
+            shutil.copy2(os.path.join(HERE, "bridge.py"), alone_bridge)
+            for pairing_setting in (None, self.pairing_db):
+                run_dir = os.path.join(
+                    d, "run-" + ("unset" if pairing_setting is None else "set"))
+                os.mkdir(run_dir)
+                br = _FixtureBridge(
+                    run_dir, pairing_db=pairing_setting, script_path=alone_bridge)
+                br.start()
+                try:
+                    st, _, _ = br.request("GET", "/api/health")
+                    self.assertEqual(st, 200)
+                    st, _, _ = br.request("GET", "/api/board", headers=self._legacy_hdr())
+                    self.assertEqual(st, 200)
+                    st, _, data = br.request(
+                        "GET", "/api/board", headers=self._dev_hdr(self.read_dev))
+                    self.assertEqual(st, 401)
+                    self._assert_no_secret_in_body(data)
+                finally:
+                    self._stop_and_check_logs(br)
+
+    # -- mid-stream SSE revocation ---------------------------------------
+
+    def test_open_device_sse_stream_closes_after_revocation(self):
+        with tempfile.TemporaryDirectory(prefix="dev-auth-sse-") as d:
+            sse_store_path = os.path.join(d, "pairing.sqlite")
+            sse_store = pairing.PairingStore(sse_store_path)
+            stream_dev = _seed_device(sse_store, "Stream phone", grant_controls=False)
+            self.secrets_to_guard = self.secrets_to_guard + (stream_dev.credential.reveal(),)
+            br = _FixtureBridge(
+                d,
+                pairing_db=sse_store_path,
+                extra_env={
+                    "BRIDGE_SPINE_POLL_SECONDS": "0.05",
+                    "BRIDGE_DEVICE_STREAM_RECHECK_SECONDS": "0.1",
+                    "BRIDGE_SPINE_HEARTBEAT_SECONDS": "15.0",
+                },
+            )
+            br.start()
+            try:
+                # Open both a device stream and a legacy stream.
+                dev_conn = http.client.HTTPConnection("127.0.0.1", br.port, timeout=4)
+                leg_conn = http.client.HTTPConnection("127.0.0.1", br.port, timeout=4)
+                try:
+                    dev_conn.putrequest("GET", "/api/spine/stream")
+                    dev_conn.putheader("X-Device-Credential", stream_dev.credential.reveal())
+                    dev_conn.endheaders()
+                    dev_resp = dev_conn.getresponse()
+                    self.assertEqual(dev_resp.status, 200)
+
+                    leg_conn.putrequest("GET", "/api/spine/stream")
+                    leg_conn.putheader("X-Bridge-Token", LEGACY_TOKEN)
+                    leg_conn.endheaders()
+                    leg_resp = leg_conn.getresponse()
+                    self.assertEqual(leg_resp.status, 200)
+
+                    # Read initial hello event from both streams.
+                    def read_block(resp):
+                        lines = []
+                        while True:
+                            line = resp.fp.readline().decode("utf-8", "replace")
+                            if not line:
+                                return "".join(lines)
+                            lines.append(line)
+                            if line == "\n":
+                                return "".join(lines)
+
+                    self.assertIn("event: hello", read_block(dev_resp))
+                    self.assertIn("event: hello", read_block(leg_resp))
+
+                    # Revoke the device, then emit a new kanban event.
+                    sse_store.revoke_device(stream_dev.device_id)
+                    con = sqlite3.connect(br.db)
+                    try:
+                        con.execute(
+                            "INSERT INTO task_events (task_id, kind, payload, created_at)"
+                            " VALUES ('t_seed0001', 'note', '{\"after\":\"revoke\"}', ?)",
+                            (int(time.time()),))
+                        con.commit()
+                    finally:
+                        con.close()
+
+                    # Device stream must close promptly and deliver NO post-revocation event.
+                    started = time.monotonic()
+                    rest = dev_resp.read().decode("utf-8", "replace")
+                    self.assertLess(time.monotonic() - started, 3.0)
+                    self.assertNotIn("after", rest)
+                    self.assertNotIn("event: kanban", rest)
+
+                    # Legacy stream stays open and receives the new event.
+                    legacy_event = read_block(leg_resp)
+                    self.assertIn("event: kanban", legacy_event)
+                finally:
+                    dev_conn.close()
+                    leg_conn.close()
+            finally:
+                self._stop_and_check_logs(br)
 
 
 if __name__ == "__main__":

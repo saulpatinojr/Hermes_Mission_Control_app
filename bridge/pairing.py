@@ -359,12 +359,24 @@ class PairingStore:
             return conn
         return self._connect()
 
+    def _connect_with_timeout(self, timeout):
+        if timeout is None:
+            return self._connect()
+        if self._existing_only:
+            conn = sqlite3.connect(
+                _sqlite_uri(self._path, "rw"),
+                uri=True, timeout=timeout, isolation_level=None)
+        else:
+            conn = sqlite3.connect(self._path, timeout=timeout, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        return conn
+
     def _now(self):
         return float(self._clock())
 
-    def _write(self, fn):
+    def _write(self, fn, timeout=None):
         """Run ``fn(conn, now)`` inside one BEGIN IMMEDIATE transaction."""
-        conn = self._connect()
+        conn = self._connect_with_timeout(timeout)
         try:
             conn.execute("BEGIN IMMEDIATE")
             try:
@@ -613,8 +625,12 @@ class PairingStore:
             conn.close()
         return None if row is None else self._record(row)
 
-    def touch_device(self, device_id):
-        """Update ``last_seen_at`` for an active device. Returns True if updated."""
+    def touch_device(self, device_id, timeout=None):
+        """Update ``last_seen_at`` for an active device. Returns True if updated.
+
+        An optional ``timeout`` (seconds) bounds SQLite's busy wait so
+        best-effort callers do not stall behind another writer.
+        """
         if not _valid_id(device_id):
             return False
 
@@ -625,7 +641,7 @@ class PairingStore:
                 (now, device_id))
             return cur.rowcount == 1
 
-        return self._write(run)
+        return self._write(run, timeout=timeout)
 
     def lookup_credential(self, credential):
         """Classify a presented credential without enforcing anything.

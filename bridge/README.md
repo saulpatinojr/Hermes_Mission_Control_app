@@ -199,26 +199,38 @@ replay state to the kanban database.
   response. Logs may show only token lengths, never token values.
 - **Device credentials (`X-Device-Credential`):** when `X-Device-Credential`
   is sent, it governs the request with no fallback to the legacy token, and
-  any `token`, `credential`, or `device_credential` query parameter is
-  refused with `400`. A device credential sent only in a query parameter
-  never authenticates. Device credentials and their lengths are never logged
-  or echoed.
-- **Device store (`BRIDGE_PAIRING_DB`):** the bridge only checks device
-  credentials against the file named by `BRIDGE_PAIRING_DB`, opened in
-  existing-file mode so no request can create a store implicitly. If the
-  setting is unset or the file is absent, unreadable, or corrupt, device
-  auth fails closed with `401` while legacy auth and `GET /api/health` keep
+  any `token`, `credential`, or `device_credential` query parameter
+  (case-insensitive) is refused with `400`. A device credential sent only in
+  a query parameter never authenticates and never logs its length. Device
+  credentials and their lengths are never logged or echoed.
+- **Device store (`BRIDGE_PAIRING_DB`) and deployment:** `pairing.py` must
+  be deployed beside `bridge.py` to enable device-credential auth. If
+  `bridge.py` runs alone without `pairing.py`, it starts normally and keeps
+  `GET /api/health` and legacy token auth working while every
+  `X-Device-Credential` request fails closed with `401` (whether
+  `BRIDGE_PAIRING_DB` is set or unset). When `pairing.py` is present, the
+  bridge only checks credentials against the file named by
+  `BRIDGE_PAIRING_DB`, opened in existing-file mode so no request can create
+  a store implicitly; an unset, absent, unreadable, or corrupt store fails
+  device auth closed with `401` while legacy auth and `GET /api/health` keep
   working.
 - **Device scopes and route classes:** unknown, malformed, or revoked
   devices get `401`. Active `read` devices can call read routes and get
   `403` on control routes; active `controls` devices can call read and
   control routes. The HTML page (`GET /`) and push routes remain
-  legacy-only (`403` for devices), and unknown routes or methods fail closed
-  (`403`) before any handler runs.
+  legacy-only (`403` for devices). Unknown paths on supported methods fail
+  closed (`403`) before any handler runs, and unsupported HTTP methods (such
+  as `PATCH`) fail closed (`501`) before any handler runs.
+- **Mid-stream revocation:** open device-authenticated SSE streams
+  (`/api/spine/stream`) recheck device status by `device_id` (never
+  retaining the raw credential) on a bounded interval and before delivering
+  events, closing immediately if the device is revoked, unknown, or the
+  store becomes unreadable. Legacy SSE streams are unchanged.
 - **Last-seen tracking:** authorized active device requests update
-  `last_seen_at` on a best-effort basis; if the store cannot be written
-  (for example, a read-only file), the valid request is still served and no
-  credential is logged or echoed.
+  `last_seen_at` on a best-effort basis with a bounded SQLite busy timeout
+  (0.25 s) so a locked store cannot stall a valid request. If the store
+  cannot be written (for example, a locked or read-only file), the valid
+  request is still served and no credential is logged or echoed.
 - `GET /api/health` and `OPTIONS` remain public.
 
 ## Request body limit
