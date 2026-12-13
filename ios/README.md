@@ -180,7 +180,7 @@ and `production` for Release. They need push-enabled versions of the existing
 `Mission Control App Store` and `Mission Control Vision App Store` profiles.
 The service extensions need separate profiles named
 `Mission Control Notification Service App Store` and
-`Mission Control Vision Notification Service App Store`. The existing
+`Mission Control Vision Notification App Store`. The existing
 `PROVISIONING_PROFILE_IOS` and `PROVISIONING_PROFILE_VISIONOS` secret names
 remain, with their values replaced by the regenerated app profiles. The
 extension profiles require new `PROVISIONING_PROFILE_NOTIFICATION_SERVICE_IOS`
