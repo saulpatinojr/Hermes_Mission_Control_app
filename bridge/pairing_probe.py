@@ -13,10 +13,13 @@ import re
 import sqlite3
 import tempfile
 import threading
+import time
 import unittest
 
 import pairing
 from pairing import (
+    Offer,
+    PairingPayload,
     PairingStore,
     PayloadError,
     Secret,
@@ -46,6 +49,96 @@ def _encode_body(body, prefix=pairing.PAYLOAD_PREFIX):
     return prefix + base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
 
 
+SURROGATE = "\ud800"
+BAD_IDS = (None, 5, 1.5, b"0" * 32, {"id": "x"}, ["x"], "", "0" * 31,
+           "A" * 32, "g" * 32, SURROGATE * 32, "0" * 31 + SURROGATE)
+BAD_TOKENS = (None, 5, b"A" * 22, {"x": 1}, ["x"], "", "A" * 21,
+              "A" * (pairing.MAX_SECRET_CHARS + 1), "A" * 100_000,
+              SURROGATE * 22, "A" * 21 + SURROGATE, "\u00e9" * 22,
+              "A" * 21 + "!", "A" * 21 + " ")
+BAD_PLAIN = ("\x00", "\x1b", "\x7f", "\u0085", "\u009b", "\u2028", "\u2029",
+             "\u202e", "\u2066", "\u200b", "\ufeff", SURROGATE, "\udfff",
+             "\ue000")
+BAD_AUTHORITIES = (
+    "https://example.test:",
+    "https://example.test:/mission",
+    "https://example.test:0",
+    "https://example.test:65536",
+    "https://example.test:99999",
+    "https://example.test:+443",
+    "https://example.test:443:443",
+    "https://example.test\\@other.test",
+    "https://exa\\mple.test",
+    "https://example.test\\mission",
+    "https://|host|",
+    "https://host%2f.evil",
+    "https://host%2F.evil/x",
+    "https://[v1.fe80]",
+    "https://[fe80::1%25zone]",
+    "https://[::1",
+    "https://::1",
+    "https://[::1]:",
+    "https://[]",
+    "https://exam\u3000ple.test",
+    "https://exam\u00a0ple.test",
+    SURROGATE.join(("https://", ".example.test")),
+    "https://ex\u00e9mple.test",
+    "https://-bad.example.test",
+    "https://bad-.example.test",
+    "https://example..test",
+    "https://.example.test",
+    "https://example.test.",
+    "https://under_score.test",
+    "https://" + "a" * 64 + ".test",
+    "https://1.2.3",
+    "https://256.1.1.1",
+    "https://01.2.3.4",
+    "https://user@example.test",
+    "https://:pw@example.test",
+    "https:example.test",
+    "https:/example.test",
+    "https://",
+    "https:///mission",
+    "HTTPS://example.test",
+    "http://example.test",
+    "ftp://example.test",
+    "https://example.test?x",
+    "https://example.test#x",
+    "https://example.test?",
+    "https://example.test#",
+)
+GOOD_URLS = (
+    "https://example.test",
+    "https://example.test/",
+    "https://example.test:8443/mission/path",
+    "https://sub-domain.example.test",
+    "https://192.0.2.10",
+    "https://192.0.2.10:8443",
+    "https://[2001:db8::1]",
+    "https://[2001:db8::1]:8443/mission",
+    "https://localhost:1",
+)
+
+
+def _caught(fn, *args):
+    """Call fn and return the exception it raised, with its traceback.
+
+    assertRaises drops the traceback, so frame checks need this instead.
+    """
+    try:
+        fn(*args)
+    except Exception as exc:  # returned for inspection, never printed
+        return exc
+    return None
+
+
+def _frames(exc):
+    tb = exc.__traceback__
+    while tb is not None:
+        yield tb.tb_frame
+        tb = tb.tb_next
+
+
 def _race(fn, count=8):
     barrier = threading.Barrier(count)
     results = [None] * count
@@ -54,8 +147,8 @@ def _race(fn, count=8):
     def worker(index):
         try:
             barrier.wait()
-            results[index] = fn()
-        except Exception as exc:  # recorded, not printed
+            results[index] = fn(index)
+        except Exception as exc:  # recorded by type only, never printed
             errors.append(type(exc).__name__)
 
     threads = [threading.Thread(target=worker, args=(i,)) for i in range(count)]
@@ -63,7 +156,8 @@ def _race(fn, count=8):
         thread.start()
     for thread in threads:
         thread.join(60)
-    return results, errors
+    finished = not any(thread.is_alive() for thread in threads)
+    return results, errors, finished
 
 
 class PairingProbe(unittest.TestCase):
@@ -246,14 +340,19 @@ class PairingProbe(unittest.TestCase):
     def test_racing_claims_have_one_winner(self):
         offer = self.store.create_offer()
         racer_store = PairingStore(self.path, clock=self.clock)
-        results, errors = _race(
-            lambda: racer_store.claim(offer.pairing_id, offer.code, "Racer"))
+        results, errors, finished = _race(
+            lambda i: racer_store.claim(offer.pairing_id, offer.code,
+                                        "Racer {}".format(i)))
+        self.assertTrue(finished, "a racing claim thread did not finish")
         self.assertEqual(errors, [])
         winners = [r for r in results if r is not None]
         self.assertEqual(len(winners), 1)
         self.assertEqual(self.store.pairing_state(offer.pairing_id), "claimed")
         hashes = {r["claim_secret_hash"] for r in self.rows("pairing_offers")}
         self.assertEqual(len(hashes), 1)
+        stored_label = self.rows("pairing_offers")[0]["device_label"]
+        winner_index = results.index(winners[0])
+        self.assertEqual(stored_label, "Racer {}".format(winner_index))
         # Only the winning claim secret can collect.
         self.assertTrue(self.store.approve(offer.pairing_id))
         self.assertIsNotNone(self.store.collect(offer.pairing_id,
@@ -348,8 +447,9 @@ class PairingProbe(unittest.TestCase):
         claim = self.store.claim(offer.pairing_id, offer.code, "Phone")
         self.assertTrue(self.store.approve(offer.pairing_id))
         racer_store = PairingStore(self.path, clock=self.clock)
-        results, errors = _race(
-            lambda: racer_store.collect(offer.pairing_id, claim.claim_secret))
+        results, errors, finished = _race(
+            lambda i: racer_store.collect(offer.pairing_id, claim.claim_secret))
+        self.assertTrue(finished, "a racing collect thread did not finish")
         self.assertEqual(errors, [])
         winners = [r for r in results if r is not None]
         self.assertEqual(len(winners), 1)
@@ -457,8 +557,9 @@ class PairingProbe(unittest.TestCase):
         text = encode_payload(payload)
         self.assertTrue(text.startswith("mc-pair:v1:"))
         decoded = decode_payload(text)
-        self.assertEqual(decoded, payload)
-        self.assertEqual(encode_payload(decoded), text)
+        # assertTrue keeps a failure from printing the payload or code.
+        self.assertTrue(decoded == payload, "decoded payload differs")
+        self.assertTrue(encode_payload(decoded) == text, "re-encoding differs")
         self.assertEqual(decoded.base_url, BASE_URL)
         self.assertEqual(decoded.pairing_id, offer.pairing_id)
         self.assertTrue(decoded.code == offer.code)
@@ -563,6 +664,219 @@ class PairingProbe(unittest.TestCase):
                     "https://bridge.example.test?x", ""):
             with self.assertRaises(PayloadError):
                 payload_for_offer(offer, url, {})
+
+    # -- malformed input (review fixes) ----------------------------------
+
+    def body_of(self, text):
+        return json.loads(base64.urlsafe_b64decode(
+            text[len(pairing.PAYLOAD_PREFIX):] + "=="))
+
+    def test_memory_store_is_refused(self):
+        for path in (":memory:", " :memory: ", "", "   ", None, 5):
+            with self.assertRaises(ValueError):
+                PairingStore(path, clock=self.clock)
+
+    def test_secret_construction_requires_bounded_ascii_token(self):
+        for bad in BAD_TOKENS:
+            exc = _caught(Secret, bad)
+            self.assertIs(type(exc), ValueError)
+            self.assertEqual(str(exc), "secret value is malformed")
+            self.assertIsNone(exc.__cause__)
+            self.assertIsNone(exc.__context__)
+            init_frames = [f for f in _frames(exc) if f.f_code.co_name == "__init__"]
+            self.assertEqual(len(init_frames), 1)
+            self.assertFalse("value" in init_frames[0].f_locals,
+                             "presented value kept in a traceback frame")
+            del exc, init_frames
+        self.assertTrue(Secret("A" * 22) == Secret("A" * 22))
+        self.assertFalse(Secret("A" * 22) == Secret("B" * 22))
+
+    def test_malformed_secrets_are_refused_without_hashing(self):
+        offer = self.store.create_offer()
+        claim = None
+        calls = []
+        real_hash = pairing._hash
+
+        def counting_hash(purpose, value):
+            calls.append(purpose)
+            return real_hash(purpose, value)
+
+        pairing._hash = counting_hash
+        try:
+            for bad in BAD_TOKENS:
+                self.assertIsNone(self.store.claim(offer.pairing_id, bad, "Phone"))
+            self.assertEqual(calls, [])
+            claim = self.store.claim(offer.pairing_id, offer.code, "Phone")
+            self.assertTrue(self.store.approve(offer.pairing_id))
+            calls.clear()
+            for bad in BAD_TOKENS:
+                self.assertIsNone(self.store.collect(offer.pairing_id, bad))
+                self.assertEqual(self.store.lookup_credential(bad),
+                                 ("unknown", None))
+            self.assertEqual(calls, [])
+        finally:
+            pairing._hash = real_hash
+        self.assertEqual(self.store.pairing_state(offer.pairing_id), "approved")
+        self.assertIsNotNone(self.store.collect(offer.pairing_id, claim.claim_secret))
+
+    def test_device_label_refuses_non_plain_text(self):
+        offer = self.store.create_offer()
+        for bad in BAD_PLAIN:
+            for label in (bad, "Phone" + bad, bad + "Phone", " " + bad + " "):
+                with self.assertRaises(ValueError) as ctx:
+                    self.store.claim(offer.pairing_id, offer.code, label)
+                self.assertIs(type(ctx.exception), ValueError)
+        with self.assertRaises(ValueError):
+            self.store.claim(offer.pairing_id, offer.code, "x" * 100_000)
+        self.assertEqual(self.store.pairing_state(offer.pairing_id), "offered")
+        self.assertEqual(self.rows("pairing_offers")[0]["device_label"], None)
+        claim = self.store.claim(offer.pairing_id, offer.code,
+                                 "Caf\u00e9 phone \u00a0 2")
+        self.assertIsNotNone(claim)
+
+    def test_malformed_ids_are_refused_before_any_store_work(self):
+        offer = self.store.create_offer()
+        locker = sqlite3.connect(self.path, isolation_level=None)
+        locker.execute("BEGIN IMMEDIATE")
+        try:
+            started = time.monotonic()
+            for bad in BAD_IDS:
+                with self.subTest(kind=type(bad).__name__):
+                    self.assertFalse(self.store.approve(bad))
+                    self.assertFalse(self.store.approve(bad, grant_controls=True))
+                    self.assertFalse(self.store.reject(bad))
+                    self.assertEqual(self.store.revoke_device(bad), "unknown")
+                    self.assertIsNone(self.store.device(bad))
+                    self.assertEqual(self.store.device_status(bad), "unknown")
+                    self.assertIsNone(self.store.pairing_state(bad))
+                    self.assertIsNone(self.store.claim(bad, offer.code, "Phone"))
+                    self.assertIsNone(self.store.collect(bad, offer.code))
+            # The external write lock was held throughout; any store access
+            # would have waited for it.
+            self.assertLess(time.monotonic() - started, 5)
+        finally:
+            locker.execute("ROLLBACK")
+            locker.close()
+        self.assertEqual(self.store.pairing_state(offer.pairing_id), "offered")
+
+    def test_payload_surrogates_and_non_plain_text_are_refused(self):
+        offer = self.store.create_offer()
+        body = self.body_of(encode_payload(payload_for_offer(offer, BASE_URL, LABELS)))
+        cases = [dict(body, code=SURROGATE * 22),
+                 dict(body, code="A" * 21 + SURROGATE),
+                 dict(body, pairing_id=SURROGATE * 32),
+                 dict(body, base_url="https://example.test/" + SURROGATE),
+                 dict(body, labels={SURROGATE: "x"})]
+        for bad in BAD_PLAIN:
+            cases.append(dict(body, labels={"environment_name": "Desk" + bad}))
+        for case in cases:
+            text = _encode_body(case)  # JSON escapes keep surrogates as \ud800
+            with self.assertRaises(PayloadError) as ctx:
+                decode_payload(text)
+            self.assertIs(type(ctx.exception), PayloadError)
+        for bad in BAD_PLAIN:
+            with self.assertRaises(PayloadError):
+                payload_for_offer(offer, BASE_URL, {"environment_name": bad})
+
+    def test_malformed_authorities_are_refused(self):
+        offer = self.store.create_offer()
+        body = self.body_of(encode_payload(payload_for_offer(offer, BASE_URL, {})))
+        for index, url in enumerate(BAD_AUTHORITIES):
+            with self.subTest(case=index):
+                with self.assertRaises(PayloadError):
+                    payload_for_offer(offer, url, {})
+                with self.assertRaises(PayloadError):
+                    decode_payload(_encode_body(dict(body, base_url=url)))
+        for url in GOOD_URLS:
+            text = encode_payload(payload_for_offer(offer, url, {}))
+            self.assertEqual(decode_payload(text).base_url, url)
+
+    def test_decode_error_holds_no_presented_payload(self):
+        offer = self.store.create_offer()
+        body = self.body_of(encode_payload(payload_for_offer(offer, BASE_URL, {})))
+        text = _encode_body(dict(body, extra=offer.code.reveal()))
+        exc = _caught(decode_payload, text)
+        self.assertIs(type(exc), PayloadError)
+        self.assertIsNone(exc.__cause__)
+        self.assertIsNone(exc.__context__)
+        frames = list(_frames(exc))
+        names = [f.f_code.co_name for f in frames]
+        # Only the public function's frame remains; the inner decoder frames
+        # (which held the decoded body) are not part of the raised error.
+        self.assertTrue("decode_payload" in names)
+        self.assertFalse("_decode_payload" in names)
+        self.assertFalse("_check_fields" in names)
+        for frame in frames:
+            if frame.f_code.co_name == "decode_payload":
+                self.assertFalse("text" in frame.f_locals,
+                                 "payload kept in a traceback frame")
+        del exc, frames
+
+    def test_label_tuples_and_falsy_labels(self):
+        offer = self.store.create_offer()
+        good = payload_for_offer(offer, BASE_URL, LABELS)
+        bad_tuples = (
+            (("environment_name", "A"), ("environment_name", "B")),
+            (("environment_name",),),
+            (("environment_name", "A", "extra"),),
+            ("ab",),
+            ((["environment_name"], "A"),),
+            ((5, "A"),),
+            (("environment_name", 5),),
+            (None,),
+        )
+        for labels in bad_tuples:
+            with self.assertRaises(PayloadError) as ctx:
+                encode_payload(PairingPayload(good.base_url, good.pairing_id,
+                                              good.code, good.expires_at, labels))
+            self.assertIs(type(ctx.exception), PayloadError)
+        for labels in ([], "", 0, False, (), set(), "environment_name"):
+            if labels == ():
+                continue  # an empty tuple is the valid "no labels" form
+            with self.assertRaises(PayloadError):
+                payload_for_offer(offer, BASE_URL, labels)
+        self.assertEqual(payload_for_offer(offer, BASE_URL, None).labels, ())
+        self.assertEqual(payload_for_offer(offer, BASE_URL, {}).labels, ())
+        self.assertEqual(payload_for_offer(offer, BASE_URL, ()).labels, ())
+
+    def test_expiry_bounded_to_safe_integer_range(self):
+        offer = self.store.create_offer()
+        good = payload_for_offer(offer, BASE_URL, {})
+        limit = pairing.MAX_EXPIRES_AT
+        self.assertEqual(limit, 2 ** 53 - 1)
+        ok = PairingPayload(good.base_url, good.pairing_id, good.code, limit, ())
+        self.assertEqual(decode_payload(encode_payload(ok)).expires_at, limit)
+        body = self.body_of(encode_payload(ok))
+        for value in (limit + 1, 2 ** 63, 2 ** 64, 10 ** 400, -1):
+            with self.assertRaises(PayloadError):
+                decode_payload(_encode_body(dict(body, expires_at=value)))
+            with self.assertRaises(PayloadError):
+                encode_payload(PairingPayload(good.base_url, good.pairing_id,
+                                              good.code, value, ()))
+        for value in (float("inf"), float("nan"), float(2 ** 60), 0, None, "1"):
+            hand = Offer(offer.pairing_id, offer.code, offer.created_at, value,
+                         "read", "offered")
+            with self.assertRaises(PayloadError):
+                payload_for_offer(hand, BASE_URL, {})
+
+    def test_rollback_guard_keeps_original_exception(self):
+        def run(conn, now):
+            conn.execute("ROLLBACK")  # transaction already gone
+            raise ZeroDivisionError("original")
+
+        with self.assertRaises(ZeroDivisionError):
+            self.store._write(run)
+        offer = self.store.create_offer()
+        self.assertEqual(self.store.pairing_state(offer.pairing_id), "offered")
+
+    def test_reject_respects_expiry_boundary(self):
+        offer = self.store.create_offer()
+        self.clock.advance(119.999)
+        self.assertTrue(self.store.reject(offer.pairing_id))
+        later = self.store.create_offer()
+        self.clock.advance(120)
+        self.assertFalse(self.store.reject(later.pairing_id))
+        self.assertEqual(self.store.pairing_state(later.pairing_id), "expired")
 
     # -- isolation from the running bridge -------------------------------
 

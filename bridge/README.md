@@ -82,7 +82,14 @@ How a pairing moves, in plain words:
    credential, a permission level, or a state. Reading a payload refuses
    other versions, oversized or malformed data, addresses that are not
    HTTPS or that contain a user name or password, blank or missing
-   fields, and any field it does not recognise.
+   fields, and any field it does not recognise. The address must be plain
+   ASCII: `https://`, then a host name, an IPv4 address, or a bracketed
+   IPv6 address, an optional numeric port, and an optional path. Anything
+   else in that position, such as an empty port, a backslash, or an
+   encoded or bracketed non-address, is refused. Labels must be plain
+   text: no control characters, invisible formatting or direction marks,
+   line separators, or broken characters. The expiry must be a positive
+   whole number no larger than 2^53 − 1.
 3. **Claim.** A device presents the code with a short plain device name
    (up to 64 characters). Only one claim can win. The winner gets a claim
    secret once; the store keeps only its hash. A claim gives no access.
@@ -96,6 +103,12 @@ How a pairing moves, in plain words:
    returned once and only its hash is stored. A second collect gets
    nothing. If the device loses that reply, it must pair again; there is
    no way to issue the same credential twice.
+
+Codes, claim secrets, and credentials must be short ASCII tokens (22 to
+128 characters). Anything else is refused before it is hashed or compared,
+with the normal "nothing" result. Pairing and device ids are checked the
+same way before the store is touched. Device names must be plain text. The
+store must be a file; an in-memory store is refused.
 
 Expiry is checked at claim, at decision, and at collect, and an expired
 pairing cannot be revived. Wrong codes and wrong claim secrets do not end

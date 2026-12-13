@@ -36,13 +36,14 @@ import base64
 import binascii
 import hashlib
 import hmac
+import ipaddress
 import json
 import re
 import secrets
 import sqlite3
 import time
+import unicodedata
 from dataclasses import dataclass
-from urllib.parse import urlsplit
 
 SCOPE_READ = "read"
 SCOPE_CONTROLS = "controls"
@@ -78,25 +79,65 @@ PAYLOAD_LABEL_KEYS = ("environment_id", "environment_name", "environment_role")
 _PAYLOAD_KEYS = frozenset(
     ("base_url", "pairing_id", "code", "expires_at", "labels"))
 
-_HEX_ID_RE = re.compile(r"\A[0-9a-f]{32}\Z")
-_SECRET_TEXT_RE = re.compile(r"\A[A-Za-z0-9_-]{22,128}\Z")
-_B64URL_RE = re.compile(r"\A[A-Za-z0-9_-]+\Z")
-_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
+ID_CHARS = 32
+MIN_SECRET_CHARS = 22          # 16 random bytes in base64url
+MAX_SECRET_CHARS = 128
+# Largest expiry the codec accepts: the JavaScript safe-integer limit,
+# which also fits a signed 64-bit integer.
+MAX_EXPIRES_AT = 2 ** 53 - 1
+
+_HEX_ID_RE = re.compile(r"\A[0-9a-f]{32}\Z", re.ASCII)
+_SECRET_TEXT_RE = re.compile(r"\A[A-Za-z0-9_-]{22,128}\Z", re.ASCII)
+_B64URL_RE = re.compile(r"\A[A-Za-z0-9_-]+\Z", re.ASCII)
+_DNS_LABEL_RE = re.compile(r"\A[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\Z",
+                           re.ASCII)
+_URL_RE = re.compile(r"\Ahttps://(?P<authority>[^/]*)(?P<path>/.*)?\Z",
+                     re.ASCII | re.DOTALL)
+_AUTHORITY_V6_RE = re.compile(
+    r"\A\[(?P<host>[0-9A-Fa-f:.]+)\](?::(?P<port>[0-9]{1,5}))?\Z", re.ASCII)
+_AUTHORITY_RE = re.compile(
+    r"\A(?P<host>[A-Za-z0-9.-]+)(?::(?P<port>[0-9]{1,5}))?\Z", re.ASCII)
+_IPV4_LIKE_RE = re.compile(r"\A[0-9.]+\Z", re.ASCII)
+# Unicode categories refused in plain text: controls (C0, DEL, C1),
+# format characters (including bidi overrides and zero-width marks),
+# surrogates, private use, unassigned, and line/paragraph separators.
+_REFUSED_CATEGORIES = frozenset(("Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"))
+
+
+def _valid_id(value):
+    return (isinstance(value, str) and len(value) == ID_CHARS
+            and _HEX_ID_RE.match(value) is not None)
+
+
+def _valid_token_text(value):
+    """True for a bounded ASCII base64url token. Checks length first."""
+    return (isinstance(value, str)
+            and MIN_SECRET_CHARS <= len(value) <= MAX_SECRET_CHARS
+            and value.isascii()
+            and _SECRET_TEXT_RE.match(value) is not None)
+
+
+def _is_plain_text(text):
+    return all(unicodedata.category(ch) not in _REFUSED_CATEGORIES for ch in text)
 
 
 class Secret:
     """A secret value that is never shown by repr or str.
 
-    Call ``reveal()`` only at the point the value must leave memory (for
-    example, to encode the payload for the one caller that receives it).
+    Only bounded ASCII base64url tokens are accepted. Call ``reveal()``
+    only at the point the value must leave memory (for example, to encode
+    the payload for the one caller that receives it).
     """
 
     __slots__ = ("_value",)
 
     def __init__(self, value):
-        if not isinstance(value, str) or not value:
-            raise ValueError("secret value must be a non-empty string")
-        self._value = value
+        ok = _valid_token_text(value)
+        if ok:
+            self._value = value
+        del value  # keep the presented value out of any traceback frame
+        if not ok:
+            raise ValueError("secret value is malformed") from None
 
     def reveal(self):
         return self._value
@@ -122,24 +163,30 @@ class PayloadError(ValueError):
     """Raised for a payload that is refused. Messages never echo input."""
 
 
-def _reveal(value):
+def _token(value):
+    """Return the token text if ``value`` is a well-formed token, else None.
+
+    Every presented secret passes through here before hashing or
+    comparison, so malformed, oversized, or non-ASCII input is refused
+    without being hashed.
+    """
     if isinstance(value, Secret):
         return value.reveal()
-    if isinstance(value, str):
+    if _valid_token_text(value):
         return value
     return None
 
 
 def _hash(purpose, value):
-    data = "mc-pair:{}:{}".format(purpose, value).encode("utf-8")
+    data = "mc-pair:{}:{}".format(purpose, value).encode("ascii")
     return hashlib.sha256(data).hexdigest()
 
 
 def _hash_matches(stored_hash, purpose, presented):
-    if not isinstance(stored_hash, str) or not stored_hash:
+    if not isinstance(stored_hash, str) or len(stored_hash) != 64:
         return False
-    text = _reveal(presented)
-    if not text:
+    text = _token(presented)
+    if text is None:
         return False
     return hmac.compare_digest(
         stored_hash.encode("ascii"), _hash(purpose, text).encode("ascii"))
@@ -221,13 +268,15 @@ CREATE TABLE IF NOT EXISTS paired_devices (
 def _clean_label(label):
     if not isinstance(label, str):
         raise ValueError("device label must be text")
+    if len(label) > MAX_DEVICE_LABEL_CHARS * 4:
+        raise ValueError("device label is too long")
+    if not _is_plain_text(label):
+        raise ValueError("device label must be plain text")
     text = label.strip()
     if not text:
         raise ValueError("device label must not be blank")
     if len(text) > MAX_DEVICE_LABEL_CHARS:
         raise ValueError("device label is too long")
-    if _CONTROL_RE.search(text):
-        raise ValueError("device label must be plain text")
     return text
 
 
@@ -235,8 +284,11 @@ class PairingStore:
     """Bridge-owned pairing store. ``clock`` is injectable for tests."""
 
     def __init__(self, path, clock=None):
-        if not isinstance(path, str) or not path:
+        if not isinstance(path, str) or not path.strip():
             raise ValueError("pairing store path is required")
+        if path.strip() == ":memory:":
+            raise ValueError(
+                "pairing store must be a file; an in-memory store is refused")
         self._path = path
         self._clock = clock or time.time
         conn = self._connect()
@@ -264,7 +316,11 @@ class PairingStore:
             try:
                 result = fn(conn, self._now())
             except BaseException:
-                conn.execute("ROLLBACK")
+                if conn.in_transaction:
+                    try:
+                        conn.execute("ROLLBACK")
+                    except sqlite3.Error:
+                        pass  # never mask the original exception
                 raise
             conn.execute("COMMIT")
             return result
@@ -306,7 +362,7 @@ class PairingStore:
     def claim(self, pairing_id, code, device_label):
         """Claim an offered pairing. Returns ``Claim`` or None."""
         label = _clean_label(device_label)
-        if not isinstance(pairing_id, str) or not _HEX_ID_RE.match(pairing_id):
+        if not _valid_id(pairing_id) or _token(code) is None:
             return None
         claim_secret = secrets.token_urlsafe(CLAIM_SECRET_BYTES)
 
@@ -342,6 +398,8 @@ class PairingStore:
         True``; otherwise ``read``. No credential is minted here.
         Returns True when the grant was recorded.
         """
+        if not _valid_id(pairing_id):
+            return False
         scope = SCOPE_CONTROLS if grant_controls is True else SCOPE_READ
 
         def run(conn, now):
@@ -364,6 +422,8 @@ class PairingStore:
 
     def reject(self, pairing_id):
         """Host-side rejection. Burns an offered or claimed pairing."""
+        if not _valid_id(pairing_id):
+            return False
 
         def run(conn, now):
             row = conn.execute(
@@ -376,8 +436,9 @@ class PairingStore:
                 return False
             cur = conn.execute(
                 "UPDATE pairing_offers SET state = ?, decided_at = ?"
-                " WHERE pairing_id = ? AND state IN (?, ?)",
-                (STATE_REJECTED, now, pairing_id, STATE_OFFERED, STATE_CLAIMED))
+                " WHERE pairing_id = ? AND state IN (?, ?) AND expires_at > ?",
+                (STATE_REJECTED, now, pairing_id, STATE_OFFERED, STATE_CLAIMED,
+                 now))
             return cur.rowcount == 1
 
         return self._write(run)
@@ -391,7 +452,7 @@ class PairingStore:
         the pairing to collected; only its hash is stored. There is no
         re-issue path: a lost return value means pairing again.
         """
-        if not isinstance(pairing_id, str) or not _HEX_ID_RE.match(pairing_id):
+        if not _valid_id(pairing_id) or _token(claim_secret) is None:
             return None
 
         def run(conn, now):
@@ -434,8 +495,10 @@ class PairingStore:
         """Mark a device revoked. Idempotent: the first revoked-at is kept.
 
         Returns "revoked" for a known device (now or already revoked) and
-        "unknown" for a device id that does not exist.
+        "unknown" for a device id that does not exist or is malformed.
         """
+        if not _valid_id(device_id):
+            return DEVICE_UNKNOWN
 
         def run(conn, now):
             row = conn.execute(
@@ -470,6 +533,8 @@ class PairingStore:
 
     def device(self, device_id):
         """Return a ``DeviceRecord`` (never the credential hash) or None."""
+        if not _valid_id(device_id):
+            return None
         conn = self._connect()
         try:
             row = conn.execute(
@@ -488,8 +553,8 @@ class PairingStore:
         The row is found by its hash, then the hash is confirmed with
         ``compare_digest``.
         """
-        text = _reveal(credential)
-        if not text:
+        text = _token(credential)
+        if text is None:
             return DEVICE_UNKNOWN, None
         candidate = _hash("credential", text)
         conn = self._connect()
@@ -507,6 +572,8 @@ class PairingStore:
 
     def pairing_state(self, pairing_id):
         """Return the stored state name for a pairing id, or None."""
+        if not _valid_id(pairing_id):
+            return None
         conn = self._connect()
         try:
             row = conn.execute(
@@ -531,66 +598,123 @@ class PairingPayload:
     labels: tuple  # sorted (key, value) pairs from PAYLOAD_LABEL_KEYS
 
 
+def _check_host(host):
+    if _IPV4_LIKE_RE.match(host):
+        try:
+            ipaddress.IPv4Address(host)
+        except ValueError:
+            raise PayloadError("base URL host is not a valid address") from None
+        return
+    if len(host) > 253:
+        raise PayloadError("base URL host is too long")
+    for label in host.split("."):
+        if not _DNS_LABEL_RE.match(label):
+            raise PayloadError("base URL host is not a valid name")
+
+
+def _check_port(port):
+    if port is None:
+        return
+    if not 0 < int(port) < 65536:
+        raise PayloadError("base URL port is out of range")
+
+
 def _check_base_url(value):
+    """Validate the whole URL text explicitly (scheme, authority, path).
+
+    Accepts only ``https://`` followed by an ASCII host name, an IPv4
+    address, or a bracketed IPv6 address, an optional numeric port, and an
+    optional path. Everything else is refused.
+    """
     if not isinstance(value, str) or not value.strip():
         raise PayloadError("base URL is missing")
     if len(value) > MAX_BASE_URL_CHARS:
         raise PayloadError("base URL is too long")
-    if value != value.strip() or _CONTROL_RE.search(value) or " " in value:
-        raise PayloadError("base URL contains whitespace or control characters")
+    if not value.isascii() or any(not 0x21 <= ord(ch) <= 0x7e for ch in value):
+        raise PayloadError("base URL must be plain ASCII without spaces or controls")
+    if "\\" in value:
+        raise PayloadError("base URL must not contain a backslash")
     if "?" in value or "#" in value:
         raise PayloadError("base URL must not contain a query or fragment")
-    try:
-        parts = urlsplit(value)
-        port = parts.port
-    except ValueError:
-        raise PayloadError("base URL could not be parsed") from None
-    if parts.scheme != "https":
+    match = _URL_RE.match(value)
+    if match is None:
         raise PayloadError("base URL must use HTTPS")
-    if "@" in parts.netloc or parts.username is not None or parts.password is not None:
+    authority = match.group("authority")
+    if "@" in authority:
         raise PayloadError("base URL must not contain credentials")
-    if not parts.hostname:
+    if not authority:
         raise PayloadError("base URL must name a host")
-    if port is not None and not (0 < port < 65536):
-        raise PayloadError("base URL port is out of range")
+    v6 = _AUTHORITY_V6_RE.match(authority)
+    if v6 is not None:
+        try:
+            ipaddress.IPv6Address(v6.group("host"))
+        except ValueError:
+            raise PayloadError("base URL host is not a valid address") from None
+        _check_port(v6.group("port"))
+        return value
+    plain = _AUTHORITY_RE.match(authority)
+    if plain is None:
+        raise PayloadError("base URL host or port is malformed")
+    _check_host(plain.group("host"))
+    _check_port(plain.group("port"))
     return value
 
 
-def _check_labels(labels):
+def _label_pairs(labels):
+    if isinstance(labels, dict):
+        return list(labels.items())
     if isinstance(labels, tuple):
-        labels = dict(labels)
-    if not isinstance(labels, dict):
-        raise PayloadError("labels must be an object")
-    cleaned = []
-    for key, value in labels.items():
-        if key not in PAYLOAD_LABEL_KEYS:
+        pairs = []
+        for item in labels:
+            if not isinstance(item, (tuple, list)) or len(item) != 2:
+                raise PayloadError("labels must be key and value pairs")
+            pairs.append((item[0], item[1]))
+        return pairs
+    raise PayloadError("labels must be an object")
+
+
+def _check_labels(labels):
+    cleaned = {}
+    for key, value in _label_pairs(labels):
+        if not isinstance(key, str) or key not in PAYLOAD_LABEL_KEYS:
             raise PayloadError("labels contain an unknown field")
+        if key in cleaned:
+            raise PayloadError("labels repeat a field")
         if not isinstance(value, str) or not value.strip():
             raise PayloadError("labels must not be blank")
-        if len(value) > MAX_LABEL_CHARS or _CONTROL_RE.search(value):
+        if len(value) > MAX_LABEL_CHARS or not _is_plain_text(value):
             raise PayloadError("label is too long or not plain text")
-        cleaned.append((key, value))
-    return tuple(sorted(cleaned))
+        cleaned[key] = value
+    return tuple(sorted(cleaned.items()))
 
 
 def _check_fields(base_url, pairing_id, code, expires_at, labels):
     base_url = _check_base_url(base_url)
-    if not isinstance(pairing_id, str) or not _HEX_ID_RE.match(pairing_id):
+    if not _valid_id(pairing_id):
         raise PayloadError("pairing id is missing or malformed")
-    code_text = _reveal(code)
-    if not code_text or not _SECRET_TEXT_RE.match(code_text):
+    code_text = _token(code)
+    if code_text is None:
         raise PayloadError("one-time code is missing or malformed")
     if (isinstance(expires_at, bool) or not isinstance(expires_at, int)
-            or expires_at <= 0):
-        raise PayloadError("expiry is missing or malformed")
+            or not 0 < expires_at <= MAX_EXPIRES_AT):
+        raise PayloadError("expiry is missing or out of range")
     return PairingPayload(base_url, pairing_id, Secret(code_text), expires_at,
                           _check_labels(labels))
 
 
 def payload_for_offer(offer, base_url, labels=None):
-    """Build a payload for an offer. The caller supplies the HTTPS base URL."""
+    """Build a payload for an offer. The caller supplies the HTTPS base URL.
+
+    ``labels`` may be omitted (None) for no labels; any other value must
+    be a valid labels object.
+    """
+    expires_at = offer.expires_at
+    if isinstance(expires_at, bool) or not isinstance(expires_at, (int, float)):
+        raise PayloadError("expiry is missing or out of range")
+    if not 0 < expires_at <= MAX_EXPIRES_AT:
+        raise PayloadError("expiry is missing or out of range")
     return _check_fields(base_url, offer.pairing_id, offer.code,
-                         int(offer.expires_at), labels or {})
+                         int(expires_at), {} if labels is None else labels)
 
 
 def encode_payload(payload):
@@ -622,7 +746,22 @@ def _no_duplicates(pairs):
 
 
 def decode_payload(text):
-    """Decode and validate a payload. Raises ``PayloadError`` when refused."""
+    """Decode and validate a payload. Raises ``PayloadError`` when refused.
+
+    The raised error carries a fixed message and no traceback frames that
+    hold the presented payload or its decoded fields.
+    """
+    try:
+        result = _decode_payload(text)
+    except PayloadError as exc:
+        error = PayloadError(exc.args[0] if exc.args else "payload is refused")
+    else:
+        return result
+    del text
+    raise error from None
+
+
+def _decode_payload(text):
     if not isinstance(text, str) or not text:
         raise PayloadError("payload is missing")
     if len(text) > MAX_PAYLOAD_CHARS:
