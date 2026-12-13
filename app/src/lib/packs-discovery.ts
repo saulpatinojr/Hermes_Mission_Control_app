@@ -52,7 +52,12 @@ export type PackDiscoveryEntry = {
     siblings: { status: 'supplied' | 'unknown'; names: string[] };
     files: string[];
   };
-  skills: Array<{ directory: string; name: KnownString }>;
+  description: KnownString;
+  skills: Array<{
+    directory: string;
+    name: KnownString;
+    description: KnownString;
+  }>;
   prompts: string[];
   instructions: Array<{ file: string; role: 'contract' | 'non-contract' | 'unknown' }>;
   permissionIntent: 'present' | 'absent';
@@ -493,6 +498,7 @@ async function packEntry(
   }
   const manifestName = stringValue(manifest.name);
   const version = stringValue(manifest.version);
+  const description = stringValue(manifest.description);
   const declarationKey = manifestName.value ?? dependencyName.value;
 
   const declarationLookup = suppliedPackEntry(
@@ -548,9 +554,14 @@ async function packEntry(
       skills.push({
         directory,
         name: stringValue(isRecord(frontmatter) ? frontmatter.name : undefined),
+        description: stringValue(isRecord(frontmatter) ? frontmatter.description : undefined),
       });
     } catch {
-      skills.push({ directory, name: { status: 'unknown', value: null } });
+      skills.push({
+        directory,
+        name: { status: 'unknown', value: null },
+        description: { status: 'unknown', value: null },
+      });
     }
   }
 
@@ -647,6 +658,7 @@ async function packEntry(
     dependencyName,
     manifestName,
     version,
+    description,
     releaseTag,
     agents: {
       primary,
