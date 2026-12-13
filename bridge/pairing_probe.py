@@ -450,6 +450,36 @@ class PairingProbe(unittest.TestCase):
         self.assertFalse(self.store.approve(claimed.pairing_id))
         self.assertEqual(self.store.pairing_state(claimed.pairing_id), "expired")
 
+    def test_approve_and_reject_fail_closed_on_typed_corrupt_expiry(self):
+        for bad_expiry in ("not numeric", sqlite3.Binary(b"bad")):
+            claimed_offer = self.store.create_offer()
+            self.assertIsNotNone(self.store.claim(
+                claimed_offer.pairing_id, claimed_offer.code, "Phone"))
+            con = sqlite3.connect(self.path)
+            try:
+                con.execute(
+                    "UPDATE pairing_offers SET expires_at = ? WHERE pairing_id = ?",
+                    (bad_expiry, claimed_offer.pairing_id))
+                con.commit()
+            finally:
+                con.close()
+            self.assertFalse(self.store.approve(claimed_offer.pairing_id))
+            self.assertEqual(
+                self.store.pairing_state(claimed_offer.pairing_id), "claimed")
+
+            offered = self.store.create_offer()
+            con = sqlite3.connect(self.path)
+            try:
+                con.execute(
+                    "UPDATE pairing_offers SET expires_at = ? WHERE pairing_id = ?",
+                    (bad_expiry, offered.pairing_id))
+                con.commit()
+            finally:
+                con.close()
+            self.assertFalse(self.store.reject(offered.pairing_id))
+            self.assertEqual(
+                self.store.pairing_state(offered.pairing_id), "offered")
+
     def test_reject_burns_claimed_pairing(self):
         offer = self.store.create_offer()
         claim = self.store.claim(offer.pairing_id, offer.code, "Phone")

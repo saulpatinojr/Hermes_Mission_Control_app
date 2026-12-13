@@ -78,10 +78,12 @@ Network pairing routes (frozen contract):
 
 - **`POST /api/pairing/claim`** — unauthenticated `application/json` body
   (at most 2,048 bytes, no `Transfer-Encoding`, no duplicate JSON keys, no
-  query parameters, exactly one ASCII-digit `Content-Length`, exactly one
-  `Content-Type`, and a 2-second body-read deadline; incomplete bodies close
+  query parameters, exactly one parsed `application/json` `Content-Type`,
+  exactly one `Content-Length` containing ASCII digits after HTTP optional
+  whitespace is removed (leading zeroes are allowed; the numeric value is
+  bounded), and a 2-second total body-read deadline; incomplete bodies close
   the connection) with exact string fields `pairing_id`, `code`, and
-  `device_label`. The URL must be the exact origin-form route path (no
+  `device_label`. The URL must be the exact original origin-form route path (no
   semicolon parameters, fragment, or absolute-form URL). Runs the atomic
   `offered -> claimed` transition via `PairingStore.claim` (at most one
   winner under racing claims). On success returns `200` with

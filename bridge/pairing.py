@@ -499,6 +499,8 @@ class PairingStore:
                 (pairing_id,)).fetchone()
             if row is None or row["state"] != STATE_CLAIMED:
                 return False
+            if not _valid_stored_expiry(row["expires_at"]):
+                return False
             if now >= row["expires_at"]:
                 self._expire(conn, pairing_id, STATE_CLAIMED)
                 return False
@@ -521,6 +523,8 @@ class PairingStore:
                 "SELECT state, expires_at FROM pairing_offers WHERE pairing_id = ?",
                 (pairing_id,)).fetchone()
             if row is None or row["state"] not in (STATE_OFFERED, STATE_CLAIMED):
+                return False
+            if not _valid_stored_expiry(row["expires_at"]):
                 return False
             if now >= row["expires_at"]:
                 self._expire(conn, pairing_id, row["state"])

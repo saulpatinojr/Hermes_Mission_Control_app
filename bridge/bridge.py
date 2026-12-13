@@ -1227,7 +1227,7 @@ class _PairingRateLimiter:
                     # naturally expires instead.
                     return False, max(
                         1, int(self._window - (now - min(
-                            dq[0] for dq in self._by_source.values()))) + 1)
+                            dq[-1] for dq in self._by_source.values()))) + 1)
                 bucket = _deque()
                 self._by_source[source] = bucket
             bucket.append(now)
@@ -2521,32 +2521,51 @@ class H(BaseHTTPRequestHandler):
         if self.headers.get_all("Transfer-Encoding"):
             return None
         content_types = self.headers.get_all("Content-Type") or []
-        if len(content_types) != 1 or content_types[0].strip().lower() != "application/json":
+        if (len(content_types) != 1
+                or self.headers.get_content_type().lower() != "application/json"):
             return None
         content_lengths = self.headers.get_all("Content-Length") or []
         if len(content_lengths) != 1:
             return None
-        raw_length = content_lengths[0]
+        raw_length = content_lengths[0].strip(" \t")
         if re.fullmatch(r"[0-9]+", raw_length, re.ASCII) is None:
             return None
-        if len(raw_length) > len(str(MAX_PAIRING_BODY_BYTES)):
-            return None
-        length = int(raw_length)
+        length = 0
+        for digit in raw_length:
+            length = length * 10 + (ord(digit) - ord("0"))
+            if length > MAX_PAIRING_BODY_BYTES:
+                return None
         if length < 1 or length > MAX_PAIRING_BODY_BYTES:
             return None
         old_timeout = self.connection.gettimeout()
+        deadline = time.monotonic() + PAIRING_BODY_READ_TIMEOUT_SECONDS
+        chunks = []
+        remaining = length
         try:
-            self.connection.settimeout(PAIRING_BODY_READ_TIMEOUT_SECONDS)
-            raw = self.rfile.read(length)
+            while remaining:
+                budget = deadline - time.monotonic()
+                if budget <= 0:
+                    self.close_connection = True
+                    return None
+                self.connection.settimeout(budget)
+                # read1 performs at most one underlying read, allowing us to
+                # recompute the total deadline after every slow-drip chunk.
+                chunk = self.rfile.read1(min(remaining, 1024))
+                if not chunk:
+                    self.close_connection = True
+                    return None
+                chunks.append(chunk)
+                remaining -= len(chunk)
+                if time.monotonic() >= deadline:
+                    self.close_connection = True
+                    return None
         except (TimeoutError, OSError):
             self.close_connection = True
             return None
         finally:
             if not self.close_connection:
                 self.connection.settimeout(old_timeout)
-        if len(raw) != length:
-            self.close_connection = True
-            return None
+        raw = b"".join(chunks)
         try:
             body = json.loads(
                 raw.decode("utf-8"),
@@ -2569,7 +2588,9 @@ class H(BaseHTTPRequestHandler):
                 429,
                 extra_headers=[("Retry-After", str(retry_after))])
             return False
-        if self.path != route_path:
+        request_parts = self.raw_requestline.rstrip(b"\r\n").split()
+        original_target = request_parts[1] if len(request_parts) >= 2 else None
+        if original_target != route_path.encode("ascii"):
             self._pairing_json(
                 {"ok": False,
                  "error": "pairing request path is not supported"},
@@ -2583,13 +2604,13 @@ class H(BaseHTTPRequestHandler):
         if body is None:
             return self._pairing_json(
                 {"ok": False, "error": "invalid request body"}, 400)
-        if _pairing is None or not PAIRING_DB:
-            return self._pairing_json(
-                {"ok": False, "error": "pairing claim refused"}, 401)
         if (set(body) != _PAIRING_CLAIM_KEYS
                 or not all(isinstance(body[k], str) for k in _PAIRING_CLAIM_KEYS)):
             return self._pairing_json(
                 {"ok": False, "error": "invalid request body"}, 400)
+        if _pairing is None or not PAIRING_DB:
+            return self._pairing_json(
+                {"ok": False, "error": "pairing claim refused"}, 401)
         try:
             store = _pairing.PairingStore.open_existing(PAIRING_DB)
         except (ValueError, sqlite3.Error, OSError):
@@ -2620,13 +2641,13 @@ class H(BaseHTTPRequestHandler):
         if body is None:
             return self._pairing_json(
                 {"ok": False, "error": "invalid request body"}, 400)
-        if _pairing is None or not PAIRING_DB:
-            return self._pairing_json(
-                {"ok": False, "error": "pairing collect refused"}, 401)
         if (set(body) != _PAIRING_COLLECT_KEYS
                 or not all(isinstance(body[k], str) for k in _PAIRING_COLLECT_KEYS)):
             return self._pairing_json(
                 {"ok": False, "error": "invalid request body"}, 400)
+        if _pairing is None or not PAIRING_DB:
+            return self._pairing_json(
+                {"ok": False, "error": "pairing collect refused"}, 401)
         try:
             store = _pairing.PairingStore.open_existing(PAIRING_DB)
             collected = store.collect(body["pairing_id"], body["claim_secret"])

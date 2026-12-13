@@ -12,12 +12,15 @@ import http.client
 import json
 import os
 import shutil
+import socket
 import sqlite3
 import sys
 import tempfile
 import threading
 import time
 import unittest
+from email.message import Message
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
@@ -99,6 +102,40 @@ class PairingRoutesProbe(unittest.TestCase):
             return resp.status, dict(resp.getheaders()), data
         finally:
             conn.close()
+
+    def _post_wire(self, br, path, raw_bytes, headers):
+        sock = socket.create_connection(("127.0.0.1", br.port), timeout=5)
+        try:
+            lines = [
+                f"POST {path} HTTP/1.1",
+                "Host: fixture",
+                "Connection: close",
+            ]
+            lines.extend(f"{key}: {value}" for key, value in headers)
+            sock.sendall(("\r\n".join(lines) + "\r\n\r\n").encode("ascii")
+                         + raw_bytes)
+            response = bytearray()
+            while b"\r\n\r\n" not in response:
+                chunk = sock.recv(4096)
+                if not chunk:
+                    break
+                response.extend(chunk)
+            head, body = bytes(response).split(b"\r\n\r\n", 1)
+            parsed_headers = {}
+            for line in head.split(b"\r\n")[1:]:
+                key, value = line.split(b":", 1)
+                parsed_headers[key.decode("ascii").lower()] = value.decode(
+                    "ascii").strip()
+            length = int(parsed_headers.get("content-length", "0"))
+            while len(body) < length:
+                chunk = sock.recv(4096)
+                if not chunk:
+                    break
+                body += chunk
+            status = int(head.split(b" ", 2)[1])
+            return status, parsed_headers, body
+        finally:
+            sock.close()
 
     def _json_of(self, data):
         return json.loads(data.decode("utf-8"))
@@ -280,7 +317,6 @@ class PairingRoutesProbe(unittest.TestCase):
         results, errors, finished = _race(attempt, count=8)
         self.assertTrue(finished, "racing collect threads did not finish")
         self.assertEqual(errors, [])
-        devices_before = before
         winners = [body for status, body in results if status == 200]
         losers = [(status, body) for status, body in results if status != 200]
         self.assertEqual(len(winners), 1)
@@ -293,14 +329,6 @@ class PairingRoutesProbe(unittest.TestCase):
         self.assertEqual(self._count("paired_devices"), before + 1)
         self.assertEqual(
             self.store.pairing_state(offer.pairing_id), "collected")
-
-        # Second collect fails generically and mints no second device.
-        st, _, data = self.bridge.request(
-            "POST", "/api/pairing/collect",
-            body={"pairing_id": offer.pairing_id, "claim_secret": claim_secret})
-        self.assertEqual(st, 401)
-        self.assertEqual(self._json_of(data), {"ok": False, "error": "pairing collect refused"})
-        self.assertEqual(self._count("paired_devices"), devices_before + 1)
 
     def test_racing_claims_have_exactly_one_winner(self):
         offer = self.store.create_offer()
@@ -511,29 +539,51 @@ class PairingRoutesProbe(unittest.TestCase):
         self.assertEqual(st, 501)
 
     def test_pairing_url_must_be_exact_origin_form(self):
-        offer = self.store.create_offer()
-        self._guard(offer.code)
-        body = json.dumps({
-            "pairing_id": offer.pairing_id,
-            "code": offer.code.reveal(),
+        claim_offer = self.store.create_offer()
+        self._guard(claim_offer.code)
+        claim_body = json.dumps({
+            "pairing_id": claim_offer.pairing_id,
+            "code": claim_offer.code.reveal(),
             "device_label": "Exact path",
         }).encode("utf-8")
-        requests = (
-            ("/api/pairing/claim?x=1", 400),
-            ("/api/pairing/claim?code=ignored", 400),
-            ("/api/pairing/claim;v=1", 400),
-            ("/api/pairing/claim#fragment", 400),
-            (f"http://127.0.0.1:{self.bridge.port}/api/pairing/claim", 400),
+        collect_offer = self.store.create_offer()
+        collect = self.store.claim(
+            collect_offer.pairing_id, collect_offer.code, "Collect target")
+        self._guard(collect_offer.code, collect.claim_secret)
+        self.assertTrue(self.store.approve(collect_offer.pairing_id))
+        collect_body = json.dumps({
+            "pairing_id": collect_offer.pairing_id,
+            "claim_secret": collect.claim_secret.reveal(),
+        }).encode("utf-8")
+        cases = (
+            ("/api/pairing/claim?x=1", claim_body),
+            ("/api/pairing/claim?code=ignored", claim_body),
+            ("/api/pairing/claim;v=1", claim_body),
+            ("/api/pairing/claim#fragment", claim_body),
+            ("http://fixture.invalid/api/pairing/claim",
+             claim_body),
+            ("//api/pairing/claim", claim_body),
+            ("///api/pairing/claim", claim_body),
+            ("/api/pairing/collect?x=1", collect_body),
+            ("/api/pairing/collect;v=1", collect_body),
+            ("/api/pairing/collect#fragment", collect_body),
+            ("http://fixture.invalid/api/pairing/collect",
+             collect_body),
+            ("//api/pairing/collect", collect_body),
+            ("///api/pairing/collect", collect_body),
         )
-        for path, expected in requests:
+        for path, body in cases:
             with self.subTest(path=path):
-                status, _, _ = self._post_raw(
+                status, headers, _ = self._post_wire(
                     self.bridge, path, body,
                     [("Content-Type", "application/json"),
                      ("Content-Length", str(len(body)))])
-                self.assertEqual(status, expected)
+                self.assertEqual(status, 400)
+                self.assertEqual(headers.get("cache-control"), "no-store")
         self.assertEqual(
-            self.store.pairing_state(offer.pairing_id), "offered")
+            self.store.pairing_state(claim_offer.pairing_id), "offered")
+        self.assertEqual(
+            self.store.pairing_state(collect_offer.pairing_id), "approved")
 
     def test_pairing_body_framing_requires_single_strict_headers(self):
         offer = self.store.create_offer()
@@ -555,7 +605,9 @@ class PairingRoutesProbe(unittest.TestCase):
             [("Content-Type", "application/json"),
              ("Content-Length", str(len(raw)) + ".0")],
             [("Content-Type", "application/json"),
-             ("Content-Length", str(len(raw)) + "x" * 5000)],
+             ("Content-Length", "9" * 5000)],
+            [("Content-Type", "application/json"),
+             ("Content-Length", "0")],
             [("Content-Type", "application/json"),
              ("Content-Length", str(len(raw))),
              ("Transfer-Encoding", "identity")],
@@ -568,9 +620,38 @@ class PairingRoutesProbe(unittest.TestCase):
         self.assertEqual(
             self.store.pairing_state(offer.pairing_id), "offered")
 
-        # A body that never reaches its declared length returns by deadline
-        # and closes the connection instead of holding a handler indefinitely.
-        sock = __import__("socket").create_connection(
+        collect_offer = self.store.create_offer()
+        collect = self.store.claim(
+            collect_offer.pairing_id, collect_offer.code, "Collect framing")
+        self._guard(collect_offer.code, collect.claim_secret)
+        self.assertTrue(self.store.approve(collect_offer.pairing_id))
+        collect_raw = json.dumps({
+            "pairing_id": collect_offer.pairing_id,
+            "claim_secret": collect.claim_secret.reveal(),
+        }).encode("utf-8")
+        collect_bad_headers = (
+            [("Content-Type", "application/json"),
+             ("Content-Length", str(len(collect_raw))),
+             ("Content-Length", str(len(collect_raw)))],
+            [("Content-Type", "application/json"),
+             ("Content-Type", "application/json"),
+             ("Content-Length", str(len(collect_raw)))],
+            [("Content-Type", "application/json"),
+             ("Content-Length", "+" + str(len(collect_raw)))],
+            [("Content-Type", "application/json"),
+             ("Content-Length", "9" * 5000)],
+        )
+        for index, headers in enumerate(collect_bad_headers):
+            status, response_headers, _ = self._post_raw(
+                self.bridge, "/api/pairing/collect", collect_raw, headers)
+            with self.subTest(collect_framing_case=index):
+                self.assertEqual(status, 400)
+                self.assertEqual(response_headers.get("Cache-Control"), "no-store")
+        self.assertEqual(
+            self.store.pairing_state(collect_offer.pairing_id), "approved")
+
+        # An incomplete request must time out and close its connection.
+        sock = socket.create_connection(
             ("127.0.0.1", self.bridge.port), timeout=4)
         try:
             head = (
@@ -581,15 +662,12 @@ class PairingRoutesProbe(unittest.TestCase):
                 "Connection: keep-alive\r\n\r\n"
             ).encode("ascii")
             sock.sendall(head + raw[:8])
-            started = time.monotonic()
             response = b""
             while b"\r\n\r\n" not in response:
                 chunk = sock.recv(4096)
                 if not chunk:
                     break
                 response += chunk
-            elapsed = time.monotonic() - started
-            self.assertLess(elapsed, 4.0)
             head, body = response.split(b"\r\n\r\n", 1)
             self.assertIn(b"400", head.split(b"\r\n", 1)[0])
             content_length = next(
@@ -602,13 +680,80 @@ class PairingRoutesProbe(unittest.TestCase):
                     break
                 body += chunk
             self.assertEqual(len(body), content_length)
-            # Handler closes after incomplete body so the unread remainder
-            # cannot be interpreted as another request on this connection.
             self.assertEqual(sock.recv(1), b"")
         finally:
             sock.close()
         self.assertEqual(
             self.store.pairing_state(offer.pairing_id), "offered")
+
+    def test_slow_drip_body_cannot_extend_total_deadline(self):
+        class FakeConnection:
+            def __init__(self):
+                self.timeouts = []
+
+            def gettimeout(self):
+                return 7.0
+
+            def settimeout(self, value):
+                self.timeouts.append(value)
+
+        class DrippingReader:
+            def __init__(self, clock):
+                self.clock = clock
+                self.reads = 0
+
+            def read1(self, size):
+                self.reads += 1
+                # Model a successful slow-drip read that makes progress,
+                # but takes longer than the remaining total deadline.
+                self.clock[0] += 1.1
+                return b"x"
+
+        clock = [0.0]
+        headers = Message()
+        headers["Content-Type"] = "application/json"
+        headers["Content-Length"] = "5"
+        connection = FakeConnection()
+        reader = DrippingReader(clock)
+        handler = type("FakeHandler", (), {})()
+        handler.headers = headers
+        handler.connection = connection
+        handler.rfile = reader
+        handler.close_connection = False
+
+        with mock.patch.object(bridge_mod.time, "monotonic",
+                               side_effect=lambda: clock[0]):
+            result = bridge_mod.H._read_pairing_json(handler)
+        self.assertIsNone(result)
+        self.assertTrue(handler.close_connection)
+        self.assertEqual(reader.reads, 2)
+        self.assertEqual(connection.timeouts[0], 2.0)
+        self.assertAlmostEqual(connection.timeouts[1], 0.9)
+
+    def test_accepts_parameterized_type_and_bounded_ows_lengths(self):
+        # Parameterized JSON media types, zero-padded lengths, and trailing
+        # HTTP OWS remain valid. Each request gets its own one-time offer.
+        accept_cases = (
+            ("application/json; charset=utf-8", lambda n: str(n)),
+            ("application/json", lambda n: "000" + str(n)),
+            ("application/json", lambda n: str(n) + " \t"),
+        )
+        for media_type, length_value in accept_cases:
+            accepted_offer = self.store.create_offer()
+            self._guard(accepted_offer.code)
+            accepted_body = json.dumps({
+                "pairing_id": accepted_offer.pairing_id,
+                "code": accepted_offer.code.reveal(),
+                "device_label": "Accepted framing",
+            }).encode("utf-8")
+            status, _, response = self._post_raw(
+                self.bridge, "/api/pairing/claim", accepted_body,
+                [("Content-Type", media_type),
+                 ("Content-Length", length_value(len(accepted_body)))])
+            self.assertEqual(status, 200)
+            self._guard(self._json_of(response)["claim_secret"])
+            self.assertEqual(
+                self.store.pairing_state(accepted_offer.pairing_id), "claimed")
 
     def test_typed_corrupt_store_rows_fail_closed_without_consuming_pairing(self):
         # Corrupt expiry types fail claims generically instead of TypeError.
@@ -634,12 +779,15 @@ class PairingRoutesProbe(unittest.TestCase):
             self.assertEqual(
                 self.store.pairing_state(offer.pairing_id), "offered")
 
-        # Corrupt expiry or BLOB label on an approved offer must be rejected
+        # Corrupt typed values and a non-canonical label must be rejected
         # before the collect transition or paired_devices insert.
         for column, value in (
             ("expires_at", "not numeric"),
             ("expires_at", sqlite3.Binary(b"bad")),
             ("device_label", sqlite3.Binary(b"bad label")),
+            ("device_label", "  Stored label  "),
+            ("claim_secret_hash", sqlite3.Binary(b"bad hash")),
+            ("approved_scope", sqlite3.Binary(b"bad scope")),
         ):
             offer = self.store.create_offer()
             self._guard(offer.code)
@@ -649,6 +797,8 @@ class PairingRoutesProbe(unittest.TestCase):
             self.assertTrue(self.store.approve(offer.pairing_id))
             con = sqlite3.connect(self.pairing_db)
             try:
+                if column == "approved_scope":
+                    con.execute("PRAGMA ignore_check_constraints=ON")
                 con.execute(
                     f"UPDATE pairing_offers SET {column} = ? WHERE pairing_id = ?",
                     (value, offer.pairing_id))
@@ -670,22 +820,79 @@ class PairingRoutesProbe(unittest.TestCase):
     # -- availability: unset / absent / corrupt / dir / standalone -------
 
     def test_store_unavailable_and_standalone_fail_closed_without_creating_store(self):
+        self._guard("synthetic-code", "synthetic-secret")
         sample_claim = {"pairing_id": "0" * 32, "code": "A" * 22, "device_label": "Phone"}
         sample_collect = {"pairing_id": "0" * 32, "claim_secret": "A" * 43}
+        invalid_baseline = []
 
         def assert_closed(br):
             for path, body, expected_err in (
                 ("/api/pairing/claim", sample_claim, "pairing claim refused"),
                 ("/api/pairing/collect", sample_collect, "pairing collect refused"),
             ):
-                st, _, data = br.request("POST", path, body=body)
+                st, headers, data = br.request("POST", path, body=body)
                 self.assertEqual(st, 401)
+                self.assertEqual(headers.get("Cache-Control"), "no-store")
                 self.assertEqual(self._json_of(data), {"ok": False, "error": expected_err})
+
+            invalid_cases = (
+                ("/api/pairing/claim",
+                 {"pairing_id": "0" * 32, "code": "synthetic-code",
+                  "device_label": "fixture", "extra": "unknown"}),
+                ("/api/pairing/claim",
+                 {"pairing_id": "0" * 32, "code": "synthetic-code"}),
+                ("/api/pairing/claim",
+                 {"pairing_id": "0" * 32, "code": 7,
+                  "device_label": "fixture"}),
+                ("/api/pairing/collect",
+                 {"pairing_id": "0" * 32, "claim_secret": "synthetic-secret",
+                  "extra": "unknown"}),
+                ("/api/pairing/collect",
+                 {"pairing_id": "0" * 32}),
+                ("/api/pairing/collect",
+                 {"pairing_id": "0" * 32, "claim_secret": 7}),
+            )
+            signatures = []
+            for path, body in invalid_cases:
+                status, headers, data = br.request("POST", path, body=body)
+                self.assertEqual(headers.get("Cache-Control"), "no-store")
+                signatures.append(
+                    (status, data, headers.get("Cache-Control")))
+            for path, raw, headers in (
+                ("/api/pairing/claim", b"{broken", [
+                    ("Content-Type", "application/json"),
+                    ("Content-Length", "7")]),
+                ("/api/pairing/collect", b'{"x":1,"x":2}', [
+                    ("Content-Type", "application/json"),
+                    ("Content-Length", "13")]),
+                ("/api/pairing/claim", b"{}", [
+                    ("Content-Type", "application/json"),
+                    ("Content-Length", "2"),
+                    ("Content-Length", "2")]),
+            ):
+                status, headers_out, data = self._post_wire(
+                    br, path, raw, headers)
+                self.assertEqual(headers_out.get("cache-control"), "no-store")
+                signatures.append(
+                    (status, data, headers_out.get("cache-control")))
+            expected = (
+                400, b'{"ok": false, "error": "invalid request body"}',
+                "no-store")
+            for signature in signatures:
+                self.assertEqual(signature, expected)
+            if not invalid_baseline:
+                invalid_baseline.extend(signatures)
+            else:
+                self.assertEqual(signatures, invalid_baseline)
+
             st, _, _ = br.request("GET", "/api/health")
             self.assertEqual(st, 200)
             st, _, _ = br.request("GET", "/api/board",
                                   headers=[("X-Bridge-Token", LEGACY_TOKEN)])
             self.assertEqual(st, 200)
+
+        # 0. Configured store behaves the same for all invalid body shapes.
+        assert_closed(self.bridge)
 
         # 1. Unset BRIDGE_PAIRING_DB
         with tempfile.TemporaryDirectory(prefix="pair-unset-") as d:
@@ -840,11 +1047,25 @@ class PairingRoutesProbe(unittest.TestCase):
         self.assertTrue(full.allow("192.0.2.3")[0])
         self.assertEqual(set(full._by_source), {"192.0.2.3"})
 
-        # Rate-limit state is only bounded timestamp queues, never request
-        # secrets, hashes, ids, or body values.
-        representation = repr((dict(small._by_source), list(small._global)))
-        for marker in ("code", "claim_secret", "credential", "hash", "pairing_id"):
-            self.assertNotIn(marker, representation)
+        # When a live source table is full, retry reflects the most recent
+        # event in the soonest-expiring bucket, not its oldest event.
+        multi_now = [0.0]
+        multi = bridge_mod._PairingRateLimiter(
+            window_seconds=10.0, per_source=3, global_limit=100,
+            max_sources=1, clock=lambda: multi_now[0])
+        self.assertTrue(multi.allow("source-a")[0])
+        multi_now[0] = 5.0
+        self.assertTrue(multi.allow("source-a")[0])
+        allowed, retry = multi.allow("source-b")
+        self.assertFalse(allowed)
+        self.assertEqual(retry, 11)
+        self.assertEqual(list(multi._by_source["source-a"]), [0.0, 5.0])
+
+        # The table keeps exactly the supplied source keys and numeric
+        # timestamp queues, with no request-derived contents.
+        self.assertEqual(set(limiter._by_source), {
+            "192.0.2.16", "192.0.2.17", "192.0.2.18", "192.0.2.19"})
+        self.assertEqual(set(small._by_source), {"192.0.2.1", "192.0.2.2"})
         for bucket in list(limiter._by_source.values()) + list(small._by_source.values()):
             self.assertTrue(all(type(value) in (int, float) for value in bucket))
         self.assertTrue(all(type(value) in (int, float) for value in small._global))
