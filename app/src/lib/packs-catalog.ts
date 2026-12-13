@@ -86,6 +86,30 @@ function catalogCompleteness(
   return 'unknown';
 }
 
+function normalizeAbsentPack(
+  value: PackDiscoveryReport['absentCatalogPack'],
+): { absentPack: PackCatalogModel['absentPack']; isComplete: boolean } {
+  const statusMatchesPresent = typeof value.present === 'boolean'
+    && value.status === (value.present ? 'present' : 'absent/unknown');
+  const shapeText = textOrUnknown(value.shape);
+  const shapeIsSupplied = shapeText.status === 'known';
+  const shape = shapeText.status === 'known' && shapeText.value !== 'unknown'
+    ? shapeText
+    : { status: 'unknown' as const, value: null };
+  const note = textOrUnknown(value.note);
+  const stateIsValid = statusMatchesPresent;
+
+  return {
+    absentPack: {
+      status: stateIsValid ? value.status : 'unknown',
+      present: stateIsValid && typeof value.present === 'boolean' ? value.present : null,
+      shape,
+      note,
+    },
+    isComplete: stateIsValid && shapeIsSupplied && note.status === 'known',
+  };
+}
+
 /**
  * Builds plain card data from verified discovery output only.
  * Source is the relative manifest path in the supplied synthetic catalog.
@@ -105,13 +129,19 @@ export function buildPackCatalogModel(report: PackDiscoveryReport): PackCatalogM
       || verifiedManifestSource(pack).status !== 'known'
       || knownOrUnknown(pack.manifestName).status !== 'known'
       || knownOrUnknown(pack.version).status !== 'known'
-      || pack.skillsDirectoryStatus === 'unreadable'
-      || pack.skillsDirectoryStatus === 'not-a-directory'
+      || (pack.skillsDirectoryStatus !== 'readable'
+        && pack.skillsDirectoryStatus !== 'absent')
       || pack.skills.some((skill) => knownOrUnknown(skill.name).status !== 'known'));
+  const normalizedAbsentPack = normalizeAbsentPack(report.absentCatalogPack);
+  const hasPartialCatalogNote = report.catalogNoteStatus !== 'ok'
+    || !normalizedAbsentPack.isComplete;
 
   return {
     catalogStatus: report.catalogStatus,
-    completeness: catalogCompleteness(report, hasPartialResults),
+    completeness: catalogCompleteness(
+      report,
+      hasPartialResults || hasPartialCatalogNote,
+    ),
     cards: report.packs.map((pack) => {
       const permissionCategory = pack.losses.find(
         (loss) => loss.categoryId === 'permission-model',
@@ -132,14 +162,7 @@ export function buildPackCatalogModel(report: PackDiscoveryReport): PackCatalogM
     }),
     // The discovery result carries the absent-catalog note separately. It is
     // deliberately not converted into a card or a guessed pack identity.
-    absentPack: {
-      status: report.absentCatalogPack.status,
-      present: report.absentCatalogPack.present,
-      shape: report.absentCatalogPack.shape === 'unknown'
-        ? { status: 'unknown', value: null }
-        : textOrUnknown(report.absentCatalogPack.shape),
-      note: textOrUnknown(report.absentCatalogPack.note),
-    },
+    absentPack: normalizedAbsentPack.absentPack,
     rootIssues: report.rootIssues,
     dependencyIssues: report.dependencyIssues,
     suppliedDataStatus: report.suppliedDataStatus,

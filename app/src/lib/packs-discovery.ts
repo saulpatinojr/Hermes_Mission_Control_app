@@ -271,10 +271,13 @@ function suppliedDataSectionStatuses(
 }
 
 function hasCatalogNoteShape(value: JsonRecord | null): boolean {
+  const absentPack = value?.absentPack;
   return Boolean(
     value
     && stringValue(value.note).status === 'present'
-    && isRecord(value.absentPack),
+    && isRecord(absentPack)
+    && typeof absentPack.present === 'boolean'
+    && stringValue(absentPack.shape).status === 'present',
   );
 }
 
@@ -561,11 +564,25 @@ async function packEntry(
     const errorCode = typeof error === 'object' && error !== null && 'code' in error
       ? (error as NodeJS.ErrnoException).code
       : undefined;
-    skillsDirectoryStatus = errorCode === 'ENOENT'
-      ? 'absent'
-      : errorCode === 'ENOTDIR'
-        ? 'not-a-directory'
-        : 'unreadable';
+    if (errorCode === 'ENOENT') {
+      try {
+        await lstat(skillsDirectory);
+        skillsDirectoryStatus = 'unreadable';
+      } catch (statError) {
+        const statErrorCode = typeof statError === 'object'
+          && statError !== null
+          && 'code' in statError
+          ? (statError as NodeJS.ErrnoException).code
+          : undefined;
+        skillsDirectoryStatus = statErrorCode === 'ENOENT'
+          ? 'absent'
+          : statErrorCode === 'ENOTDIR'
+            ? 'not-a-directory'
+            : 'unreadable';
+      }
+    } else {
+      skillsDirectoryStatus = errorCode === 'ENOTDIR' ? 'not-a-directory' : 'unreadable';
+    }
   }
   const skills: PackDiscoveryEntry['skills'] = [];
   for (const directory of skillDirectories) {

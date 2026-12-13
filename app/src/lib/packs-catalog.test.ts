@@ -1,5 +1,5 @@
 import {
-  chmod, cp, mkdir, mkdtemp, readFile, rm, readdir, writeFile,
+  chmod, cp, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile,
 } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -63,6 +63,8 @@ describe('read-only pack catalog model', () => {
       },
     ]);
     expect(model.completeness).toBe('complete');
+    expect(model.catalogNoteStatus).toBe('ok');
+    expect(model.absentPack.shape).toEqual({ status: 'unknown', value: null });
   });
 
   it('keeps missing manifest and skill descriptions in explicit unknown states', async () => {
@@ -264,6 +266,31 @@ describe('read-only pack catalog model', () => {
     }
   });
 
+  it('rejects catalog notes with missing or non-boolean absent-pack presence', async () => {
+    for (const presentValue of ['missing', 'false'] as const) {
+      await withFixtureCopy(async (root) => {
+        const notePath = path.join(root, 'catalog-note.json');
+        const note = JSON.parse(await readFile(notePath, 'utf8'));
+        if (presentValue === 'missing') {
+          delete note.absentPack.present;
+        } else {
+          note.absentPack.present = 'false';
+        }
+        await writeFile(notePath, JSON.stringify(note), 'utf8');
+
+        const report = await readPackDiscoveryReportFromFixtureRoot(root);
+        const model = buildPackCatalogModel(report);
+        expect(report.catalogNoteStatus).toBe('invalid');
+        expect(model.catalogNoteStatus).toBe('invalid');
+        expect(model.absentPack).toMatchObject({
+          status: 'unknown',
+          present: null,
+        });
+        expect(model.completeness).toBe('partial');
+      });
+    }
+  });
+
   it('distinguishes skills enumeration failure, empty, and absent directories', async () => {
     await withFixtureCopy(async (root) => {
       const skillsPath = path.join(root, 'catalog', 'example-garden', '.apm', 'skills');
@@ -334,6 +361,35 @@ describe('read-only pack catalog model', () => {
       } finally {
         await chmod(skillsPath, 0o700);
       }
+    });
+  });
+
+  it('treats a dangling skills-directory symlink as a failure where symlinks are supported', async (context) => {
+    if (process.platform === 'win32') {
+      context.skip('This platform may require elevated permission to create directory links.');
+    }
+    await withFixtureCopy(async (root) => {
+      const skillsPath = path.join(root, 'catalog', 'example-garden', '.apm', 'skills');
+      const missingTarget = path.join(root, 'catalog', 'not-present');
+      await rm(skillsPath, { recursive: true });
+      try {
+        await symlink(missingTarget, skillsPath, 'dir');
+      } catch (error) {
+        const code = typeof error === 'object' && error !== null && 'code' in error
+          ? (error as NodeJS.ErrnoException).code
+          : undefined;
+        if (code === 'EPERM' || code === 'EACCES' || code === 'ENOSYS' || code === 'ENOTSUP') {
+          context.skip('This platform does not allow the fixture link.');
+        }
+        throw error;
+      }
+
+      const model = buildPackCatalogModel(await readPackDiscoveryReportFromFixtureRoot(root));
+      const garden = model.cards.find(
+        (card) => card.name.status === 'known' && card.name.value === 'example-garden',
+      )!;
+      expect(garden.skillsDirectoryStatus).toBe('unreadable');
+      expect(model.completeness).toBe('partial');
     });
   });
 
@@ -570,6 +626,55 @@ describe('read-only pack catalog model', () => {
       shape: { status: 'unknown', value: null },
       note: { status: 'unknown', value: null },
     });
+    expect(model.completeness).toBe('partial');
+
+    const paddedUnknownShapeModel = buildPackCatalogModel({
+      ...report,
+      absentCatalogPack: {
+        ...report.absentCatalogPack,
+        shape: ' unknown ',
+      },
+    });
+    expect(paddedUnknownShapeModel.absentPack.shape)
+      .toEqual({ status: 'unknown', value: null });
+    expect(paddedUnknownShapeModel.completeness).toBe('complete');
+
+    const malformedPresenceModel = buildPackCatalogModel({
+      ...report,
+      absentCatalogPack: {
+        ...report.absentCatalogPack,
+        present: 'false' as never,
+      },
+    });
+    expect(malformedPresenceModel.absentPack).toMatchObject({
+      status: 'unknown',
+      present: null,
+    });
+    expect(malformedPresenceModel.completeness).toBe('partial');
+  });
+
+  it('requires an allowlisted skills-directory status for completeness', async () => {
+    const report = await readPackDiscoveryReport();
+    const firstPack = report.packs[0];
+    for (const skillsDirectoryStatus of [undefined, 'unexpected'] as const) {
+      const model = buildPackCatalogModel({
+        ...report,
+        packs: [{
+          ...firstPack,
+          skillsDirectoryStatus: skillsDirectoryStatus as never,
+        }],
+      });
+      expect(model.completeness).toBe('partial');
+    }
+
+    const unreadableModel = buildPackCatalogModel({
+      ...report,
+      packs: [{
+        ...firstPack,
+        skillsDirectoryStatus: 'unreadable',
+      }],
+    });
+    expect(unreadableModel.completeness).toBe('partial');
   });
 
   it('keeps absent and note metadata out of the card list', async () => {
