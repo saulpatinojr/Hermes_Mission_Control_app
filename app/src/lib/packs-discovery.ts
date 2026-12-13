@@ -174,6 +174,21 @@ function hasValidEntries(
     key === 'note' || isValidEntry(entry));
 }
 
+function suppliedPackEntry(
+  section: unknown,
+  packName: string | null,
+): { found: boolean; value: unknown } {
+  if (
+    !packName
+    || packName === 'note'
+    || !isRecord(section)
+    || !Object.hasOwn(section, packName)
+  ) {
+    return { found: false, value: undefined };
+  }
+  return { found: true, value: section[packName] };
+}
+
 function sectionStatus(
   documentStatus: DocumentStatus,
   source: JsonRecord | null,
@@ -480,19 +495,27 @@ async function packEntry(
   const version = stringValue(manifest.version);
   const declarationKey = manifestName.value ?? dependencyName.value;
 
-  const primaryDeclarations = isRecord(supplied.primaryAndSiblingDeclarations)
-    ? supplied.primaryAndSiblingDeclarations
-    : {};
-  const declaration = declarationKey ? primaryDeclarations[declarationKey] : undefined;
-  const declarationIsValid = isAgentDeclarationEntry(declaration);
-  const declarationRecord = declarationIsValid && isRecord(declaration)
+  const declarationLookup = suppliedPackEntry(
+    supplied.primaryAndSiblingDeclarations,
+    declarationKey,
+  );
+  const declaration = declarationLookup.value;
+  const declarationRecord = declarationLookup.found && isRecord(declaration)
     ? declaration
     : null;
-  const primary = declarationIsValid
-    ? stringValue(typeof declaration === 'string' ? declaration : declarationRecord?.primary)
+  const rawPrimary = typeof declaration === 'string'
+    ? declaration
+    : declarationRecord?.primary;
+  const primaryFieldValid = declarationLookup.found
+    && (typeof declaration === 'string'
+      ? stringValue(declaration).status === 'present'
+      : Object.hasOwn(declarationRecord ?? {}, 'primary')
+        && (rawPrimary === null || stringValue(rawPrimary).status === 'present'));
+  const primary = primaryFieldValid
+    ? stringValue(rawPrimary)
     : { status: 'unknown' as const, value: null };
   const siblingValues = declarationRecord?.siblings;
-  const siblingsWereSupplied = Boolean(declarationIsValid)
+  const siblingsWereSupplied = declarationLookup.found
     && Array.isArray(siblingValues)
     && siblingValues.every((value) =>
       typeof value === 'string' && Boolean(value.trim()));
@@ -534,13 +557,12 @@ async function packEntry(
   const promptNames = await markdownFiles(path.join(packRoot, '.apm', 'prompts'));
   const prompts = promptNames.map((name) => `.apm/prompts/${name}`);
   const instructionNames = await markdownFiles(path.join(packRoot, '.apm', 'instructions'));
-  const contractDeclarations = isRecord(supplied.contractInstructions)
-    ? supplied.contractInstructions
-    : {};
-  const contractValue = declarationKey ? contractDeclarations[declarationKey] : undefined;
-  const contractKnown = Boolean(declarationKey)
-    && Object.hasOwn(contractDeclarations, declarationKey!)
-    && isOptionalStringEntry(contractValue);
+  const contractLookup = suppliedPackEntry(
+    supplied.contractInstructions,
+    declarationKey,
+  );
+  const contractValue = contractLookup.value;
+  const contractKnown = contractLookup.found && isOptionalStringEntry(contractValue);
   const contractName = contractKnown
     ? stringValue(contractValue)
     : { status: 'unknown' as const, value: null };
@@ -567,14 +589,10 @@ async function packEntry(
       filesBelow(path.join(packRoot, folder), packRoot)))
   ).flat().sort();
 
-  const releaseTags = isRecord(supplied.releaseTags)
-    ? supplied.releaseTags
-    : {};
-  const rawReleaseTag = declarationKey ? releaseTags[declarationKey] : undefined;
-  const releaseTagValue = declarationKey
-    && Object.hasOwn(releaseTags, declarationKey)
-    && isOptionalStringEntry(rawReleaseTag)
-    ? stringValue(rawReleaseTag)
+  const releaseTagLookup = suppliedPackEntry(supplied.releaseTags, declarationKey);
+  const releaseTagValue = releaseTagLookup.found
+    && isOptionalStringEntry(releaseTagLookup.value)
+    ? stringValue(releaseTagLookup.value)
     : null;
   const releaseTag = releaseTagValue?.status === 'present'
     ? { status: 'present' as const, value: releaseTagValue.value }

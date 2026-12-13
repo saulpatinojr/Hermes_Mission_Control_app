@@ -335,6 +335,109 @@ describe('synthetic pack discovery and supplied loss report', () => {
     });
   });
 
+  it('validates primary-agent and sibling fields independently', async () => {
+    await withFixtureCopy(async (root) => {
+      const suppliedPath = path.join(root, 'supplied-data.json');
+      const source = JSON.parse(await readFile(suppliedPath, 'utf8'));
+      source.primaryAndSiblingDeclarations['example-harbor'].primary = ' \t ';
+      await writeFile(suppliedPath, JSON.stringify(source), 'utf8');
+
+      const result = await readPackDiscoveryReportFromFixtureRoot(root);
+      const harbor = result.packs.find(
+        (pack) => pack.manifestName.value === 'example-harbor',
+      )!;
+      expect(result.suppliedDataSections.primaryAndSiblingDeclarations).toBe('invalid');
+      expect(harbor.agents.primary).toEqual({ status: 'unknown', value: null });
+      expect(harbor.agents.siblings).toEqual({
+        status: 'supplied',
+        names: ['tide-watcher', 'dock-keeper'],
+      });
+    });
+
+    await withFixtureCopy(async (root) => {
+      const suppliedPath = path.join(root, 'supplied-data.json');
+      const source = JSON.parse(await readFile(suppliedPath, 'utf8'));
+      delete source.primaryAndSiblingDeclarations['example-harbor'].primary;
+      await writeFile(suppliedPath, JSON.stringify(source), 'utf8');
+
+      const result = await readPackDiscoveryReportFromFixtureRoot(root);
+      const harbor = result.packs.find(
+        (pack) => pack.manifestName.value === 'example-harbor',
+      )!;
+      expect(result.suppliedDataSections.primaryAndSiblingDeclarations).toBe('invalid');
+      expect(harbor.agents.primary).toEqual({ status: 'unknown', value: null });
+      expect(harbor.agents.siblings).toEqual({
+        status: 'supplied',
+        names: ['tide-watcher', 'dock-keeper'],
+      });
+    });
+
+    await withFixtureCopy(async (root) => {
+      const suppliedPath = path.join(root, 'supplied-data.json');
+      const source = JSON.parse(await readFile(suppliedPath, 'utf8'));
+      source.primaryAndSiblingDeclarations['example-harbor'].siblings = [' ', 42];
+      await writeFile(suppliedPath, JSON.stringify(source), 'utf8');
+
+      const result = await readPackDiscoveryReportFromFixtureRoot(root);
+      const harbor = result.packs.find(
+        (pack) => pack.manifestName.value === 'example-harbor',
+      )!;
+      expect(result.suppliedDataSections.primaryAndSiblingDeclarations).toBe('invalid');
+      expect(harbor.agents.primary).toEqual({ status: 'present', value: 'harbor-guide' });
+      expect(harbor.agents.siblings).toEqual({ status: 'unknown', names: [] });
+    });
+
+    await withFixtureCopy(async (root) => {
+      const suppliedPath = path.join(root, 'supplied-data.json');
+      const source = JSON.parse(await readFile(suppliedPath, 'utf8'));
+      delete source.primaryAndSiblingDeclarations['example-harbor'].siblings;
+      await writeFile(suppliedPath, JSON.stringify(source), 'utf8');
+
+      const result = await readPackDiscoveryReportFromFixtureRoot(root);
+      const harbor = result.packs.find(
+        (pack) => pack.manifestName.value === 'example-harbor',
+      )!;
+      expect(result.suppliedDataSections.primaryAndSiblingDeclarations).toBe('invalid');
+      expect(harbor.agents.primary).toEqual({ status: 'present', value: 'harbor-guide' });
+      expect(harbor.agents.siblings).toEqual({ status: 'unknown', names: [] });
+    });
+  });
+
+  it('never treats section note metadata as a pack entry', async () => {
+    await withFixtureCopy(async (root) => {
+      const catalog = path.join(root, 'catalog');
+      const sourcePack = path.join(catalog, 'example-garden');
+      const notePack = path.join(catalog, 'note');
+      await cp(sourcePack, notePack, { recursive: true });
+      const noteManifest = path.join(notePack, 'apm.yml');
+      const manifest = await readFile(noteManifest, 'utf8');
+      await writeFile(noteManifest, manifest.replace(
+        'name: example-garden',
+        'name: note',
+      ), 'utf8');
+
+      const catalogManifest = path.join(catalog, 'apm.yml');
+      const catalogText = await readFile(catalogManifest, 'utf8');
+      await writeFile(catalogManifest, catalogText.replace(
+        'targets:',
+        '  - name: note\n    path: note\ntargets:',
+      ), 'utf8');
+
+      const suppliedPath = path.join(root, 'supplied-data.json');
+      const suppliedSource = JSON.parse(await readFile(suppliedPath, 'utf8'));
+      suppliedSource.contractInstructions.note = 'metadata prose, not a pack declaration';
+      await writeFile(suppliedPath, JSON.stringify(suppliedSource), 'utf8');
+
+      const result = await readPackDiscoveryReportFromFixtureRoot(root);
+      const note = result.packs.find((pack) => pack.manifestName.value === 'note')!;
+      expect(note.agents.primary).toEqual({ status: 'unknown', value: null });
+      expect(note.agents.siblings).toEqual({ status: 'unknown', names: [] });
+      expect(note.releaseTag).toEqual({ status: 'missing/unknown', value: null });
+      expect(note.instructions.every((instruction) => instruction.role === 'unknown'))
+        .toBe(true);
+    });
+  });
+
   it('treats whitespace-only catalog notes as invalid and gates absent-pack details', async () => {
     await withFixtureCopy(async (root) => {
       const notePath = path.join(root, 'catalog-note.json');

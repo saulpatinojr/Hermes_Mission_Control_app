@@ -498,7 +498,7 @@ def check_contract_probe_rejects_malformed_base():
         [
             sys.executable,
             os.path.join(HERE, "contract_probe.py"),
-            "https://[",
+            "https://[::",
         ],
         env=env,
         capture_output=True,

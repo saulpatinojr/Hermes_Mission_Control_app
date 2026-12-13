@@ -44,6 +44,8 @@ import hashlib
 import http.client
 import http.server
 import ipaddress
+import contextlib
+import io
 import json
 import os
 import sqlite3
@@ -149,9 +151,23 @@ def response_body_error(status, body):
     if not body:
         return None
     try:
-        json.loads(body)
+        parsed = json.loads(body)
     except (TypeError, ValueError):
         return f"response body is not valid JSON (HTTP status {status})"
+    if not isinstance(parsed, dict):
+        if parsed is None:
+            shape = "null"
+        elif isinstance(parsed, list):
+            shape = "array"
+        elif isinstance(parsed, bool):
+            shape = "boolean"
+        elif isinstance(parsed, (int, float)):
+            shape = "number"
+        elif isinstance(parsed, str):
+            shape = "string"
+        else:
+            shape = type(parsed).__name__
+        return f"response JSON shape {shape}; expected object (HTTP status {status})"
     return None
 
 
@@ -163,7 +179,23 @@ def checked_response_body(status, body, label):
     return body
 
 
-def redirect_safety_check():
+def capture_expected_failures(run):
+    global total
+    starting_total = total
+    starting_failure_count = len(failures)
+    output = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(output):
+            result = run()
+    except Exception as error:
+        result = error
+    recorded_failures = failures[starting_failure_count:]
+    del failures[starting_failure_count:]
+    total = starting_total
+    return result, recorded_failures, output.getvalue()
+
+
+def redirect_safety_check(malformed_location=False):
     forwarded_tokens = []
 
     class TargetHandler(http.server.BaseHTTPRequestHandler):
@@ -183,9 +215,12 @@ def redirect_safety_check():
     class RedirectHandler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
             self.send_response(302)
+            location = "https://[" if malformed_location else (
+                "http://127.0.0.1:{}/target".format(target.server_port)
+            )
             self.send_header(
                 "Location",
-                "http://127.0.0.1:{}/target".format(target.server_port),
+                location,
             )
             redirect_body = b"<html>redirected</html>"
             self.send_header("Content-Type", "text/html")
@@ -200,15 +235,22 @@ def redirect_safety_check():
     origin_thread = threading.Thread(target=origin.serve_forever, daemon=True)
     origin_thread.start()
     try:
-        status, _, body = request_at_base(
-            "GET",
-            "/start",
-            FIXTURE_TOKEN,
-            base="http://127.0.0.1:{}".format(origin.server_port),
+        result, recorded_failures, output = capture_expected_failures(
+            lambda: req(
+                "GET",
+                "/start",
+                FIXTURE_TOKEN,
+                base="http://127.0.0.1:{}".format(origin.server_port),
+            )
         )
+        if isinstance(result, Exception):
+            return False
+        status, _, body = result
         return (
             status == 302
-            and response_body_error(status, body) == "refused redirect (HTTP status 302)"
+            and body == ""
+            and recorded_failures == ["API response"]
+            and "refused redirect (HTTP status 302)" in output
             and forwarded_tokens == []
         )
     except OSError:
@@ -220,6 +262,54 @@ def redirect_safety_check():
         target.shutdown()
         target.server_close()
         target_thread.join(timeout=2)
+
+
+def non_object_json_check():
+    bodies = [b"[]", b"null", b'"ok"', b"123"]
+    shapes = ["array", "null", "string", "number"]
+
+    class ShapeHandler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            index = int(self.path.rsplit("/", 1)[-1])
+            body = bodies[index]
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, _format, *_args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), ShapeHandler)
+    server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+    server_thread.start()
+    try:
+        results, recorded_failures, output = capture_expected_failures(
+            lambda: [
+                req(
+                    "GET",
+                    "/shape/{}".format(index),
+                    FIXTURE_TOKEN,
+                    base="http://127.0.0.1:{}".format(server.server_port),
+                )
+                for index in range(len(bodies))
+            ]
+        )
+        if isinstance(results, Exception):
+            return False
+        return (
+            all(status == 200 and body == "" for status, _, body in results)
+            and recorded_failures == ["API response"] * len(bodies)
+            and all(
+                f"response JSON shape {shape}; expected object (HTTP status 200)" in output
+                for shape in shapes
+            )
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+        server_thread.join(timeout=2)
 
 
 def probe_safety_checks():
@@ -250,8 +340,8 @@ def probe_safety_checks():
     )
     check(
         "malformed IPv6 base is refused without a traceback",
-        not is_fixture_probe("https://[")
-        and base_url_error("https://[", False) == "the base URL is invalid",
+        not is_fixture_probe("https://[::")
+        and base_url_error("https://[::", False) == "the base URL is invalid",
     )
     check(
         "raw request target preserves HTTPS and path prefix",
@@ -283,17 +373,23 @@ def probe_safety_checks():
     )
     if FIXTURE_PROBE:
         check(
-            "HTML redirect is reported by status without forwarding the token",
+            "HTML redirect uses the real probe path and reports status without forwarding the token",
             redirect_safety_check(),
         )
+        check(
+            "malformed redirect location fails cleanly without forwarding the token",
+            redirect_safety_check(malformed_location=True),
+        )
+        check("valid non-object JSON shapes fail cleanly before caller decoding",
+              non_object_json_check())
     else:
         print("SKIP  fixture-only authenticated redirect check")
 
 
-def req(method, path, token=None, body=None, headers=None):
-    base = BASE
+def req(method, path, token=None, body=None, headers=None, base=None):
+    request_base = BASE if base is None else base
     status, response_headers, body_text = request_at_base(
-        method, path, token, body, headers, base)
+        method, path, token, body, headers, request_base)
     return (
         status,
         response_headers,
@@ -302,6 +398,15 @@ def req(method, path, token=None, body=None, headers=None):
 
 
 class RefuseRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def _refuse_redirect(self, req, fp, code, msg, headers):
+        raise urllib.error.HTTPError(req.full_url, code, msg, headers, fp)
+
+    http_error_301 = _refuse_redirect
+    http_error_302 = _refuse_redirect
+    http_error_303 = _refuse_redirect
+    http_error_307 = _refuse_redirect
+    http_error_308 = _refuse_redirect
+
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
 
