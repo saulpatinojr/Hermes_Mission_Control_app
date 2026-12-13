@@ -1116,6 +1116,8 @@ ROUTE_UNKNOWN = "unknown"
 
 _EXACT_ROUTE_CLASSES = {
     ("GET", "/api/health"): ROUTE_PUBLIC,
+    ("POST", "/api/pairing/claim"): ROUTE_PUBLIC,
+    ("POST", "/api/pairing/collect"): ROUTE_PUBLIC,
     ("GET", "/api/spine/snapshot"): ROUTE_READ,
     ("GET", "/api/spine/events"): ROUTE_READ,
     ("GET", "/api/spine/stream"): ROUTE_READ,
@@ -1164,6 +1166,76 @@ def classify_route(method, path):
 
 
 LAST_SEEN_TIMEOUT_SECONDS = 0.25
+MAX_PAIRING_BODY_BYTES = 2048
+_PAIRING_CLAIM_KEYS = frozenset(("pairing_id", "code", "device_label"))
+_PAIRING_COLLECT_KEYS = frozenset(("pairing_id", "claim_secret"))
+PAIRING_RATE_MAX_SOURCES = 256
+
+
+class _PairingRateLimiter:
+    """Bounded in-memory sliding-window rate limiter for pairing routes.
+
+    Tracks only monotonic timestamps per source address and globally —
+    never codes, claim secrets, credentials, or pairing ids.
+    """
+
+    def __init__(self, window_seconds, per_source, global_limit,
+                 max_sources=PAIRING_RATE_MAX_SOURCES, clock=None):
+        self._window = float(window_seconds)
+        self._per_source = int(per_source)
+        self._global_limit = int(global_limit)
+        self._max_sources = int(max_sources)
+        self._clock = clock or time.monotonic
+        self._lock = threading.Lock()
+        self._global = _deque()
+        self._by_source = {}
+
+    def _prune(self, dq, cutoff):
+        while dq and dq[0] <= cutoff:
+            dq.popleft()
+
+    def allow(self, source):
+        """Return (allowed, retry_after_seconds)."""
+        now = float(self._clock())
+        cutoff = now - self._window
+        with self._lock:
+            self._prune(self._global, cutoff)
+            if len(self._global) >= self._global_limit:
+                retry = max(1, int(self._window - (now - self._global[0])) + 1)
+                return False, retry
+            bucket = self._by_source.get(source)
+            if bucket is not None:
+                self._prune(bucket, cutoff)
+                if not bucket:
+                    del self._by_source[source]
+                    bucket = None
+            if bucket is not None and len(bucket) >= self._per_source:
+                retry = max(1, int(self._window - (now - bucket[0])) + 1)
+                return False, retry
+            if bucket is None:
+                if len(self._by_source) >= self._max_sources:
+                    stale = [k for k, dq in self._by_source.items()
+                             if not dq or dq[-1] <= cutoff]
+                    for k in stale:
+                        del self._by_source[k]
+                if len(self._by_source) >= self._max_sources:
+                    oldest = min(self._by_source,
+                                 key=lambda k: self._by_source[k][-1])
+                    del self._by_source[oldest]
+                bucket = _deque()
+                self._by_source[source] = bucket
+            bucket.append(now)
+            self._global.append(now)
+            return True, 0
+
+
+def _no_duplicate_json_keys(pairs):
+    out = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError("duplicate key")
+        out[key] = value
+    return out
 
 
 def _lookup_device_credential(presented):
@@ -1222,6 +1294,14 @@ SPINE_HEARTBEAT_SECONDS = _spine_env_float(
 SPINE_MAX_STREAMS = _spine_env_int("BRIDGE_SPINE_MAX_STREAMS", 16, 1, 128)
 DEVICE_STREAM_RECHECK_SECONDS = _spine_env_float(
     "BRIDGE_DEVICE_STREAM_RECHECK_SECONDS", 2.0, 0.05, 30.0)
+PAIRING_RATE_WINDOW_SECONDS = _spine_env_float(
+    "BRIDGE_PAIRING_RATE_WINDOW_SECONDS", 60.0, 0.1, 3600.0)
+PAIRING_RATE_PER_SOURCE = _spine_env_int(
+    "BRIDGE_PAIRING_RATE_PER_SOURCE", 20, 1, 1000)
+PAIRING_RATE_GLOBAL = _spine_env_int(
+    "BRIDGE_PAIRING_RATE_GLOBAL", 60, 1, 5000)
+PAIRING_LIMITER = _PairingRateLimiter(
+    PAIRING_RATE_WINDOW_SECONDS, PAIRING_RATE_PER_SOURCE, PAIRING_RATE_GLOBAL)
 
 _SPINE_SELECT = (
     "SELECT e.*, t.id AS _t_id, t.title AS _t_title,"
@@ -1953,12 +2033,14 @@ class H(BaseHTTPRequestHandler):
             self._json({"ok": False, "error": "unauthorized"}, 401)
             return False
         return True
-    def _json(self, obj, code=200):
+    def _json(self, obj, code=200, extra_headers=None):
         body = json.dumps(obj).encode()
         self.send_response(code)
         self._cors()
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
+        for name, value in (extra_headers or ()):
+            self.send_header(name, value)
         self.end_headers()
         self.wfile.write(body)
     def _spine(self, u, q, device_id=None):
@@ -2421,8 +2503,122 @@ class H(BaseHTTPRequestHandler):
                             "the stop did not hold")
             return self._json({"ok": False, "task_id": task_id, "stop": ev})
         return self._json({"ok": True, "task_id": task_id, "stop": ev})
+    def _read_pairing_json(self):
+        """Strict JSON object reader for /api/pairing/* routes.
+
+        Requires application/json, an explicit bounded Content-Length
+        (1..MAX_PAIRING_BODY_BYTES), no Transfer-Encoding, and no
+        duplicate JSON keys. Returns None on any violation.
+        """
+        if self.headers.get("Transfer-Encoding") is not None:
+            return None
+        if self.headers.get_content_type() != "application/json":
+            return None
+        try:
+            length = int(self.headers.get("Content-Length") or "")
+        except ValueError:
+            return None
+        if length < 1 or length > MAX_PAIRING_BODY_BYTES:
+            return None
+        raw = self.rfile.read(length)
+        if len(raw) != length:
+            return None
+        try:
+            body = json.loads(
+                raw.decode("utf-8"),
+                object_pairs_hook=_no_duplicate_json_keys)
+        except (ValueError, UnicodeDecodeError, RecursionError):
+            return None
+        return body if isinstance(body, dict) else None
+    def _pairing_json(self, obj, code=200, extra_headers=None):
+        headers = [("Cache-Control", "no-store")]
+        if extra_headers:
+            headers.extend(extra_headers)
+        return self._json(obj, code, extra_headers=headers)
+    def _pairing_preflight(self, u):
+        """Apply rate limit and reject any query string on pairing routes."""
+        source = self.client_address[0] if self.client_address else "unknown"
+        allowed, retry_after = PAIRING_LIMITER.allow(source)
+        if not allowed:
+            self._pairing_json(
+                {"ok": False, "error": "too many pairing requests"},
+                429,
+                extra_headers=[("Retry-After", str(retry_after))])
+            return False
+        if u.query or "?" in self.path:
+            self._pairing_json(
+                {"ok": False,
+                 "error": "pairing routes do not accept query parameters"},
+                400)
+            return False
+        return True
+    def _pairing_claim(self, u):
+        if not self._pairing_preflight(u):
+            return
+        body = self._read_pairing_json()
+        if (body is None or set(body) != _PAIRING_CLAIM_KEYS
+                or not all(isinstance(body[k], str) for k in _PAIRING_CLAIM_KEYS)):
+            return self._pairing_json(
+                {"ok": False, "error": "invalid request body"}, 400)
+        if _pairing is None or not PAIRING_DB:
+            return self._pairing_json(
+                {"ok": False, "error": "pairing claim refused"}, 401)
+        try:
+            store = _pairing.PairingStore.open_existing(PAIRING_DB)
+        except (ValueError, sqlite3.Error, OSError):
+            return self._pairing_json(
+                {"ok": False, "error": "pairing claim refused"}, 401)
+        try:
+            claim = store.claim(
+                body["pairing_id"], body["code"], body["device_label"])
+        except ValueError:
+            return self._pairing_json(
+                {"ok": False, "error": "invalid request body"}, 400)
+        except (sqlite3.Error, OSError):
+            return self._pairing_json(
+                {"ok": False, "error": "pairing claim refused"}, 401)
+        if claim is None:
+            return self._pairing_json(
+                {"ok": False, "error": "pairing claim refused"}, 401)
+        return self._pairing_json({
+            "ok": True,
+            "pairing_id": claim.pairing_id,
+            "claim_secret": claim.claim_secret.reveal(),
+            "state": _pairing.STATE_CLAIMED,
+        })
+    def _pairing_collect(self, u):
+        if not self._pairing_preflight(u):
+            return
+        body = self._read_pairing_json()
+        if (body is None or set(body) != _PAIRING_COLLECT_KEYS
+                or not all(isinstance(body[k], str) for k in _PAIRING_COLLECT_KEYS)):
+            return self._pairing_json(
+                {"ok": False, "error": "invalid request body"}, 400)
+        if _pairing is None or not PAIRING_DB:
+            return self._pairing_json(
+                {"ok": False, "error": "pairing collect refused"}, 401)
+        try:
+            store = _pairing.PairingStore.open_existing(PAIRING_DB)
+            collected = store.collect(body["pairing_id"], body["claim_secret"])
+        except (ValueError, sqlite3.Error, OSError):
+            return self._pairing_json(
+                {"ok": False, "error": "pairing collect refused"}, 401)
+        if collected is None:
+            return self._pairing_json(
+                {"ok": False, "error": "pairing collect refused"}, 401)
+        return self._pairing_json({
+            "ok": True,
+            "device_id": collected.device_id,
+            "credential": collected.credential.reveal(),
+            "label": collected.label,
+            "scope": collected.scope,
+        })
     def do_POST(self):
         u = urlparse(self.path); q = parse_qs(u.query)
+        if u.path == "/api/pairing/claim":
+            return self._pairing_claim(u)
+        if u.path == "/api/pairing/collect":
+            return self._pairing_collect(u)
         if self._has_device_credential():
             if self._authorize_device("POST", u) is None:
                 return

@@ -1211,13 +1211,14 @@ class PairingProbe(unittest.TestCase):
 
     # -- boundary with the running bridge --------------------------------
 
-    def test_bridge_exposes_no_pairing_routes_or_payloads(self):
+    def test_bridge_exposes_only_claim_and_collect_and_no_host_actions(self):
         with open(os.path.join(HERE, "bridge.py"), encoding="utf-8") as handle:
             source = handle.read()
-        self.assertFalse("/api/pair" in source)
         self.assertFalse("mc-pair" in source)
         self.assertFalse("PairingStore(" in source)
-        for name in ("create_offer", "claim(", "approve(", "reject(", "collect("):
+        for name in ("create_offer", "approve(", "reject(",
+                     "/api/pairing/offer", "/api/pairing/approve",
+                     "/api/pairing/reject"):
             self.assertFalse(name in source)
 
 

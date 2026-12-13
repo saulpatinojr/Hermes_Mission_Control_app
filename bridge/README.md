@@ -61,15 +61,59 @@ bridge-owned push database, in a separate table from browser subscriptions and
 the kanban database. The route never logs the device token. It stores
 preferences only; it does not send notifications.
 
-### Pairing core and device credentials
+### Pairing core, device credentials, and claim/collect routes
 
 `pairing.py` holds the pairing store, state machine, and payload format.
-`bridge.py` reads an existing pairing store through
+`bridge.py` opens an existing pairing store through
 `PairingStore.open_existing` to authenticate `X-Device-Credential`
-requests; it adds no pairing routes, host CLI, QR rendering, or app
-behaviour, and leaves legacy token handling unchanged. Its fixture tests
-are `python3 bridge/pairing_probe.py` and
-`python3 bridge/device_auth_probe.py`; `run_fixture_probe.py` runs both.
+requests and to serve the two network pairing routes below. Initiation
+(creating an offer) and approval or rejection stay host-side; the bridge
+exposes no offer, approve, reject, CLI, QR, or app routes, and leaves
+legacy token handling unchanged. Its fixture tests are
+`python3 bridge/pairing_probe.py`, `python3 bridge/device_auth_probe.py`,
+and `python3 bridge/pairing_routes_probe.py`; `run_fixture_probe.py` runs
+all three.
+
+Network pairing routes (frozen contract):
+
+- **`POST /api/pairing/claim`** — unauthenticated `application/json` body
+  (at most 2,048 bytes, no `Transfer-Encoding`, no duplicate JSON keys, no
+  query parameters) with exact string fields `pairing_id`, `code`, and
+  `device_label`. Runs the atomic `offered -> claimed` transition via
+  `PairingStore.claim` (at most one winner under racing claims). On success
+  returns `200` with `Cache-Control: no-store` and
+  `{"ok": true, "pairing_id": "...", "claim_secret": "...", "state": "claimed"}`.
+  No device credential or scope is returned. The pairing core does not
+  generate a confirmation phrase or number, so none is returned here.
+- **`POST /api/pairing/collect`** — unauthenticated `application/json` body
+  (same 2,048-byte and framing rules, no query parameters) with exact
+  string fields `pairing_id` and `claim_secret`. Runs the atomic one-time
+  `approved -> collected` transition via `PairingStore.collect`, minting
+  the 256-bit per-device credential in the same transaction and storing
+  only its hash. On success returns `200` with `Cache-Control: no-store`
+  and `{"ok": true, "device_id": "...", "credential": "...", "label": "...", "scope": "..."}`.
+  A lost or repeated collect fails generically.
+- **Generic refusals and availability:** structural body/framing errors and
+  any query string return `400`. Refused claims and collects (wrong id or
+  code, wrong claim secret, unapproved, rejected, expired, replayed, or
+  unavailable/missing/corrupt store or missing `pairing.py`) return a
+  generic `401` (`"pairing claim refused"` or `"pairing collect refused"`)
+  with `Cache-Control: no-store`, without revealing which condition failed
+  and without ever creating a store implicitly. Legacy or device auth
+  headers never bypass pairing checks. Secrets and their lengths are never
+  logged or echoed.
+- **Rate limiting:** both pairing routes share a bounded in-memory
+  sliding-window limiter storing only monotonic timestamps (capped at 256
+  source addresses; never stores codes, claim secrets, credentials, or
+  pairing ids). Defaults are **20 requests per 60 s per source** and **60
+  requests per 60 s globally** (configurable via
+  `BRIDGE_PAIRING_RATE_WINDOW_SECONDS`, `BRIDGE_PAIRING_RATE_PER_SOURCE`,
+  and `BRIDGE_PAIRING_RATE_GLOBAL`). Because Tailscale Serve proxies
+  remote devices over loopback (`127.0.0.1`), multiple clients or retries
+  share one source address; 20/60 s per source leaves comfortable room for
+  a legitimate claim plus collect polling while bounding abuse. Exceeding
+  the limit returns `429 {"ok": false, "error": "too many pairing requests"}`
+  with `Retry-After` and `Cache-Control: no-store`.
 
 How a pairing moves, in plain words:
 
@@ -283,7 +327,7 @@ design.
 | `BRIDGE_TOKEN` | Shared bridge token. Supplied to the process through the environment (the launcher reads it from the user environment); never committed. |
 | `BRIDGE_TAILNET_IP` | The host's tailnet address to bind in addition to loopback. When unset, the bridge binds loopback only. |
 | `BRIDGE_DB` | Full path to the kanban database. Defaults to `%LOCALAPPDATA%\hermes\kanban.db`; the override exists for testing against fixture databases. |
-| `BRIDGE_PAIRING_DB` | Optional path to an existing pairing store for `X-Device-Credential` auth. Unset, absent, unreadable, or corrupt stores fail device auth closed (`401`) without creating a file. |
+| `BRIDGE_PAIRING_DB` | Optional path to an existing pairing store for `X-Device-Credential` auth and `/api/pairing/{claim,collect}`. Unset, absent, unreadable, or corrupt stores fail closed (`401`) without creating a file. |
 | `BRIDGE_EXTRA_ROOTS` | Extra allowed roots for the outputs content route (path-separator separated), beyond the kanban store's own workspace/log/attachment roots and each task's recorded workspace. Defaults to the agent work areas (the team tree under the user profile) when unset. The profile root itself is never a root, and the never-served set is still refused inside every root. |
 
 The bridge reads its port from `BRIDGE_PORT`. Non-numeric text silently

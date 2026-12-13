@@ -595,7 +595,13 @@ def main():
             [sys.executable, "-B", os.path.join(HERE, "device_auth_probe.py")],
             timeout=120,
         )
-        return device_auth_probe.returncode
+        if device_auth_probe.returncode != 0:
+            return device_auth_probe.returncode
+        pairing_routes_probe = subprocess.run(
+            [sys.executable, "-B", os.path.join(HERE, "pairing_routes_probe.py")],
+            timeout=120,
+        )
+        return pairing_routes_probe.returncode
     finally:
         empty_bridge.terminate()
         try:
