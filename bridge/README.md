@@ -61,13 +61,15 @@ bridge-owned push database, in a separate table from browser subscriptions and
 the kanban database. The route never logs the device token. It stores
 preferences only; it does not send notifications.
 
-### Pairing core (not wired in)
+### Pairing core and device credentials
 
-`pairing.py` holds the pairing store, state machine, and payload format that
-a later step will connect. The bridge does not import it, and it adds no
-route, command, QR code, or app behaviour. Nothing here changes how the
-bridge checks its token today. Its fixture tests are
-`python3 bridge/pairing_probe.py`; `run_fixture_probe.py` also runs them.
+`pairing.py` holds the pairing store, state machine, and payload format.
+`bridge.py` reads an existing pairing store through
+`PairingStore.open_existing` to authenticate `X-Device-Credential`
+requests; it adds no pairing routes, host CLI, QR rendering, or app
+behaviour, and leaves legacy token handling unchanged. Its fixture tests
+are `python3 bridge/pairing_probe.py` and
+`python3 bridge/device_auth_probe.py`; `run_fixture_probe.py` runs both.
 
 How a pairing moves, in plain words:
 
@@ -90,9 +92,10 @@ How a pairing moves, in plain words:
    non-address, is refused. A host name whose last part is a number or a
    `0x` hex number (which some readers treat as an address) is refused.
    Each path segment must use standard URL path characters or valid
-   two-digit `%` escapes; empty segments, `.` and `..` segments (plain or
-   escaped), and escapes for control characters, `/`, `\`, or non-ASCII
-   bytes are refused. Labels must be plain
+   two-digit `%` escapes; empty segments (other than a single trailing
+   slash), `.` and `..` segments (plain or escaped), and escapes for
+   control characters, `/`, `\`, or non-ASCII bytes are refused. Labels
+   must be plain
    text: no control characters, invisible formatting or direction marks,
    line separators, or broken characters. The expiry must be a positive
    whole number no larger than 2^53 − 1.
@@ -194,7 +197,29 @@ replay state to the kanban database.
   routes stay header-only and reject URL tokens.
 - A bad token keeps the existing `401 {"ok": false, "error": "unauthorized"}`
   response. Logs may show only token lengths, never token values.
-- `GET /api/health` remains public.
+- **Device credentials (`X-Device-Credential`):** when `X-Device-Credential`
+  is sent, it governs the request with no fallback to the legacy token, and
+  any `token`, `credential`, or `device_credential` query parameter is
+  refused with `400`. A device credential sent only in a query parameter
+  never authenticates. Device credentials and their lengths are never logged
+  or echoed.
+- **Device store (`BRIDGE_PAIRING_DB`):** the bridge only checks device
+  credentials against the file named by `BRIDGE_PAIRING_DB`, opened in
+  existing-file mode so no request can create a store implicitly. If the
+  setting is unset or the file is absent, unreadable, or corrupt, device
+  auth fails closed with `401` while legacy auth and `GET /api/health` keep
+  working.
+- **Device scopes and route classes:** unknown, malformed, or revoked
+  devices get `401`. Active `read` devices can call read routes and get
+  `403` on control routes; active `controls` devices can call read and
+  control routes. The HTML page (`GET /`) and push routes remain
+  legacy-only (`403` for devices), and unknown routes or methods fail closed
+  (`403`) before any handler runs.
+- **Last-seen tracking:** authorized active device requests update
+  `last_seen_at` on a best-effort basis; if the store cannot be written
+  (for example, a read-only file), the valid request is still served and no
+  credential is logged or echoed.
+- `GET /api/health` and `OPTIONS` remain public.
 
 ## Request body limit
 
@@ -210,7 +235,7 @@ its usual field checks.
 Every response carries:
 
 - `Access-Control-Allow-Origin: *`
-- `Access-Control-Allow-Headers: X-Bridge-Token, Content-Type`
+- `Access-Control-Allow-Headers: X-Bridge-Token, X-Device-Credential, Content-Type, Last-Event-ID, Idempotency-Key`
 - `Access-Control-Allow-Methods: GET, POST, OPTIONS`
 - `Access-Control-Max-Age: 86400`
 
@@ -246,6 +271,7 @@ design.
 | `BRIDGE_TOKEN` | Shared bridge token. Supplied to the process through the environment (the launcher reads it from the user environment); never committed. |
 | `BRIDGE_TAILNET_IP` | The host's tailnet address to bind in addition to loopback. When unset, the bridge binds loopback only. |
 | `BRIDGE_DB` | Full path to the kanban database. Defaults to `%LOCALAPPDATA%\hermes\kanban.db`; the override exists for testing against fixture databases. |
+| `BRIDGE_PAIRING_DB` | Optional path to an existing pairing store for `X-Device-Credential` auth. Unset, absent, unreadable, or corrupt stores fail device auth closed (`401`) without creating a file. |
 | `BRIDGE_EXTRA_ROOTS` | Extra allowed roots for the outputs content route (path-separator separated), beyond the kanban store's own workspace/log/attachment roots and each task's recorded workspace. Defaults to the agent work areas (the team tree under the user profile) when unset. The profile root itself is never a root, and the never-served set is still refused inside every root. |
 
 The bridge reads its port from `BRIDGE_PORT`. Non-numeric text silently

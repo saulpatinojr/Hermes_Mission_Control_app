@@ -5,6 +5,11 @@ from urllib.parse import urlparse, parse_qs, unquote
 HOME = os.path.expandvars(r"%LOCALAPPDATA%\hermes")
 DB = os.environ.get("BRIDGE_DB", "").strip() or os.path.join(HOME, "kanban.db")
 TOKEN = os.environ.get("BRIDGE_TOKEN", "")
+PAIRING_DB = os.environ.get("BRIDGE_PAIRING_DB", "").strip()
+try:
+    import pairing as _pairing
+except ImportError:
+    from . import pairing as _pairing
 # 1 MiB leaves ample room for long task/comment text and JSON overhead while
 # keeping ordinary write requests far below an unbounded read.
 MAX_JSON_BODY_BYTES = 1_048_576
@@ -1096,6 +1101,90 @@ def _token_matches(got):
     except UnicodeEncodeError:
         return False
 
+
+# -- Device-credential authorization (A2) --------------------------------
+# Every route is classified explicitly; anything not listed fails closed
+# for device credentials so new or unknown routes never leak handler work.
+ROUTE_PUBLIC = "public"
+ROUTE_READ = "read"
+ROUTE_CONTROLS = "controls"
+ROUTE_LEGACY_ONLY = "legacy_only"
+ROUTE_UNKNOWN = "unknown"
+
+_EXACT_ROUTE_CLASSES = {
+    ("GET", "/api/health"): ROUTE_PUBLIC,
+    ("GET", "/api/spine/snapshot"): ROUTE_READ,
+    ("GET", "/api/spine/events"): ROUTE_READ,
+    ("GET", "/api/spine/stream"): ROUTE_READ,
+    ("GET", "/api/pressure"): ROUTE_READ,
+    ("GET", "/api/addons"): ROUTE_READ,
+    ("GET", "/api/board"): ROUTE_READ,
+    ("GET", "/api/agents"): ROUTE_READ,
+    ("GET", "/api/events"): ROUTE_READ,
+    ("GET", "/api/outputs"): ROUTE_READ,
+    ("GET", "/"): ROUTE_LEGACY_ONLY,
+    ("GET", "/api/push/key"): ROUTE_LEGACY_ONLY,
+    ("GET", "/api/push/status"): ROUTE_LEGACY_ONLY,
+    ("POST", "/api/dispatch"): ROUTE_CONTROLS,
+    ("POST", "/api/tasks"): ROUTE_CONTROLS,
+    ("POST", "/api/push/subscribe"): ROUTE_LEGACY_ONLY,
+    ("POST", "/api/push/unsubscribe"): ROUTE_LEGACY_ONLY,
+    ("PUT", "/api/push/subscription"): ROUTE_LEGACY_ONLY,
+    ("DELETE", "/api/push/subscription"): ROUTE_LEGACY_ONLY,
+}
+_TASK_READ_PATTERNS = (
+    re.compile(r"\A/api/task/[^/]+\Z"),
+    re.compile(r"\A/api/task/[^/]+/(?:runs|events|comments|outputs)\Z"),
+    re.compile(r"\A/api/task/[^/]+/outputs/[^/]+\Z"),
+    re.compile(r"\A/api/task/[^/]+/outputs/[^/]+/provenance\Z"),
+)
+_TASK_CONTROLS_RE = re.compile(
+    r"\A/api/tasks/[^/]+/(?:comment|block|unblock|assign|archive|stop)\Z")
+_DEVICE_QUERY_PARAMS = frozenset(("token", "credential", "device_credential"))
+
+
+def classify_route(method, path):
+    """Classify ``(method, path)`` for device authorization (default deny)."""
+    if method == "OPTIONS":
+        return ROUTE_PUBLIC
+    exact = _EXACT_ROUTE_CLASSES.get((method, path))
+    if exact is not None:
+        return exact
+    if method == "GET" and path.startswith("/api/task/"):
+        for pattern in _TASK_READ_PATTERNS:
+            if pattern.match(path):
+                return ROUTE_READ
+        return ROUTE_UNKNOWN
+    if method == "POST" and _TASK_CONTROLS_RE.match(path):
+        return ROUTE_CONTROLS
+    return ROUTE_UNKNOWN
+
+
+def _lookup_device_credential(presented):
+    """Look up a device credential without ever creating a pairing store.
+
+    Any unset, absent, unreadable, or corrupt store fails closed as
+    ("unknown", None). Credentials are never logged or echoed.
+    """
+    if not PAIRING_DB:
+        return None, _pairing.DEVICE_UNKNOWN, None
+    try:
+        store = _pairing.PairingStore.open_existing(PAIRING_DB)
+        status, record = store.lookup_credential(presented)
+    except (ValueError, sqlite3.Error, OSError):
+        return None, _pairing.DEVICE_UNKNOWN, None
+    return store, status, record
+
+
+def _touch_device_best_effort(store, device_id):
+    """Update last-seen for an active device without failing the request."""
+    if store is None:
+        return
+    try:
+        store.touch_device(device_id)
+    except (ValueError, sqlite3.Error, OSError):
+        print("PAIRING last_seen update failed", flush=True)
+
 def _spine_env_int(name, default, lo, hi):
     try:
         return max(lo, min(hi, int(os.environ.get(name, "").strip() or default)))
@@ -1773,7 +1862,7 @@ class H(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header(
             "Access-Control-Allow-Headers",
-            "X-Bridge-Token, Content-Type, Last-Event-ID, Idempotency-Key")
+            "X-Bridge-Token, X-Device-Credential, Content-Type, Last-Event-ID, Idempotency-Key")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Max-Age", "86400")
     def do_OPTIONS(self):
@@ -1781,6 +1870,46 @@ class H(BaseHTTPRequestHandler):
         self._cors()
         self.send_header("Content-Length", "0")
         self.end_headers()
+    def _device_credential_headers(self):
+        return self.headers.get_all("X-Device-Credential") or []
+    def _has_device_credential(self):
+        return bool(self._device_credential_headers())
+    def _authorize_device(self, method, u):
+        """Authorize a request carrying X-Device-Credential.
+
+        When the header is present it governs: never falls back to legacy
+        auth, and refuses requests that also put a token or credential in
+        the query string. Credentials and their lengths are never logged
+        or echoed.
+        """
+        raw_q = parse_qs(u.query, keep_blank_values=True)
+        if any(k in raw_q for k in _DEVICE_QUERY_PARAMS):
+            self._json(
+                {"ok": False,
+                 "error": "device credentials belong in the "
+                          "X-Device-Credential header, never in the URL"},
+                400)
+            return False
+        headers = self._device_credential_headers()
+        if len(headers) != 1:
+            self._json({"ok": False, "error": "unauthorized"}, 401)
+            return False
+        store, status, record = _lookup_device_credential(headers[0])
+        if status != _pairing.DEVICE_ACTIVE or record is None:
+            self._json({"ok": False, "error": "unauthorized"}, 401)
+            return False
+        route_class = classify_route(method, u.path)
+        if route_class == ROUTE_READ:
+            allowed = record.scope in (_pairing.SCOPE_READ, _pairing.SCOPE_CONTROLS)
+        elif route_class == ROUTE_CONTROLS:
+            allowed = record.scope == _pairing.SCOPE_CONTROLS
+        else:
+            allowed = False
+        if not allowed:
+            self._json({"ok": False, "error": "forbidden"}, 403)
+            return False
+        _touch_device_best_effort(store, record.device_id)
+        return True
     def _auth(self, q):
         got = q.get("token", [""])[0] or self.headers.get("X-Bridge-Token") or ""
         ok = _token_matches(got)
@@ -1807,19 +1936,20 @@ class H(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
-    def _spine(self, u, q):
+    def _spine(self, u, q, device_authed=False):
         """Argon Phase 0 event spine routes. Header-only auth, on
         purpose: a stream URL is long-lived and gets logged, cached and
         copied, so the bridge token never travels in one. The older
         routes keep their existing auth forms unchanged."""
-        if "token" in q:
-            return self._json(
-                {"ok": False,
-                 "error": "spine routes take the token in the "
-                          "X-Bridge-Token header, never in the URL"}, 400)
-        got = self.headers.get("X-Bridge-Token") or ""
-        if not _token_matches(got):
-            return self._json({"ok": False, "error": "unauthorized"}, 401)
+        if not device_authed:
+            if "token" in q:
+                return self._json(
+                    {"ok": False,
+                     "error": "spine routes take the token in the "
+                              "X-Bridge-Token header, never in the URL"}, 400)
+            got = self.headers.get("X-Bridge-Token") or ""
+            if not _token_matches(got):
+                return self._json({"ok": False, "error": "unauthorized"}, 401)
         SPINE.ensure_started()
         SPINE.poll_once()
         if not SPINE.loaded:
@@ -1934,21 +2064,27 @@ class H(BaseHTTPRequestHandler):
         if u.path == "/api/health":
             b = board()
             return self._json(health_payload(b["counts"]))
+        device_authed = False
+        if self._has_device_credential():
+            if not self._authorize_device("GET", u):
+                return
+            device_authed = True
         if u.path.startswith("/api/spine/"):
-            return self._spine(u, q)
+            return self._spine(u, q, device_authed=device_authed)
         if u.path in ("/api/pressure", "/api/addons") or \
                 u.path.endswith("/provenance"):
-            # Argon 1/2 routes: header-only, like the spine.
-            if "token" in q:
-                return self._json(
-                    {"ok": False,
-                     "error": "this route takes the token in the "
-                              "X-Bridge-Token header, never in the URL"},
-                    400)
-            got = self.headers.get("X-Bridge-Token") or ""
-            if not _token_matches(got):
-                return self._json({"ok": False, "error": "unauthorized"},
-                                  401)
+            if not device_authed:
+                # Argon 1/2 routes: header-only, like the spine.
+                if "token" in q:
+                    return self._json(
+                        {"ok": False,
+                         "error": "this route takes the token in the "
+                                  "X-Bridge-Token header, never in the URL"},
+                        400)
+                got = self.headers.get("X-Bridge-Token") or ""
+                if not _token_matches(got):
+                    return self._json({"ok": False, "error": "unauthorized"},
+                                      401)
             if u.path == "/api/pressure":
                 return self._json({"ok": True, **pressure()})
             if u.path == "/api/addons":
@@ -1960,7 +2096,7 @@ class H(BaseHTTPRequestHandler):
                     parts[2], unquote(parts[4]))
                 return self._json(payload, code)
             return self._json({"ok": False, "error": "not found"}, 404)
-        if not self._auth(q):
+        if not device_authed and not self._auth(q):
             return self._json({"ok": False, "error": "unauthorized"}, 401)
         if u.path == "/":
             body = PAGE.replace("__ENV_LABEL__", env_label_html()).encode()
@@ -2248,7 +2384,10 @@ class H(BaseHTTPRequestHandler):
         return self._json({"ok": True, "task_id": task_id, "stop": ev})
     def do_POST(self):
         u = urlparse(self.path); q = parse_qs(u.query)
-        if not self._auth(q):
+        if self._has_device_credential():
+            if not self._authorize_device("POST", u):
+                return
+        elif not self._auth(q):
             return self._json({"ok": False, "error": "unauthorized"}, 401)
         if u.path == "/api/dispatch":
             key, error = dispatch_idempotency_key(self.headers)
@@ -2278,7 +2417,10 @@ class H(BaseHTTPRequestHandler):
                 self._json({"ok": False, "error": "not found"}, 404)
     def do_PUT(self):
         u = urlparse(self.path); q = parse_qs(u.query, keep_blank_values=True)
-        if not self._native_push_auth(q):
+        if self._has_device_credential():
+            if not self._authorize_device("PUT", u):
+                return
+        elif not self._native_push_auth(q):
             return
         if u.path != "/api/push/subscription":
             return self._json({"ok": False, "error": "not found"}, 404)
@@ -2292,7 +2434,10 @@ class H(BaseHTTPRequestHandler):
         return self._json({"registered": True})
     def do_DELETE(self):
         u = urlparse(self.path); q = parse_qs(u.query, keep_blank_values=True)
-        if not self._native_push_auth(q):
+        if self._has_device_credential():
+            if not self._authorize_device("DELETE", u):
+                return
+        elif not self._native_push_auth(q):
             return
         if u.path != "/api/push/subscription":
             return self._json({"ok": False, "error": "not found"}, 404)

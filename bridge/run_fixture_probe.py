@@ -584,13 +584,18 @@ def main():
         )
         if doctor_probe.returncode != 0:
             return doctor_probe.returncode
-        # Unwired pairing core: in-process fixture tests only; the
-        # bridge above never imports it.
+        # Pairing core and device-credential auth fixture tests.
         pairing_probe = subprocess.run(
             [sys.executable, "-B", os.path.join(HERE, "pairing_probe.py")],
             timeout=120,
         )
-        return pairing_probe.returncode
+        if pairing_probe.returncode != 0:
+            return pairing_probe.returncode
+        device_auth_probe = subprocess.run(
+            [sys.executable, "-B", os.path.join(HERE, "device_auth_probe.py")],
+            timeout=120,
+        )
+        return device_auth_probe.returncode
     finally:
         empty_bridge.terminate()
         try:

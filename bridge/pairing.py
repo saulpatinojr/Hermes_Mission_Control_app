@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Pairing core for Mission Control (unwired).
+"""Pairing core for Mission Control.
 
-Standard library only. This module is NOT imported by bridge.py and
-exposes no network route, command line, QR rendering, or app behaviour.
-It provides three pieces that later increments can wire up separately:
+Standard library only. ``bridge.py`` uses ``PairingStore.open_existing``
+for device-credential authentication, while pairing routes, host CLI, QR
+rendering, and app behaviour stay separate.
+It provides three pieces:
 
 * ``PairingStore`` - a bridge-owned SQLite store and the pairing state
   machine: offered -> claimed -> approved -> collected, with rejected
@@ -38,6 +39,8 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import os
+from pathlib import Path
 import re
 import secrets
 import sqlite3
@@ -186,7 +189,8 @@ def _token(value):
     without being hashed.
     """
     if isinstance(value, Secret):
-        return value.reveal()
+        raw = getattr(value, "_value", None)
+        return raw if _valid_token_text(raw) else None
     if _valid_token_text(value):
         return value
     return None
@@ -296,10 +300,34 @@ def _clean_label(label):
     return text
 
 
+def _sqlite_uri(path, mode):
+    return Path(os.path.abspath(path)).as_uri() + "?mode=" + mode
+
+
 class PairingStore:
     """Bridge-owned pairing store. ``clock`` is injectable for tests."""
 
     def __init__(self, path, clock=None):
+        self._init_common(path, clock, existing_only=False)
+        conn = self._connect()
+        try:
+            conn.executescript(_SCHEMA)
+        finally:
+            conn.close()
+
+    @classmethod
+    def open_existing(cls, path, clock=None):
+        """Open an existing store without creating a file or schema.
+
+        Uses SQLite URI modes (``mode=ro`` for lookups, ``mode=rw`` for
+        updates) so a missing or concurrently removed file is never
+        implicitly created.
+        """
+        store = cls.__new__(cls)
+        store._init_common(path, clock, existing_only=True)
+        return store
+
+    def _init_common(self, path, clock, existing_only):
         if not isinstance(path, str) or not path.strip():
             raise ValueError("pairing store path is required")
         if path.strip() == ":memory:":
@@ -307,19 +335,29 @@ class PairingStore:
                 "pairing store must be a file; an in-memory store is refused")
         self._path = path
         self._clock = clock or time.time
-        conn = self._connect()
-        try:
-            conn.executescript(_SCHEMA)
-        finally:
-            conn.close()
+        self._existing_only = existing_only
 
     def __repr__(self):
         return "PairingStore(<store>)"
 
     def _connect(self):
-        conn = sqlite3.connect(self._path, timeout=30, isolation_level=None)
+        if self._existing_only:
+            conn = sqlite3.connect(
+                _sqlite_uri(self._path, "rw"),
+                uri=True, timeout=30, isolation_level=None)
+        else:
+            conn = sqlite3.connect(self._path, timeout=30, isolation_level=None)
         conn.row_factory = sqlite3.Row
         return conn
+
+    def _connect_readonly(self):
+        if self._existing_only:
+            conn = sqlite3.connect(
+                _sqlite_uri(self._path, "ro"),
+                uri=True, timeout=30, isolation_level=None)
+            conn.row_factory = sqlite3.Row
+            return conn
+        return self._connect()
 
     def _now(self):
         return float(self._clock())
@@ -565,7 +603,7 @@ class PairingStore:
         """Return a ``DeviceRecord`` (never the credential hash) or None."""
         if not _valid_id(device_id):
             return None
-        conn = self._connect()
+        conn = self._connect_readonly()
         try:
             row = conn.execute(
                 "SELECT device_id, label, scope, created_at, last_seen_at,"
@@ -574,6 +612,20 @@ class PairingStore:
         finally:
             conn.close()
         return None if row is None else self._record(row)
+
+    def touch_device(self, device_id):
+        """Update ``last_seen_at`` for an active device. Returns True if updated."""
+        if not _valid_id(device_id):
+            return False
+
+        def run(conn, now):
+            cur = conn.execute(
+                "UPDATE paired_devices SET last_seen_at = ?"
+                " WHERE device_id = ? AND revoked_at IS NULL",
+                (now, device_id))
+            return cur.rowcount == 1
+
+        return self._write(run)
 
     def lookup_credential(self, credential):
         """Classify a presented credential without enforcing anything.
@@ -587,7 +639,7 @@ class PairingStore:
         if text is None:
             return DEVICE_UNKNOWN, None
         candidate = _hash("credential", text)
-        conn = self._connect()
+        conn = self._connect_readonly()
         try:
             row = conn.execute(
                 "SELECT device_id, credential_hash, label, scope, created_at,"
@@ -604,7 +656,7 @@ class PairingStore:
         """Return the stored state name for a pairing id, or None."""
         if not _valid_id(pairing_id):
             return None
-        conn = self._connect()
+        conn = self._connect_readonly()
         try:
             row = conn.execute(
                 "SELECT state FROM pairing_offers WHERE pairing_id = ?",
@@ -771,8 +823,22 @@ def payload_for_offer(offer, base_url, labels=None):
     """Build a payload for an offer. The caller supplies the HTTPS base URL.
 
     ``labels`` may be omitted (None) for no labels; any other value must
-    be a valid labels object.
+    be a valid labels object. Raised ``PayloadError`` instances carry a
+    fixed message and no traceback frames holding the offer or its code.
     """
+    try:
+        result = _payload_for_offer(offer, base_url, labels)
+    except PayloadError as exc:
+        error = PayloadError(exc.args[0] if exc.args else "payload is refused")
+    else:
+        return result
+    del offer, base_url, labels
+    raise error from None
+
+
+def _payload_for_offer(offer, base_url, labels):
+    if not isinstance(offer, Offer):
+        raise PayloadError("offer is malformed")
     expires_at = offer.expires_at
     if isinstance(expires_at, bool) or not isinstance(expires_at, (int, float)):
         raise PayloadError("expiry is missing or out of range")

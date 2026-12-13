@@ -1108,15 +1108,102 @@ class PairingProbe(unittest.TestCase):
         self.assertTrue(decode_payload(encode_payload(fits)) == fits,
                         "near-limit payload did not round-trip")
 
-    # -- isolation from the running bridge -------------------------------
+    # -- open_existing, touch_device, and A1 P3 follow-ups ---------------
 
-    def test_bridge_does_not_import_pairing_or_expose_a_route(self):
+    def test_open_existing_never_creates_or_modifies_missing_or_corrupt_store(self):
+        for bad in (":memory:", " :memory: ", "", "   ", None, 5):
+            with self.assertRaises(ValueError):
+                PairingStore.open_existing(bad, clock=self.clock)
+        missing = os.path.join(self.tempdir.name, "does-not-exist.sqlite")
+        store = PairingStore.open_existing(missing, clock=self.clock)
+        with self.assertRaises(sqlite3.Error):
+            store.lookup_credential("A" * 22)
+        self.assertFalse(os.path.exists(missing))
+        corrupt = os.path.join(self.tempdir.name, "corrupt.sqlite")
+        with open(corrupt, "wb") as handle:
+            handle.write(b"not a sqlite database")
+        corrupt_store = PairingStore.open_existing(corrupt, clock=self.clock)
+        with self.assertRaises(sqlite3.Error):
+            corrupt_store.lookup_credential("A" * 22)
+        with open(corrupt, "rb") as handle:
+            self.assertEqual(handle.read(), b"not a sqlite database")
+
+    def test_touch_device_updates_active_only_and_handles_readonly_store(self):
+        _, _, collected = self.full_pair()
+        initial = self.store.device(collected.device_id).last_seen_at
+        opened = self.forbid_store_access()
+        try:
+            for bad in BAD_IDS:
+                self.assertFalse(self.store.touch_device(bad))
+            self.assertEqual(opened, [])
+        finally:
+            self.allow_store_access()
+        self.clock.advance(42)
+        existing = PairingStore.open_existing(self.path, clock=self.clock)
+        self.assertTrue(existing.touch_device(collected.device_id))
+        updated = existing.device(collected.device_id).last_seen_at
+        self.assertEqual(updated, initial + 42)
+        # Revoked and unknown devices are not updated.
+        self.store.revoke_device(collected.device_id)
+        self.clock.advance(10)
+        self.assertFalse(existing.touch_device(collected.device_id))
+        self.assertEqual(existing.device(collected.device_id).last_seen_at, updated)
+        self.assertFalse(existing.touch_device("0" * 32))
+        # A read-only store still serves lookup_credential, while touch_device fails.
+        _, _, active = self.full_pair()
+        os.chmod(self.path, 0o444)
+        self.addCleanup(os.chmod, self.path, 0o600)
+        ro_store = PairingStore.open_existing(self.path, clock=self.clock)
+        status, record = ro_store.lookup_credential(active.credential)
+        self.assertEqual(status, "active")
+        self.assertEqual(record.device_id, active.device_id)
+        with self.assertRaises(sqlite3.Error):
+            ro_store.touch_device(active.device_id)
+
+    def test_token_helper_rejects_forged_secret_instances(self):
+        for value in (SURROGATE * 22, "A" * 21, "\u00e9" * 22, None, 5,
+                      "A" * (pairing.MAX_SECRET_CHARS + 1)):
+            forged = object.__new__(Secret)
+            object.__setattr__(forged, "_value", value)
+            self.assertIsNone(pairing._token(forged))
+        empty = object.__new__(Secret)
+        self.assertIsNone(pairing._token(empty))
+        self.assertEqual(pairing._token(Secret("A" * 22)), "A" * 22)
+
+    def test_payload_for_offer_errors_hold_no_offer_frames(self):
+        offer = self.store.create_offer()
+        code_text = offer.code.reveal()
+        for args in ((offer, "https://0x7f000001", {}),
+                     (offer, BASE_URL, []),
+                     (object(), BASE_URL, {}),
+                     (None, BASE_URL, {})):
+            exc = _caught(payload_for_offer, *args)
+            self.assertIs(type(exc), PayloadError)
+            self.assertFalse(code_text in str(exc))
+            self.assertIsNone(exc.__cause__)
+            self.assertIsNone(exc.__context__)
+            frames = list(_frames(exc))
+            names = [f.f_code.co_name for f in frames]
+            self.assertTrue("payload_for_offer" in names)
+            self.assertFalse("_payload_for_offer" in names)
+            self.assertFalse("_check_fields" in names)
+            for frame in frames:
+                if frame.f_code.co_name == "payload_for_offer":
+                    for name in ("offer", "base_url", "labels", "result"):
+                        self.assertFalse(name in frame.f_locals,
+                                         "offer data kept in a traceback frame")
+            del exc, frames
+
+    # -- boundary with the running bridge --------------------------------
+
+    def test_bridge_exposes_no_pairing_routes_or_payloads(self):
         with open(os.path.join(HERE, "bridge.py"), encoding="utf-8") as handle:
             source = handle.read()
-        self.assertFalse(re.search(r"^\s*(import|from)\s+pairing\b", source, re.M))
-        self.assertFalse(re.search(r"\bpairing\b", source))
         self.assertFalse("/api/pair" in source)
         self.assertFalse("mc-pair" in source)
+        self.assertFalse("PairingStore(" in source)
+        for name in ("create_offer", "claim(", "approve(", "reject(", "collect("):
+            self.assertFalse(name in source)
 
 
 if __name__ == "__main__":
