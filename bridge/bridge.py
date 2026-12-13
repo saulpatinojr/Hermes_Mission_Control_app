@@ -1167,6 +1167,7 @@ def classify_route(method, path):
 
 LAST_SEEN_TIMEOUT_SECONDS = 0.25
 MAX_PAIRING_BODY_BYTES = 2048
+PAIRING_BODY_READ_TIMEOUT_SECONDS = 2.0
 _PAIRING_CLAIM_KEYS = frozenset(("pairing_id", "code", "device_label"))
 _PAIRING_COLLECT_KEYS = frozenset(("pairing_id", "claim_secret"))
 PAIRING_RATE_MAX_SOURCES = 256
@@ -1196,9 +1197,11 @@ class _PairingRateLimiter:
 
     def allow(self, source):
         """Return (allowed, retry_after_seconds)."""
-        now = float(self._clock())
-        cutoff = now - self._window
         with self._lock:
+            # Sample time under the same lock as pruning/appending so
+            # concurrent callers cannot insert out-of-order timestamps.
+            now = float(self._clock())
+            cutoff = now - self._window
             self._prune(self._global, cutoff)
             if len(self._global) >= self._global_limit:
                 retry = max(1, int(self._window - (now - self._global[0])) + 1)
@@ -1219,9 +1222,12 @@ class _PairingRateLimiter:
                     for k in stale:
                         del self._by_source[k]
                 if len(self._by_source) >= self._max_sources:
-                    oldest = min(self._by_source,
-                                 key=lambda k: self._by_source[k][-1])
-                    del self._by_source[oldest]
+                    # Never evict a live bucket: doing so resets that
+                    # source's per-source quota. Reject until a bucket
+                    # naturally expires instead.
+                    return False, max(
+                        1, int(self._window - (now - min(
+                            dq[0] for dq in self._by_source.values()))) + 1)
                 bucket = _deque()
                 self._by_source[source] = bucket
             bucket.append(now)
@@ -2507,21 +2513,39 @@ class H(BaseHTTPRequestHandler):
         """Strict JSON object reader for /api/pairing/* routes.
 
         Requires application/json, an explicit bounded Content-Length
-        (1..MAX_PAIRING_BODY_BYTES), no Transfer-Encoding, and no
-        duplicate JSON keys. Returns None on any violation.
+        (exactly one ASCII 1*DIGIT value, 1..MAX_PAIRING_BODY_BYTES), one
+        Content-Type field, no Transfer-Encoding, and no duplicate JSON
+        keys. Socket reads have a deadline; incomplete bodies close the
+        connection. Returns None on any violation.
         """
-        if self.headers.get("Transfer-Encoding") is not None:
+        if self.headers.get_all("Transfer-Encoding"):
             return None
-        if self.headers.get_content_type() != "application/json":
+        content_types = self.headers.get_all("Content-Type") or []
+        if len(content_types) != 1 or content_types[0].strip().lower() != "application/json":
             return None
-        try:
-            length = int(self.headers.get("Content-Length") or "")
-        except ValueError:
+        content_lengths = self.headers.get_all("Content-Length") or []
+        if len(content_lengths) != 1:
             return None
+        raw_length = content_lengths[0]
+        if re.fullmatch(r"[0-9]+", raw_length, re.ASCII) is None:
+            return None
+        if len(raw_length) > len(str(MAX_PAIRING_BODY_BYTES)):
+            return None
+        length = int(raw_length)
         if length < 1 or length > MAX_PAIRING_BODY_BYTES:
             return None
-        raw = self.rfile.read(length)
+        old_timeout = self.connection.gettimeout()
+        try:
+            self.connection.settimeout(PAIRING_BODY_READ_TIMEOUT_SECONDS)
+            raw = self.rfile.read(length)
+        except (TimeoutError, OSError):
+            self.close_connection = True
+            return None
+        finally:
+            if not self.close_connection:
+                self.connection.settimeout(old_timeout)
         if len(raw) != length:
+            self.close_connection = True
             return None
         try:
             body = json.loads(
@@ -2535,8 +2559,8 @@ class H(BaseHTTPRequestHandler):
         if extra_headers:
             headers.extend(extra_headers)
         return self._json(obj, code, extra_headers=headers)
-    def _pairing_preflight(self, u):
-        """Apply rate limit and reject any query string on pairing routes."""
+    def _pairing_preflight(self, route_path):
+        """Apply rate limit and require the exact origin-form route path."""
         source = self.client_address[0] if self.client_address else "unknown"
         allowed, retry_after = PAIRING_LIMITER.allow(source)
         if not allowed:
@@ -2545,24 +2569,27 @@ class H(BaseHTTPRequestHandler):
                 429,
                 extra_headers=[("Retry-After", str(retry_after))])
             return False
-        if u.query or "?" in self.path:
+        if self.path != route_path:
             self._pairing_json(
                 {"ok": False,
-                 "error": "pairing routes do not accept query parameters"},
+                 "error": "pairing request path is not supported"},
                 400)
             return False
         return True
-    def _pairing_claim(self, u):
-        if not self._pairing_preflight(u):
+    def _pairing_claim(self):
+        if not self._pairing_preflight("/api/pairing/claim"):
             return
         body = self._read_pairing_json()
-        if (body is None or set(body) != _PAIRING_CLAIM_KEYS
-                or not all(isinstance(body[k], str) for k in _PAIRING_CLAIM_KEYS)):
+        if body is None:
             return self._pairing_json(
                 {"ok": False, "error": "invalid request body"}, 400)
         if _pairing is None or not PAIRING_DB:
             return self._pairing_json(
                 {"ok": False, "error": "pairing claim refused"}, 401)
+        if (set(body) != _PAIRING_CLAIM_KEYS
+                or not all(isinstance(body[k], str) for k in _PAIRING_CLAIM_KEYS)):
+            return self._pairing_json(
+                {"ok": False, "error": "invalid request body"}, 400)
         try:
             store = _pairing.PairingStore.open_existing(PAIRING_DB)
         except (ValueError, sqlite3.Error, OSError):
@@ -2573,7 +2600,7 @@ class H(BaseHTTPRequestHandler):
                 body["pairing_id"], body["code"], body["device_label"])
         except ValueError:
             return self._pairing_json(
-                {"ok": False, "error": "invalid request body"}, 400)
+                {"ok": False, "error": "pairing claim refused"}, 401)
         except (sqlite3.Error, OSError):
             return self._pairing_json(
                 {"ok": False, "error": "pairing claim refused"}, 401)
@@ -2586,17 +2613,20 @@ class H(BaseHTTPRequestHandler):
             "claim_secret": claim.claim_secret.reveal(),
             "state": _pairing.STATE_CLAIMED,
         })
-    def _pairing_collect(self, u):
-        if not self._pairing_preflight(u):
+    def _pairing_collect(self):
+        if not self._pairing_preflight("/api/pairing/collect"):
             return
         body = self._read_pairing_json()
-        if (body is None or set(body) != _PAIRING_COLLECT_KEYS
-                or not all(isinstance(body[k], str) for k in _PAIRING_COLLECT_KEYS)):
+        if body is None:
             return self._pairing_json(
                 {"ok": False, "error": "invalid request body"}, 400)
         if _pairing is None or not PAIRING_DB:
             return self._pairing_json(
                 {"ok": False, "error": "pairing collect refused"}, 401)
+        if (set(body) != _PAIRING_COLLECT_KEYS
+                or not all(isinstance(body[k], str) for k in _PAIRING_COLLECT_KEYS)):
+            return self._pairing_json(
+                {"ok": False, "error": "invalid request body"}, 400)
         try:
             store = _pairing.PairingStore.open_existing(PAIRING_DB)
             collected = store.collect(body["pairing_id"], body["claim_secret"])
@@ -2615,10 +2645,10 @@ class H(BaseHTTPRequestHandler):
         })
     def do_POST(self):
         u = urlparse(self.path); q = parse_qs(u.query)
-        if u.path == "/api/pairing/claim":
-            return self._pairing_claim(u)
-        if u.path == "/api/pairing/collect":
-            return self._pairing_collect(u)
+        if u.path == "/api/pairing/claim" or self.path.startswith("/api/pairing/claim;"):
+            return self._pairing_claim()
+        if u.path == "/api/pairing/collect" or self.path.startswith("/api/pairing/collect;"):
+            return self._pairing_collect()
         if self._has_device_credential():
             if self._authorize_device("POST", u) is None:
                 return

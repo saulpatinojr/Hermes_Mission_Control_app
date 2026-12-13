@@ -78,10 +78,14 @@ Network pairing routes (frozen contract):
 
 - **`POST /api/pairing/claim`** — unauthenticated `application/json` body
   (at most 2,048 bytes, no `Transfer-Encoding`, no duplicate JSON keys, no
-  query parameters) with exact string fields `pairing_id`, `code`, and
-  `device_label`. Runs the atomic `offered -> claimed` transition via
-  `PairingStore.claim` (at most one winner under racing claims). On success
-  returns `200` with `Cache-Control: no-store` and
+  query parameters, exactly one ASCII-digit `Content-Length`, exactly one
+  `Content-Type`, and a 2-second body-read deadline; incomplete bodies close
+  the connection) with exact string fields `pairing_id`, `code`, and
+  `device_label`. The URL must be the exact origin-form route path (no
+  semicolon parameters, fragment, or absolute-form URL). Runs the atomic
+  `offered -> claimed` transition via `PairingStore.claim` (at most one
+  winner under racing claims). On success returns `200` with
+  `Cache-Control: no-store` and
   `{"ok": true, "pairing_id": "...", "claim_secret": "...", "state": "claimed"}`.
   No device credential or scope is returned. The pairing core does not
   generate a confirmation phrase or number, so none is returned here.
@@ -93,20 +97,23 @@ Network pairing routes (frozen contract):
   only its hash. On success returns `200` with `Cache-Control: no-store`
   and `{"ok": true, "device_id": "...", "credential": "...", "label": "...", "scope": "..."}`.
   A lost or repeated collect fails generically.
-- **Generic refusals and availability:** structural body/framing errors and
-  any query string return `400`. Refused claims and collects (wrong id or
-  code, wrong claim secret, unapproved, rejected, expired, replayed, or
-  unavailable/missing/corrupt store or missing `pairing.py`) return a
-  generic `401` (`"pairing claim refused"` or `"pairing collect refused"`)
+- **Generic refusals and availability:** structural body/framing errors,
+  unknown/missing fields, wrong field types, and any query string or
+  non-exact URL form return `400`. Refused claims and collects (wrong id or
+  code, a plain-text label rejected by the pairing core, wrong claim
+  secret, unapproved, rejected, expired, replayed, or unavailable/missing/
+  corrupt store or missing `pairing.py`) return a generic `401`
+  (`"pairing claim refused"` or `"pairing collect refused"`)
   with `Cache-Control: no-store`, without revealing which condition failed
   and without ever creating a store implicitly. Legacy or device auth
   headers never bypass pairing checks. Secrets and their lengths are never
   logged or echoed.
 - **Rate limiting:** both pairing routes share a bounded in-memory
   sliding-window limiter storing only monotonic timestamps (capped at 256
-  source addresses; never stores codes, claim secrets, credentials, or
-  pairing ids). Defaults are **20 requests per 60 s per source** and **60
-  requests per 60 s globally** (configurable via
+  source addresses; live buckets are not evicted to admit new sources, so
+  new sources are refused until a bucket expires; never stores codes, claim
+  secrets, credentials, or pairing ids). Defaults are **20 requests per
+  60 s per source** and **60 requests per 60 s globally** (configurable via
   `BRIDGE_PAIRING_RATE_WINDOW_SECONDS`, `BRIDGE_PAIRING_RATE_PER_SOURCE`,
   and `BRIDGE_PAIRING_RATE_GLOBAL`). Because Tailscale Serve proxies
   remote devices over loopback (`127.0.0.1`), multiple clients or retries

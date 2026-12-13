@@ -39,6 +39,7 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -300,6 +301,14 @@ def _clean_label(label):
     return text
 
 
+def _valid_stored_expiry(value):
+    """Reject SQLite values that are not a finite numeric expiry."""
+    return (not isinstance(value, bool)
+            and isinstance(value, (int, float))
+            and math.isfinite(value)
+            and value > 0)
+
+
 def _sqlite_uri(path, mode):
     return Path(os.path.abspath(path)).as_uri() + "?mode=" + mode
 
@@ -452,6 +461,8 @@ class PairingStore:
                 " WHERE pairing_id = ?", (pairing_id,)).fetchone()
             if row is None or row["state"] != STATE_OFFERED:
                 return None
+            if not _valid_stored_expiry(row["expires_at"]):
+                return None
             if now >= row["expires_at"]:
                 self._expire(conn, pairing_id, STATE_OFFERED)
                 return None
@@ -542,6 +553,8 @@ class PairingStore:
                 (pairing_id,)).fetchone()
             if row is None or row["state"] != STATE_APPROVED:
                 return None
+            if not _valid_stored_expiry(row["expires_at"]):
+                return None
             if now >= row["expires_at"]:
                 self._expire(conn, pairing_id, STATE_APPROVED)
                 return None
@@ -549,6 +562,15 @@ class PairingStore:
                 return None
             scope = row["approved_scope"]
             if scope not in SCOPES:
+                return None
+            stored_label = row["device_label"]
+            if not isinstance(stored_label, str):
+                return None
+            try:
+                clean_label = _clean_label(stored_label)
+            except ValueError:
+                return None
+            if clean_label != stored_label:
                 return None
             device_id = secrets.token_hex(DEVICE_ID_BYTES)
             cur = conn.execute(
@@ -563,9 +585,9 @@ class PairingStore:
                 " label, scope, created_at, last_seen_at, revoked_at)"
                 " VALUES (?, ?, ?, ?, ?, ?, ?, NULL)",
                 (device_id, pairing_id, _hash("credential", credential),
-                 row["device_label"], scope, now, now))
+                 clean_label, scope, now, now))
             return Collected(device_id, Secret(credential),
-                             row["device_label"], scope)
+                             clean_label, scope)
 
         return self._write(run)
 
