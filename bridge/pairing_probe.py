@@ -16,6 +16,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 import pairing
 from pairing import (
@@ -773,23 +774,22 @@ class PairingProbe(unittest.TestCase):
 
     def test_windows_parent_components_are_checked_before_dotdot(self):
         directories = {
-            ntpath.normcase("C:\\"),
             ntpath.normcase(r"C:\work"),
             ntpath.normcase(r"C:\work\existing-dir"),
-            ntpath.normcase("\\\\server\\share\\"),
             ntpath.normcase(r"\\server\share\existing-dir"),
-            ntpath.normcase("\\\\?\\C:\\"),
             ntpath.normcase(r"\\?\C:\work"),
             ntpath.normcase(r"\\?\C:\work\existing-dir"),
-            ntpath.normcase("\\\\?\\UNC\\server\\share\\"),
             ntpath.normcase(r"\\?\UNC\server\share\existing-dir"),
         }
         files = {ntpath.normcase(r"C:\work\existing-file")}
         checked = []
 
         def fake_stat(path):
-            path = ntpath.normcase(ntpath.normpath(path))
-            checked.append(path)
+            checked.append(ntpath.normcase(path))
+            _, tail = ntpath.splitdrive(path)
+            self.assertNotIn(".", tail.split("\\"))
+            self.assertNotIn("..", tail.split("\\"))
+            path = ntpath.normcase(path)
             if path in directories:
                 mode = pairing.stat_module.S_IFDIR
             elif path in files:
@@ -803,28 +803,81 @@ class PairingProbe(unittest.TestCase):
             pairing._validate_windows_parent_components(
                 path, stat_func=fake_stat, cwd=r"C:\work")
 
-        with self.assertRaises(FileNotFoundError):
-            validate(r"C:\work\missing-parent\..")
-        self.assertIn(ntpath.normcase(r"C:\work\missing-parent"), checked)
-        with self.assertRaises(FileNotFoundError):
-            validate(r"C:\work\missing-parent\.\..")
-        self.assertIn(ntpath.normcase(r"C:\work\missing-parent"), checked)
-        with self.assertRaises(FileNotFoundError):
-            validate(r"C:\work\dangling-symlink\..")
-        with self.assertRaises(NotADirectoryError):
-            validate(r"C:\work\existing-file\..")
-        self.assertIn(ntpath.normcase(r"C:\work\existing-file"), checked)
-        validate(r"C:\work\existing-dir\..")
-        self.assertIn(ntpath.normcase(r"C:\work\existing-dir"), checked)
-        for path in (
-                r"existing-dir\..",
-                r"C:existing-dir\..",
-                r"\work\existing-dir\..",
-                r"\\server\share\existing-dir\..",
-                r"\\?\C:\work\existing-dir\..",
-                r"\\?\UNC\server\share\existing-dir\.."):
+        invalid_cases = (
+            (r"C:\work\missing-parent\..",
+             r"C:\work\missing-parent", FileNotFoundError),
+            (r"C:\work\missing-parent\.\..",
+             r"C:\work\missing-parent", FileNotFoundError),
+            (r"C:\work\dangling-symlink\..",
+             r"C:\work\dangling-symlink", FileNotFoundError),
+            (r"C:\work\existing-file\..",
+             r"C:\work\existing-file", NotADirectoryError),
+            (r"missing-parent\..",
+             r"C:\work\missing-parent", FileNotFoundError),
+            (r"\work\missing-parent\..",
+             r"C:\work\missing-parent", FileNotFoundError),
+            (r"\\server\share\missing-parent\..",
+             r"\\server\share\missing-parent", FileNotFoundError),
+            (r"\\?\C:\work\missing-parent\..",
+             r"\\?\C:\work\missing-parent", FileNotFoundError),
+            (r"\\?\UNC\server\share\missing-parent\..",
+             r"\\?\UNC\server\share\missing-parent", FileNotFoundError),
+        )
+        for path, target, error_type in invalid_cases:
+            with self.subTest(path=path):
+                with self.assertRaises(error_type):
+                    validate(path)
+                self.assertEqual(checked, [ntpath.normcase(target)])
+
+        valid_cases = (
+            (r"C:\work\existing-dir\..",
+             r"C:\work\existing-dir"),
+            (r"existing-dir\..",
+             r"C:\work\existing-dir"),
+            (r"C:existing-dir\..",
+             r"C:\work\existing-dir"),
+            (r"\work\existing-dir\..",
+             r"C:\work\existing-dir"),
+            (r"\\server\share\existing-dir\..",
+             r"\\server\share\existing-dir"),
+            (r"\\?\C:\work\existing-dir\..",
+             r"\\?\C:\work\existing-dir"),
+            (r"\\?\UNC\server\share\existing-dir\..",
+             r"\\?\UNC\server\share\existing-dir"),
+        )
+        for path, target in valid_cases:
             with self.subTest(path=path):
                 validate(path)
+                self.assertEqual(checked, [ntpath.normcase(target)])
+
+    def test_windows_path_without_dotdot_skips_incremental_stat(self):
+        directory_stat = os.stat_result(
+            (pairing.stat_module.S_IFDIR, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+
+        def stat_accessible_parent_only(path):
+            if path != r"C:\accessible":
+                raise PermissionError
+            return directory_stat
+
+        with mock.patch.object(pairing.os, "path", ntpath):
+            with mock.patch.object(
+                    pairing, "_validate_windows_parent_components") as validator:
+                with mock.patch.object(
+                        pairing.os, "stat",
+                        side_effect=stat_accessible_parent_only) as stat_probe:
+                    with mock.patch.object(
+                            ntpath, "realpath",
+                            return_value=r"C:\accessible"):
+                        with mock.patch.object(
+                                pairing.os, "lstat",
+                                side_effect=FileNotFoundError):
+                            result = pairing._normalized_store_path(
+                                r"C:\accessible\pairing.sqlite")
+                validator.assert_not_called()
+                self.assertEqual(
+                    [call.args[0] for call in stat_probe.call_args_list],
+                    [r"C:\accessible", r"C:\accessible"])
+        self.assertEqual(result, r"C:\accessible\pairing.sqlite")
 
     def test_secret_construction_requires_bounded_ascii_token(self):
         for bad in BAD_TOKENS:
@@ -1117,7 +1170,10 @@ class PairingProbe(unittest.TestCase):
                 r"\\server\share:bad\pairing.sqlite",
                 r"\\server\share\folder:bad\pairing.sqlite",
                 r"\\server?\share\pairing.sqlite",
-                r"\\server\share?\pairing.sqlite"):
+                r"\\server\share?\pairing.sqlite",
+                r"\\?\C:\folder.\pairing.sqlite",
+                r"\\?\C:\folder \pairing.sqlite",
+                r"\\?\UNC\server\share\pairing.sqlite."):
             with self.subTest(path=unsupported):
                 with self.assertRaises(ValueError):
                     pairing._windows_sqlite_uri(unsupported, "ro")

@@ -1477,6 +1477,46 @@ class PairingCLIProbe(unittest.TestCase):
             name.startswith(".pairing-init-")
             for name in os.listdir(physical_parent)))
 
+    def test_windows_unsupported_locations_fail_before_store_access(self):
+        invalid_paths = (
+            r"C:\folder\pairing.sqlite:stream",
+            r"\\server:bad\share\pairing.sqlite",
+            r"\\server\share:bad\pairing.sqlite",
+            r"\\server\share\folder:stream\pairing.sqlite",
+            r"\\server?\share\pairing.sqlite",
+            r"\\server\share?\pairing.sqlite",
+            r"\\?\C:\folder.\pairing.sqlite",
+            r"\\?\C:\folder \pairing.sqlite",
+            r"\\?\UNC\server\share\pairing.sqlite.",
+        )
+        real_stat = pairing.os.stat
+        touched_windows_paths = []
+
+        def guarded_stat(path, *args, **kwargs):
+            if path.startswith("C:") or path.startswith("\\\\"):
+                touched_windows_paths.append(path)
+                raise AssertionError("filesystem access happened")
+            return real_stat(path, *args, **kwargs)
+
+        with mock.patch.object(pairing.os, "path", pairing.ntpath):
+            with mock.patch.object(
+                    pairing.os, "stat", side_effect=guarded_stat):
+                for path in invalid_paths:
+                    with self.subTest(path=path):
+                        with self.assertRaises(ValueError):
+                            pairing._normalized_store_path(path)
+                        with self.assertRaises(ValueError):
+                            pairing.PairingStore.open_existing(path)
+                        for command in (["devices"], ["init-store"]):
+                            output = Terminal()
+                            self.assertEqual(cli.main(
+                                command, output=output,
+                                environ={"BRIDGE_PAIRING_DB": path}), 1)
+                            self.assertIn(
+                                "not a valid file location", output.text())
+                            self.assertNotIn("Traceback", output.text())
+        self.assertEqual(touched_windows_paths, [])
+
     def test_copy_fallback_identity_check_rejects_path_change(self):
         source = os.path.join(self.tempdir.name, "copy-source.sqlite")
         destination = os.path.join(self.tempdir.name, "copy-destination.sqlite")
