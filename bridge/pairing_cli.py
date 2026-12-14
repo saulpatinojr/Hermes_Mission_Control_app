@@ -48,10 +48,14 @@ def _open_store(environ=None, require_offers=True):
         raise PairingCLIError(
             "The configured pairing location is not a valid file location. "
             "Choose a file for pairing storage.") from None
-    except (FileNotFoundError, NotADirectoryError):
+    except FileNotFoundError:
         raise PairingCLIError(
             "The configured pairing store or containing folder is missing. "
             "Check the configured file location.") from None
+    except NotADirectoryError:
+        raise PairingCLIError(
+            "A parent in the configured pairing location is not a folder. "
+            "Choose a file inside a folder.") from None
     except OSError:
         raise PairingCLIError(
             "The configured pairing location is not a valid file location. "
@@ -243,10 +247,14 @@ def _initialize_store(environ=None, output=None):
         raise PairingCLIError(
             "The configured pairing location is not a valid file location. "
             "Choose a file for pairing storage.") from None
-    except (FileNotFoundError, NotADirectoryError):
+    except FileNotFoundError:
         raise PairingCLIError(
             "The configured pairing store or containing folder is missing. "
             "Check the configured file location.") from None
+    except NotADirectoryError:
+        raise PairingCLIError(
+            "A parent in the configured pairing location is not a folder. "
+            "Choose a file inside a folder.") from None
     except OSError:
         raise PairingCLIError(
             "The configured pairing location is not a valid file location. "

@@ -8,6 +8,7 @@ assertFalse/assertTrue so a failure message cannot echo a secret.
 
 import base64
 import json
+import ntpath
 import os
 import re
 import sqlite3
@@ -770,6 +771,61 @@ class PairingProbe(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     pairing._normalized_store_path(path)
 
+    def test_windows_parent_components_are_checked_before_dotdot(self):
+        directories = {
+            ntpath.normcase("C:\\"),
+            ntpath.normcase(r"C:\work"),
+            ntpath.normcase(r"C:\work\existing-dir"),
+            ntpath.normcase("\\\\server\\share\\"),
+            ntpath.normcase(r"\\server\share\existing-dir"),
+            ntpath.normcase("\\\\?\\C:\\"),
+            ntpath.normcase(r"\\?\C:\work"),
+            ntpath.normcase(r"\\?\C:\work\existing-dir"),
+            ntpath.normcase("\\\\?\\UNC\\server\\share\\"),
+            ntpath.normcase(r"\\?\UNC\server\share\existing-dir"),
+        }
+        files = {ntpath.normcase(r"C:\work\existing-file")}
+        checked = []
+
+        def fake_stat(path):
+            path = ntpath.normcase(ntpath.normpath(path))
+            checked.append(path)
+            if path in directories:
+                mode = pairing.stat_module.S_IFDIR
+            elif path in files:
+                mode = pairing.stat_module.S_IFREG
+            else:
+                raise FileNotFoundError
+            return os.stat_result((mode, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+
+        def validate(path):
+            checked.clear()
+            pairing._validate_windows_parent_components(
+                path, stat_func=fake_stat, cwd=r"C:\work")
+
+        with self.assertRaises(FileNotFoundError):
+            validate(r"C:\work\missing-parent\..")
+        self.assertIn(ntpath.normcase(r"C:\work\missing-parent"), checked)
+        with self.assertRaises(FileNotFoundError):
+            validate(r"C:\work\missing-parent\.\..")
+        self.assertIn(ntpath.normcase(r"C:\work\missing-parent"), checked)
+        with self.assertRaises(FileNotFoundError):
+            validate(r"C:\work\dangling-symlink\..")
+        with self.assertRaises(NotADirectoryError):
+            validate(r"C:\work\existing-file\..")
+        self.assertIn(ntpath.normcase(r"C:\work\existing-file"), checked)
+        validate(r"C:\work\existing-dir\..")
+        self.assertIn(ntpath.normcase(r"C:\work\existing-dir"), checked)
+        for path in (
+                r"existing-dir\..",
+                r"C:existing-dir\..",
+                r"\work\existing-dir\..",
+                r"\\server\share\existing-dir\..",
+                r"\\?\C:\work\existing-dir\..",
+                r"\\?\UNC\server\share\existing-dir\.."):
+            with self.subTest(path=path):
+                validate(path)
+
     def test_secret_construction_requires_bounded_ascii_token(self):
         for bad in BAD_TOKENS:
             exc = _caught(Secret, bad)
@@ -1054,7 +1110,14 @@ class PairingProbe(unittest.TestCase):
                 r"\\.\PhysicalDrive0",
                 r"\\?\UNC\server",
                 r"\\server",
-                r"C:relative.sqlite"):
+                r"C:relative.sqlite",
+                r"C:\folder:stream\pairing.sqlite",
+                r"C:\folder\pairing:stream.sqlite",
+                r"\\server:bad\share\pairing.sqlite",
+                r"\\server\share:bad\pairing.sqlite",
+                r"\\server\share\folder:bad\pairing.sqlite",
+                r"\\server?\share\pairing.sqlite",
+                r"\\server\share?\pairing.sqlite"):
             with self.subTest(path=unsupported):
                 with self.assertRaises(ValueError):
                     pairing._windows_sqlite_uri(unsupported, "ro")

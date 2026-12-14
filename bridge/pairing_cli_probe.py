@@ -1147,6 +1147,18 @@ class PairingCLIProbe(unittest.TestCase):
         self.assertIn("not a valid file location", out.text())
         self.assertNotIn("missing", out.text().lower())
 
+        for command in (["devices"], ["init-store"]):
+            out = Terminal()
+            with mock.patch.object(
+                    pairing, "_normalized_store_path",
+                    side_effect=NotADirectoryError):
+                self.assertEqual(cli.main(
+                    command, output=out,
+                    environ={"BRIDGE_PAIRING_DB": "fixture.sqlite"}), 1)
+            self.assertIn("not a folder", out.text())
+            self.assertNotIn("missing", out.text().lower())
+            self.assertNotIn("Traceback", out.text())
+
         schema_less = os.path.join(self.tempdir.name, "schema-less.sqlite")
         sqlite3.connect(schema_less).close()
         with open(schema_less, "rb") as handle:
@@ -1427,13 +1439,16 @@ class PairingCLIProbe(unittest.TestCase):
         except (AttributeError, NotImplementedError, OSError):
             self.skipTest("File symlinks are unavailable in this fixture environment")
 
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, "symbolic link"):
             pairing.PairingStore.open_existing(final_link)
         with mock.patch.object(pairing.os, "name", "nt"):
             with mock.patch.object(pairing, "_windows_sqlite_uri") as formatter:
-                with self.assertRaises(ValueError):
-                    pairing._sqlite_uri(final_link, "ro")
+                with mock.patch.object(
+                        pairing, "_validate_windows_parent_components") as validator:
+                    with self.assertRaisesRegex(ValueError, "symbolic link"):
+                        pairing._sqlite_uri(final_link, "ro")
             formatter.assert_not_called()
+            validator.assert_not_called()
         moved_target = target + ".moved"
         os.rename(target, moved_target)
         try:

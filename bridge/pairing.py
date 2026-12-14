@@ -40,6 +40,7 @@ import hmac
 import ipaddress
 import json
 import math
+import ntpath
 import os
 from pathlib import Path
 import re
@@ -325,6 +326,50 @@ def _valid_stored_hash(value):
             and _STORED_HASH_RE.match(value) is not None)
 
 
+def _validate_windows_parent_components(path, stat_func=os.stat, cwd=None):
+    """Check Windows parent components before Win32 can collapse dot segments."""
+    path = path.replace("/", "\\")
+    drive, tail = ntpath.splitdrive(path)
+    cwd = cwd or os.getcwd()
+
+    def require_directory(candidate):
+        info = stat_func(candidate)
+        if not stat_module.S_ISDIR(info.st_mode):
+            raise NotADirectoryError(
+                "pairing store parent must be a folder")
+
+    if drive:
+        if tail.startswith("\\"):
+            current = drive + "\\"
+            require_directory(current)
+            components = tail.lstrip("\\").split("\\")
+        else:
+            cwd_drive, _ = ntpath.splitdrive(cwd)
+            if ntpath.normcase(cwd_drive) == ntpath.normcase(drive):
+                current = ntpath.normpath(cwd)
+            else:
+                current = ntpath.abspath(drive + ".")
+            components = tail.split("\\")
+    elif tail.startswith("\\"):
+        cwd_drive, _ = ntpath.splitdrive(cwd)
+        current = cwd_drive + "\\" if cwd_drive else "\\"
+        require_directory(current)
+        components = tail.lstrip("\\").split("\\")
+    else:
+        current = ntpath.normpath(cwd)
+        components = tail.split("\\")
+
+    for component in components:
+        if component in ("", "."):
+            continue
+        if component == "..":
+            parent = ntpath.dirname(current)
+            current = parent or current
+            continue
+        current = ntpath.join(current, component)
+        require_directory(current)
+
+
 def _normalized_store_path(path):
     if not isinstance(path, str) or not path.strip():
         raise ValueError("pairing store path is required")
@@ -334,6 +379,8 @@ def _normalized_store_path(path):
     if name in ("", ".", ".."):
         raise ValueError("pairing store path must name a file")
     raw_parent = parent or os.curdir
+    if os.path is ntpath:
+        _validate_windows_parent_components(raw_parent)
     parent_info = os.stat(raw_parent)
     if not stat_module.S_ISDIR(parent_info.st_mode):
         raise NotADirectoryError("pairing store parent must be a folder")
@@ -372,7 +419,9 @@ def _windows_sqlite_uri(path, mode):
         components = path[2:].split("\\")
         if (len(components) < 3
                 or any(component in ("", ".", "..")
-                       for component in components)):
+                       for component in components)
+                or any(":" in component for component in components)
+                or any("?" in component for component in components[:2])):
             raise ValueError("unsupported Windows pairing location")
         encoded_path = quote(path[2:].replace("\\", "/"), safe="/:")
         uri = "file:////" + encoded_path
@@ -380,7 +429,8 @@ def _windows_sqlite_uri(path, mode):
         if re.match(r"^[A-Za-z]:\\", path) is None:
             raise ValueError("unsupported Windows pairing location")
         components = path[3:].split("\\")
-        if any(component in ("", ".", "..") for component in components):
+        if (any(component in ("", ".", "..") for component in components)
+                or any(":" in component for component in components)):
             raise ValueError("unsupported Windows pairing location")
         encoded_path = quote(path.replace("\\", "/"), safe="/:")
         uri = "file:///" + encoded_path
