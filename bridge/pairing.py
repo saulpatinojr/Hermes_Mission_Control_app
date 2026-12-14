@@ -45,6 +45,7 @@ from pathlib import Path
 import re
 import secrets
 import sqlite3
+import stat as stat_module
 import time
 import unicodedata
 from dataclasses import dataclass
@@ -323,8 +324,28 @@ def _valid_stored_hash(value):
             and _STORED_HASH_RE.match(value) is not None)
 
 
+def _normalized_store_path(path):
+    if not isinstance(path, str) or not path.strip():
+        raise ValueError("pairing store path is required")
+    if path.strip() == ":memory:":
+        raise ValueError("pairing store must be a file; an in-memory store is refused")
+    absolute = os.path.abspath(path)
+    parent, name = os.path.split(absolute)
+    if not name:
+        raise ValueError("pairing store path must name a file")
+    normalized = os.path.join(os.path.realpath(parent), name)
+    try:
+        info = os.lstat(normalized)
+    except FileNotFoundError:
+        pass
+    else:
+        if stat_module.S_ISLNK(info.st_mode):
+            raise ValueError("pairing store must not be a symbolic link")
+    return normalized
+
+
 def _sqlite_uri(path, mode):
-    return Path(os.path.abspath(path)).as_uri() + "?mode=" + mode
+    return Path(_normalized_store_path(path)).as_uri() + "?mode=" + mode
 
 
 class PairingStore:
@@ -356,7 +377,7 @@ class PairingStore:
         if path.strip() == ":memory:":
             raise ValueError(
                 "pairing store must be a file; an in-memory store is refused")
-        self._path = path
+        self._path = _normalized_store_path(path)
         self._clock = clock or time.time
         self._existing_only = existing_only
 
@@ -364,12 +385,10 @@ class PairingStore:
         return "PairingStore(<store>)"
 
     def _connect(self):
-        if self._existing_only:
-            conn = sqlite3.connect(
-                _sqlite_uri(self._path, "rw"),
-                uri=True, timeout=30, isolation_level=None)
-        else:
-            conn = sqlite3.connect(self._path, timeout=30, isolation_level=None)
+        mode = "rw" if self._existing_only else "rwc"
+        conn = sqlite3.connect(
+            _sqlite_uri(self._path, mode),
+            uri=True, timeout=30, isolation_level=None)
         conn.row_factory = sqlite3.Row
         return conn
 
@@ -407,12 +426,10 @@ class PairingStore:
     def _connect_with_timeout(self, timeout):
         if timeout is None:
             return self._connect()
-        if self._existing_only:
-            conn = sqlite3.connect(
-                _sqlite_uri(self._path, "rw"),
-                uri=True, timeout=timeout, isolation_level=None)
-        else:
-            conn = sqlite3.connect(self._path, timeout=timeout, isolation_level=None)
+        mode = "rw" if self._existing_only else "rwc"
+        conn = sqlite3.connect(
+            _sqlite_uri(self._path, mode),
+            uri=True, timeout=timeout, isolation_level=None)
         conn.row_factory = sqlite3.Row
         return conn
 

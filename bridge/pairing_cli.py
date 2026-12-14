@@ -5,6 +5,7 @@ import argparse
 from datetime import datetime, timezone
 import os
 import sqlite3
+import stat as stat_module
 import sys
 import tempfile
 import time
@@ -41,6 +42,12 @@ def _open_store(environ=None, require_offers=True):
         raise PairingCLIError(
             "Pairing support is unavailable. Restore pairing.py beside the bridge.")
     path = _configured_path(environ)
+    try:
+        path = pairing._normalized_store_path(path)
+    except (ValueError, OSError):
+        raise PairingCLIError(
+            "The configured pairing location is not a valid file location. "
+            "Choose a file for pairing storage.") from None
     if os.path.isdir(path):
         raise PairingCLIError(
             "The configured pairing location is a folder. Set BRIDGE_PAIRING_DB "
@@ -74,19 +81,29 @@ def _same_file(path, identity):
 
 
 def _remove_incomplete_destination(path, identity):
-    if identity is not None:
-        if _same_file(path, identity):
-            try:
-                os.unlink(path)
-            except OSError:
-                pass
-        return
+    if identity is None:
+        return False
     try:
-        stat = os.stat(path, follow_symlinks=False)
-        if stat.st_size == 0:
-            os.unlink(path)
+        info = os.stat(path, follow_symlinks=False)
+    except FileNotFoundError:
+        return True
     except OSError:
-        pass
+        return False
+    if (not stat_module.S_ISREG(info.st_mode) or not info.st_ino
+            or (info.st_dev, info.st_ino) != identity):
+        return False
+    try:
+        os.unlink(path)
+    except OSError:
+        return False
+    return True
+
+
+def _unverified_cleanup_error():
+    return PairingCLIError(
+        "The pairing store could not be safely published, and cleanup could "
+        "not be verified. Leave the file in place and inspect the configured "
+        "location before retrying.")
 
 
 def _copy_staged_no_replace(staging_path, destination):
@@ -106,12 +123,12 @@ def _copy_staged_no_replace(staging_path, destination):
                 "location. It was left unchanged.") from None
         destination_created = True
         try:
-            stat = os.fstat(destination_fd)
+            info = os.fstat(destination_fd)
         except OSError:
-            raise PairingCLIError(
-                "The pairing store could not be safely published. "
-                "Check the configured file location.") from None
-        destination_identity = (stat.st_dev, stat.st_ino)
+            raise _unverified_cleanup_error() from None
+        if not stat_module.S_ISREG(info.st_mode) or not info.st_ino:
+            raise _unverified_cleanup_error()
+        destination_identity = (info.st_dev, info.st_ino)
 
         while True:
             chunk = os.read(source_fd, 65536)
@@ -136,13 +153,18 @@ def _copy_staged_no_replace(staging_path, destination):
             "The pairing store could not be safely published. "
             "Check the configured file location.") from None
     finally:
+        if (destination_created and not published
+                and os.name == "posix"):
+            _remove_incomplete_destination(
+                destination, destination_identity)
         for descriptor in (source_fd, destination_fd):
             if descriptor is not None:
                 try:
                     os.close(descriptor)
                 except OSError:
                     pass
-        if destination_created and not published:
+        if (destination_created and not published
+                and os.name != "posix"):
             _remove_incomplete_destination(
                 destination, destination_identity)
 
@@ -187,11 +209,33 @@ def _remove_staging_files(staging_path):
         raise OSError("could not remove temporary pairing files") from None
 
 
+def _refuse_destination_sidecars(path):
+    try:
+        if any(os.path.lexists(path + suffix)
+               for suffix in ("-journal", "-wal", "-shm")):
+            raise PairingCLIError(
+                "A leftover pairing-storage file is present. Leave it in place "
+                "and restore the store from a known-good copy before retrying.")
+    except PairingCLIError:
+        raise
+    except (OSError, ValueError):
+        raise PairingCLIError(
+            "The configured pairing location is not a valid file location. "
+            "Choose a file for pairing storage.") from None
+
+
 def _initialize_store(environ=None, output=None):
     if pairing is None:
         raise PairingCLIError(
             "Pairing support is unavailable. Restore pairing.py beside the bridge.")
     path = _configured_path(environ)
+    try:
+        path = pairing._normalized_store_path(path)
+    except (ValueError, OSError):
+        raise PairingCLIError(
+            "The configured pairing location is not a valid file location. "
+            "Choose a file for pairing storage.") from None
+    _refuse_destination_sidecars(path)
     try:
         pairing.PairingStore.open_existing(path)
     except ValueError:
@@ -211,6 +255,7 @@ def _initialize_store(environ=None, output=None):
     descriptor = None
     staging_path = None
     staging_removed = False
+    published = False
     try:
         parent = os.path.dirname(os.path.abspath(path))
         descriptor, staging_path = tempfile.mkstemp(
@@ -219,12 +264,19 @@ def _initialize_store(environ=None, output=None):
         descriptor = None
         store = pairing.PairingStore(staging_path)
         store.probe()
+        _refuse_destination_sidecars(path)
         _publish_staged(staging_path, path)
+        published = True
         _remove_staging_files(staging_path)
         staging_removed = True
     except PairingCLIError:
         raise
     except (ValueError, sqlite3.Error, OSError):
+        if published:
+            raise PairingCLIError(
+                "Pairing storage was created, but cleanup of temporary setup "
+                "files failed. Do not retry initialization; check the "
+                "configured store and setup files first.") from None
         raise PairingCLIError(
             "The pairing store could not be created. Check that the configured "
             "file location is writable and points to the intended store.") from None

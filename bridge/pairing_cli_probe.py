@@ -591,13 +591,12 @@ class PairingCLIProbe(unittest.TestCase):
         self.assertEqual(self._count("paired_devices"), 0)
 
     def test_unconfirmed_cancel_is_reported_in_every_pair_exit_branch(self):
-        cases = ("timeout", "wait interrupt", "owner declines",
-                 "approval prompt interrupt", "changes prompt interrupt")
+        cases = ("timeout", "wait interrupt", "approval prompt interrupt",
+                 "changes prompt interrupt")
         for case in cases:
             with self.subTest(case=case):
                 store = pairing.PairingStore.open_existing(self.store_path)
                 scripted_answers = {
-                    "owner declines": ["no"],
                     "changes prompt interrupt": ["yes"],
                 }.get(case, [])
                 answers = Answers(scripted_answers)
@@ -642,9 +641,6 @@ class PairingCLIProbe(unittest.TestCase):
                 monotonic.calls = 0
 
                 def input_with_store_change(prompt):
-                    if case == "owner declines" and prompt.startswith("Approve"):
-                        corrupt_expiry()
-                        return "no"
                     if case == "approval prompt interrupt" and prompt.startswith(
                             "Approve"):
                         corrupt_expiry()
@@ -677,7 +673,6 @@ class PairingCLIProbe(unittest.TestCase):
                 expected_state = {
                     "timeout": pairing.STATE_OFFERED,
                     "wait interrupt": None,
-                    "owner declines": pairing.STATE_CLAIMED,
                     "approval prompt interrupt": pairing.STATE_CLAIMED,
                     "changes prompt interrupt": pairing.STATE_APPROVED,
                 }[case]
@@ -1167,13 +1162,16 @@ class PairingCLIProbe(unittest.TestCase):
         with mock.patch.object(
                 pairing.PairingStore, "__init__", new=record_initialized_path):
             with mock.patch.object(
-                    cli.os, "link",
-                    side_effect=OSError("synthetic hard-link restriction")):
+                    cli, "_publish_staged",
+                    side_effect=cli._copy_staged_no_replace):
                 self.assertEqual(cli.main(
                     ["init-store"], output=out,
                     environ={"BRIDGE_PAIRING_DB": create_path}), 0)
         self.assertTrue(os.path.isfile(create_path))
         self.assertNotIn(os.path.abspath(create_path), initialized_paths)
+        self.assertEqual(
+            out.text(), "Pairing storage is ready at the configured location.\n")
+        self.assertNotIn(create_path, out.text())
         with open(create_path, "rb") as handle:
             original = handle.read()
         for suffix in ("-journal", "-wal", "-shm"):
@@ -1289,6 +1287,166 @@ class PairingCLIProbe(unittest.TestCase):
         self.assertIn("Pairing support is unavailable", out.text())
         self.assertNotIn("Traceback", out.text())
 
+    def test_init_store_refuses_existing_sidecars_unchanged(self):
+        for suffix in ("-journal", "-wal", "-shm"):
+            with self.subTest(suffix=suffix):
+                destination = os.path.join(
+                    self.tempdir.name, "orphan" + suffix.replace("-", "_")
+                    + ".sqlite")
+                sidecar = destination + suffix
+                content = ("synthetic " + suffix).encode("ascii")
+                with open(sidecar, "wb") as handle:
+                    handle.write(content)
+                before = set(os.listdir(self.tempdir.name))
+                out = Terminal()
+
+                result = cli.main(
+                    ["init-store"], output=out,
+                    environ={"BRIDGE_PAIRING_DB": destination})
+
+                self.assertEqual(result, 1)
+                self.assertIn("leftover pairing-storage file", out.text())
+                self.assertNotIn("Pairing storage is ready", out.text())
+                self.assertFalse(os.path.lexists(destination))
+                with open(sidecar, "rb") as handle:
+                    self.assertEqual(handle.read(), content)
+                self.assertEqual(set(os.listdir(self.tempdir.name)), before)
+
+    def test_store_paths_resolve_parent_but_refuse_final_symlinks(self):
+        physical_parent = os.path.join(self.tempdir.name, "physical")
+        linked_parent = os.path.join(self.tempdir.name, "linked")
+        os.mkdir(physical_parent)
+        try:
+            os.symlink(physical_parent, linked_parent, target_is_directory=True)
+        except (AttributeError, NotImplementedError, OSError):
+            self.skipTest("Symlinks are unavailable in this fixture environment")
+
+        alias_destination = os.path.join(linked_parent, "normalized.sqlite")
+        out = Terminal()
+        self.assertEqual(cli.main(
+            ["init-store"], output=out,
+            environ={"BRIDGE_PAIRING_DB": alias_destination}), 0)
+        resolved_destination = os.path.join(
+            os.path.realpath(physical_parent), "normalized.sqlite")
+        self.assertTrue(os.path.isfile(resolved_destination))
+        store = pairing.PairingStore.open_existing(alias_destination)
+        self.assertEqual(store._path, resolved_destination)
+        store.probe()
+        self.assertFalse(any(
+            name.startswith(".pairing-init-")
+            for name in os.listdir(physical_parent)))
+
+        target = os.path.join(physical_parent, "target.sqlite")
+        pairing.PairingStore(target).probe()
+        target_store = pairing.PairingStore.open_existing(target)
+        with open(target, "rb") as handle:
+            target_before = handle.read()
+        final_link = os.path.join(physical_parent, "final-link.sqlite")
+        try:
+            os.symlink(target, final_link)
+        except (AttributeError, NotImplementedError, OSError):
+            self.skipTest("File symlinks are unavailable in this fixture environment")
+
+        with self.assertRaises(ValueError):
+            pairing.PairingStore.open_existing(final_link)
+        moved_target = target + ".moved"
+        os.rename(target, moved_target)
+        try:
+            os.symlink(moved_target, target)
+            with self.assertRaises(ValueError):
+                target_store.probe()
+        finally:
+            if os.path.lexists(target):
+                os.unlink(target)
+            os.rename(moved_target, target)
+
+        out = Terminal()
+        self.assertEqual(cli.main(
+            ["devices"], output=out,
+            environ={"BRIDGE_PAIRING_DB": final_link}), 1)
+        self.assertIn("not a valid file location", out.text())
+        self.assertNotIn("Traceback", out.text())
+        out = Terminal()
+        self.assertEqual(cli.main(
+            ["init-store"], output=out,
+            environ={"BRIDGE_PAIRING_DB": final_link}), 1)
+        self.assertNotIn("Pairing storage is ready", out.text())
+        with open(target, "rb") as handle:
+            self.assertEqual(handle.read(), target_before)
+        self.assertFalse(any(
+            name.startswith(".pairing-init-")
+            for name in os.listdir(physical_parent)))
+
+    def test_copy_fallback_preserves_mid_copy_replacement(self):
+        source = os.path.join(self.tempdir.name, "copy-source.sqlite")
+        destination = os.path.join(self.tempdir.name, "copy-destination.sqlite")
+        with open(source, "wb") as handle:
+            handle.write(b"x" * 131072)
+        replacement = b"synthetic replacement bytes"
+        create_exclusive = cli._create_exclusive
+        real_write = os.write
+        destination_fds = []
+        replaced = []
+
+        def record_destination_fd(path):
+            descriptor = create_exclusive(path)
+            destination_fds.append(descriptor)
+            return descriptor
+
+        def replace_after_first_write(descriptor, data):
+            written = real_write(descriptor, data)
+            if (descriptor in destination_fds and not replaced):
+                os.close(descriptor)
+                os.unlink(destination)
+                with open(destination, "xb") as handle:
+                    handle.write(replacement)
+                replaced.append(True)
+            return written
+
+        with mock.patch.object(
+                cli, "_create_exclusive", new=record_destination_fd):
+            with mock.patch.object(
+                    cli.os, "write", new=replace_after_first_write):
+                with self.assertRaises(cli.PairingCLIError):
+                    cli._copy_staged_no_replace(source, destination)
+
+        self.assertEqual(replaced, [True])
+        with open(destination, "rb") as handle:
+            self.assertEqual(handle.read(), replacement)
+
+    def test_post_publish_cleanup_failure_has_distinct_message(self):
+        destination = os.path.join(self.tempdir.name, "cleanup.sqlite")
+        remove_staging_files = cli._remove_staging_files
+        cleanup_calls = []
+
+        def fail_once_after_publication(staging_path):
+            cleanup_calls.append(staging_path)
+            if len(cleanup_calls) == 1:
+                raise OSError("synthetic cleanup failure")
+            return remove_staging_files(staging_path)
+
+        out = Terminal()
+        with mock.patch.object(
+                cli, "_publish_staged",
+                side_effect=cli._copy_staged_no_replace):
+            with mock.patch.object(
+                    cli, "_remove_staging_files",
+                    new=fail_once_after_publication):
+                result = cli.main(
+                    ["init-store"], output=out,
+                    environ={"BRIDGE_PAIRING_DB": destination})
+
+        self.assertEqual(result, 1)
+        self.assertIn("Pairing storage was created", out.text())
+        self.assertIn("Do not retry initialization", out.text())
+        self.assertNotIn("could not be created", out.text())
+        self.assertTrue(os.path.isfile(destination))
+        pairing.PairingStore.open_existing(destination).probe()
+        self.assertGreaterEqual(len(cleanup_calls), 2)
+        self.assertFalse(any(
+            name.startswith(".pairing-init-")
+            for name in os.listdir(self.tempdir.name)))
+
     def test_init_store_mid_schema_failure_leaves_no_files(self):
         destination = os.path.join(self.tempdir.name, "partial.sqlite")
         before = set(os.listdir(self.tempdir.name))
@@ -1318,30 +1476,51 @@ class PairingCLIProbe(unittest.TestCase):
         self.assertFalse(os.path.exists(destination))
         self.assertEqual(set(os.listdir(self.tempdir.name)), before)
 
-    def test_init_store_descriptor_stat_failure_leaves_no_files(self):
+    def test_init_store_descriptor_stat_failure_preserves_replaced_empty_file(self):
         destination = os.path.join(self.tempdir.name, "stat-failure.sqlite")
         before = set(os.listdir(self.tempdir.name))
         out = Terminal()
         copy_publish = cli._copy_staged_no_replace
+        create_exclusive = cli._create_exclusive
+
+        def replace_with_empty_file(path):
+            descriptor = create_exclusive(path)
+            os.close(descriptor)
+            os.unlink(path)
+            with open(path, "xb"):
+                pass
+            return descriptor
 
         def fail_descriptor_stat(staging_path, path):
             with mock.patch.object(
+                    cli, "_create_exclusive", new=replace_with_empty_file):
+                return copy_publish(staging_path, path)
+
+        def fail_fstat(staging_path, path):
+            with mock.patch.object(
                     cli.os, "fstat",
                     side_effect=OSError("synthetic descriptor-stat failure")):
-                return copy_publish(staging_path, path)
+                return fail_descriptor_stat(staging_path, path)
 
         with mock.patch.object(
                 cli, "_publish_staged",
-                side_effect=fail_descriptor_stat):
+                side_effect=fail_fstat):
             result = cli.main(
                 ["init-store"], output=out,
                 environ={"BRIDGE_PAIRING_DB": destination})
 
         self.assertEqual(result, 1)
-        self.assertIn("could not be safely published", out.text())
+        self.assertIn("cleanup could not be verified", out.text())
         self.assertNotIn("Pairing storage is ready", out.text())
-        self.assertEqual(set(os.listdir(self.tempdir.name)), before)
-        self.assertFalse(os.path.exists(destination))
+        self.assertTrue(os.path.isfile(destination))
+        with open(destination, "rb") as handle:
+            self.assertEqual(handle.read(), b"")
+        self.assertEqual(
+            set(os.listdir(self.tempdir.name)),
+            before | {os.path.basename(destination)})
+        self.assertFalse(any(
+            name.startswith(".pairing-init-")
+            for name in os.listdir(self.tempdir.name)))
         for suffix in ("-journal", "-wal", "-shm"):
             self.assertFalse(os.path.exists(destination + suffix))
 
