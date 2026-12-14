@@ -333,7 +333,14 @@ def _normalized_store_path(path):
     parent, name = os.path.split(path)
     if name in ("", ".", ".."):
         raise ValueError("pairing store path must name a file")
-    resolved_parent = os.path.realpath(parent or os.curdir)
+    raw_parent = parent or os.curdir
+    parent_info = os.stat(raw_parent)
+    if not stat_module.S_ISDIR(parent_info.st_mode):
+        raise NotADirectoryError("pairing store parent must be a folder")
+    resolved_parent = os.path.realpath(raw_parent)
+    resolved_info = os.stat(resolved_parent)
+    if not stat_module.S_ISDIR(resolved_info.st_mode):
+        raise NotADirectoryError("pairing store parent must be a folder")
     normalized = os.path.join(resolved_parent, name)
     try:
         info = os.lstat(normalized)
@@ -345,25 +352,46 @@ def _normalized_store_path(path):
     return normalized
 
 
-def _sqlite_uri(path, mode, windows=None):
-    use_windows_paths = os.name == "nt" if windows is None else windows
-    if use_windows_paths:
-        path = str(path)
-        extended_unc_prefix = "\\\\?\\UNC\\"
-        extended_prefix = "\\\\?\\"
-        if path.upper().startswith(extended_unc_prefix.upper()):
-            path = "\\\\" + path[len(extended_unc_prefix):]
-        elif path.startswith(extended_prefix):
-            path = path[len(extended_prefix):]
-        forward_path = path.replace("\\", "/")
-        if forward_path.startswith("//"):
-            encoded_path = quote(forward_path.lstrip("/"), safe="/:")
-            uri = "file:////" + encoded_path
-        else:
-            encoded_path = quote(forward_path, safe="/:")
-            uri = "file:///" + encoded_path
-        return uri + "?mode=" + mode
-    return Path(_normalized_store_path(path)).as_uri() + "?mode=" + mode
+def _windows_sqlite_uri(path, mode):
+    if not isinstance(path, str) or not path:
+        raise ValueError("unsupported Windows pairing location")
+    path = path.replace("/", "\\")
+    extended_unc_prefix = "\\\\?\\UNC\\"
+    extended_prefix = "\\\\?\\"
+    if path.upper().startswith(extended_unc_prefix.upper()):
+        path = "\\\\" + path[len(extended_unc_prefix):]
+    elif path.startswith(extended_prefix):
+        extended_path = path[len(extended_prefix):]
+        if re.match(r"^[A-Za-z]:\\", extended_path) is None:
+            raise ValueError("unsupported Windows pairing location")
+        path = extended_path
+
+    if path.startswith("\\\\.\\") or path.startswith("\\??\\"):
+        raise ValueError("unsupported Windows pairing location")
+    if path.startswith("\\\\"):
+        components = path[2:].split("\\")
+        if (len(components) < 3
+                or any(component in ("", ".", "..")
+                       for component in components)):
+            raise ValueError("unsupported Windows pairing location")
+        encoded_path = quote(path[2:].replace("\\", "/"), safe="/:")
+        uri = "file:////" + encoded_path
+    else:
+        if re.match(r"^[A-Za-z]:\\", path) is None:
+            raise ValueError("unsupported Windows pairing location")
+        components = path[3:].split("\\")
+        if any(component in ("", ".", "..") for component in components):
+            raise ValueError("unsupported Windows pairing location")
+        encoded_path = quote(path.replace("\\", "/"), safe="/:")
+        uri = "file:///" + encoded_path
+    return uri + "?mode=" + mode
+
+
+def _sqlite_uri(path, mode):
+    normalized = _normalized_store_path(path)
+    if os.name == "nt":
+        return _windows_sqlite_uri(normalized, mode)
+    return Path(normalized).as_uri() + "?mode=" + mode
 
 
 class PairingStore:

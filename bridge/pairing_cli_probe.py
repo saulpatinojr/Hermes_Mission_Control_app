@@ -1121,6 +1121,32 @@ class PairingCLIProbe(unittest.TestCase):
         self.assertIn("init-store", out.text())
         self.assertNotIn("Traceback", out.text())
 
+        missing_parent = os.path.join(
+            self.tempdir.name, "missing-parent", "..", "dotdot-target.sqlite")
+        out = Terminal()
+        self.assertEqual(cli.main(
+            ["devices"], output=out,
+            environ={"BRIDGE_PAIRING_DB": missing_parent}), 1)
+        self.assertIn("missing", out.text().lower())
+        self.assertNotIn("not a valid file location", out.text())
+        out = Terminal()
+        self.assertEqual(cli.main(
+            ["init-store"], output=out,
+            environ={"BRIDGE_PAIRING_DB": missing_parent}), 1)
+        self.assertIn("missing", out.text().lower())
+        self.assertFalse(os.path.exists(
+            os.path.join(self.tempdir.name, "dotdot-target.sqlite")))
+        self.assertFalse(any(
+            name.startswith(".pairing-init-")
+            for name in os.listdir(self.tempdir.name)))
+
+        out = Terminal()
+        self.assertEqual(cli.main(
+            ["devices"], output=out,
+            environ={"BRIDGE_PAIRING_DB": ":memory:"}), 1)
+        self.assertIn("not a valid file location", out.text())
+        self.assertNotIn("missing", out.text().lower())
+
         schema_less = os.path.join(self.tempdir.name, "schema-less.sqlite")
         sqlite3.connect(schema_less).close()
         with open(schema_less, "rb") as handle:
@@ -1282,6 +1308,16 @@ class PairingCLIProbe(unittest.TestCase):
             ["devices"], output=out,
             environ={"BRIDGE_PAIRING_DB": folder}), 1)
         self.assertIn("folder", out.text().lower())
+        out = Terminal()
+        self.assertEqual(cli.main(
+            ["init-store"], output=out,
+            environ={"BRIDGE_PAIRING_DB": folder}), 1)
+        self.assertIn("folder", out.text().lower())
+        out = Terminal()
+        self.assertEqual(cli.main(
+            ["devices"], output=out,
+            environ={"BRIDGE_PAIRING_DB": folder + os.sep}), 1)
+        self.assertIn("not a valid file location", out.text())
 
         out = Terminal()
         with mock.patch.object(cli, "pairing", None):
@@ -1345,22 +1381,25 @@ class PairingCLIProbe(unittest.TestCase):
         except (AttributeError, NotImplementedError, OSError):
             self.skipTest("Symlinks are unavailable in this fixture environment")
 
-        nested_parent = os.path.join(physical_parent, "nested")
-        os.mkdir(nested_parent)
-        nested_link = os.path.join(self.tempdir.name, "nested-link")
-        os.symlink(nested_parent, nested_link, target_is_directory=True)
-        dotdot_destination = os.path.join(
-            nested_link, "..", "through-link-parent.sqlite")
-        resolved_dotdot = os.path.join(
-            physical_parent, "through-link-parent.sqlite")
-        self.assertEqual(
-            pairing._normalized_store_path(dotdot_destination), resolved_dotdot)
-        out = Terminal()
-        self.assertEqual(cli.main(
-            ["init-store"], output=out,
-            environ={"BRIDGE_PAIRING_DB": dotdot_destination}), 0)
-        pairing.PairingStore.open_existing(dotdot_destination).probe()
-        self.assertTrue(os.path.isfile(resolved_dotdot))
+        resolved_physical_parent = os.path.realpath(physical_parent)
+        if os.name == "posix":
+            nested_parent = os.path.join(resolved_physical_parent, "nested")
+            os.mkdir(nested_parent)
+            nested_link = os.path.join(self.tempdir.name, "nested-link")
+            os.symlink(nested_parent, nested_link, target_is_directory=True)
+            dotdot_destination = os.path.join(
+                nested_link, "..", "through-link-parent.sqlite")
+            resolved_dotdot = os.path.join(
+                os.path.realpath(physical_parent), "through-link-parent.sqlite")
+            self.assertEqual(
+                pairing._normalized_store_path(dotdot_destination),
+                resolved_dotdot)
+            out = Terminal()
+            self.assertEqual(cli.main(
+                ["init-store"], output=out,
+                environ={"BRIDGE_PAIRING_DB": dotdot_destination}), 0)
+            pairing.PairingStore.open_existing(dotdot_destination).probe()
+            self.assertTrue(os.path.isfile(resolved_dotdot))
 
         alias_destination = os.path.join(linked_parent, "normalized.sqlite")
         out = Terminal()
@@ -1368,7 +1407,7 @@ class PairingCLIProbe(unittest.TestCase):
             ["init-store"], output=out,
             environ={"BRIDGE_PAIRING_DB": alias_destination}), 0)
         resolved_destination = os.path.join(
-            os.path.realpath(physical_parent), "normalized.sqlite")
+            resolved_physical_parent, "normalized.sqlite")
         self.assertTrue(os.path.isfile(resolved_destination))
         store = pairing.PairingStore.open_existing(alias_destination)
         self.assertEqual(store._path, resolved_destination)
@@ -1377,7 +1416,7 @@ class PairingCLIProbe(unittest.TestCase):
             name.startswith(".pairing-init-")
             for name in os.listdir(physical_parent)))
 
-        target = os.path.join(physical_parent, "target.sqlite")
+        target = os.path.join(resolved_physical_parent, "target.sqlite")
         pairing.PairingStore(target).probe()
         target_store = pairing.PairingStore.open_existing(target)
         with open(target, "rb") as handle:
@@ -1390,6 +1429,11 @@ class PairingCLIProbe(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             pairing.PairingStore.open_existing(final_link)
+        with mock.patch.object(pairing.os, "name", "nt"):
+            with mock.patch.object(pairing, "_windows_sqlite_uri") as formatter:
+                with self.assertRaises(ValueError):
+                    pairing._sqlite_uri(final_link, "ro")
+            formatter.assert_not_called()
         moved_target = target + ".moved"
         os.rename(target, moved_target)
         try:
@@ -1418,7 +1462,7 @@ class PairingCLIProbe(unittest.TestCase):
             name.startswith(".pairing-init-")
             for name in os.listdir(physical_parent)))
 
-    def test_copy_fallback_detects_replacement_before_identity_check(self):
+    def test_copy_fallback_identity_check_rejects_path_change(self):
         source = os.path.join(self.tempdir.name, "copy-source.sqlite")
         destination = os.path.join(self.tempdir.name, "copy-destination.sqlite")
         replacement_path = os.path.join(self.tempdir.name, "replacement.sqlite")
@@ -1432,8 +1476,11 @@ class PairingCLIProbe(unittest.TestCase):
 
         def move_coexisting_replacement(path, identity):
             if path == destination and not replaced:
-                os.replace(replacement_path, destination)
+                if os.name == "posix":
+                    os.replace(replacement_path, destination)
                 replaced.append(True)
+                if os.name != "posix":
+                    return False
             return same_file(path, identity)
 
         with mock.patch.object(
@@ -1443,9 +1490,14 @@ class PairingCLIProbe(unittest.TestCase):
 
         self.assertIn("changed during setup", str(raised.exception))
         self.assertEqual(replaced, [True])
-        self.assertFalse(os.path.exists(replacement_path))
-        with open(destination, "rb") as handle:
-            self.assertEqual(handle.read(), replacement)
+        if os.name == "posix":
+            self.assertFalse(os.path.exists(replacement_path))
+            with open(destination, "rb") as handle:
+                self.assertEqual(handle.read(), replacement)
+        else:
+            self.assertFalse(os.path.exists(destination))
+            with open(replacement_path, "rb") as handle:
+                self.assertEqual(handle.read(), replacement)
 
     def test_post_publish_cleanup_failure_has_distinct_message(self):
         destination = os.path.join(self.tempdir.name, "cleanup.sqlite")

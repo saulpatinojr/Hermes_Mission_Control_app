@@ -42,10 +42,20 @@ def _open_store(environ=None, require_offers=True):
         raise PairingCLIError(
             "Pairing support is unavailable. Restore pairing.py beside the bridge.")
     path = _configured_path(environ)
-    if os.path.islink(path):
+    try:
+        path = pairing._normalized_store_path(path)
+    except ValueError:
         raise PairingCLIError(
             "The configured pairing location is not a valid file location. "
-            "Choose a file for pairing storage.")
+            "Choose a file for pairing storage.") from None
+    except (FileNotFoundError, NotADirectoryError):
+        raise PairingCLIError(
+            "The configured pairing store or containing folder is missing. "
+            "Check the configured file location.") from None
+    except OSError:
+        raise PairingCLIError(
+            "The configured pairing location is not a valid file location. "
+            "Choose a file for pairing storage.") from None
     if os.path.isdir(path):
         raise PairingCLIError(
             "The configured pairing location is a folder. Set BRIDGE_PAIRING_DB "
@@ -54,12 +64,6 @@ def _open_store(environ=None, require_offers=True):
         raise PairingCLIError(
             "The configured pairing store is missing. Check BRIDGE_PAIRING_DB; "
             "for first use, run 'python pairing_cli.py init-store'.")
-    try:
-        path = pairing._normalized_store_path(path)
-    except (ValueError, OSError):
-        raise PairingCLIError(
-            "The configured pairing location is not a valid file location. "
-            "Choose a file for pairing storage.") from None
     try:
         store = pairing.PairingStore.open_existing(path)
         store.probe(require_offers=require_offers)
@@ -235,12 +239,24 @@ def _initialize_store(environ=None, output=None):
     path = _configured_path(environ)
     try:
         path = pairing._normalized_store_path(path)
-    except (ValueError, OSError):
+    except ValueError:
+        raise PairingCLIError(
+            "The configured pairing location is not a valid file location. "
+            "Choose a file for pairing storage.") from None
+    except (FileNotFoundError, NotADirectoryError):
+        raise PairingCLIError(
+            "The configured pairing store or containing folder is missing. "
+            "Check the configured file location.") from None
+    except OSError:
         raise PairingCLIError(
             "The configured pairing location is not a valid file location. "
             "Choose a file for pairing storage.") from None
     try:
         if os.path.lexists(path):
+            if os.path.isdir(path):
+                raise PairingCLIError(
+                    "The configured pairing location is a folder. "
+                    "Choose a file for pairing storage.")
             raise PairingCLIError(
                 "A file or folder already exists at the configured pairing "
                 "location. It was left unchanged.")

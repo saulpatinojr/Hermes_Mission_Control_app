@@ -1027,19 +1027,37 @@ class PairingProbe(unittest.TestCase):
 
     def test_sqlite_uri_encodes_windows_unc_and_extended_paths(self):
         self.assertEqual(
-            pairing._sqlite_uri(
-                r"\\server\share\pair #1?.sqlite", "rw", windows=True),
+            pairing._windows_sqlite_uri(
+                r"\\server\share\pair #1?.sqlite", "rw"),
             "file:////server/share/pair%20%231%3F.sqlite?mode=rw")
         self.assertEqual(
-            pairing._sqlite_uri(
+            pairing._windows_sqlite_uri(
                 r"\\?\UNC\server\share\pairing store.sqlite",
-                "ro", windows=True),
+                "ro"),
             "file:////server/share/pairing%20store.sqlite?mode=ro")
         self.assertEqual(
-            pairing._sqlite_uri(
+            pairing._windows_sqlite_uri(
                 r"\\?\C:\Program Files\pairing.sqlite",
-                "rwc", windows=True),
+                "rwc"),
             "file:///C:/Program%20Files/pairing.sqlite?mode=rwc")
+        self.assertEqual(
+            pairing._windows_sqlite_uri(
+                r"C:\Program Files\Pair%1.sqlite", "rw"),
+            "file:///C:/Program%20Files/Pair%251.sqlite?mode=rw")
+        self.assertEqual(
+            pairing._windows_sqlite_uri(
+                r"\\?\unc\server\share\pairing.sqlite", "ro"),
+            "file:////server/share/pairing.sqlite?mode=ro")
+        for unsupported in (
+                r"\\?\Volume{12345678-1234-1234-1234-123456789abc}\pairing.sqlite",
+                r"\\?\GLOBALROOT\Device\HarddiskVolume1\pairing.sqlite",
+                r"\\.\PhysicalDrive0",
+                r"\\?\UNC\server",
+                r"\\server",
+                r"C:relative.sqlite"):
+            with self.subTest(path=unsupported):
+                with self.assertRaises(ValueError):
+                    pairing._windows_sqlite_uri(unsupported, "ro")
 
     def test_stored_hashes_must_be_lowercase_hex(self):
         offer, claim, collected = self.full_pair()
@@ -1166,6 +1184,14 @@ class PairingProbe(unittest.TestCase):
         for bad in (":memory:", " :memory: ", "", "   ", None, 5):
             with self.assertRaises(ValueError):
                 PairingStore.open_existing(bad, clock=self.clock)
+        missing_parent = os.path.join(
+            self.tempdir.name, "missing-parent", "..", "dotdot-target.sqlite")
+        with self.assertRaises(FileNotFoundError):
+            PairingStore.open_existing(missing_parent, clock=self.clock)
+        with self.assertRaises(FileNotFoundError):
+            PairingStore(missing_parent, clock=self.clock)
+        self.assertFalse(os.path.exists(
+            os.path.join(self.tempdir.name, "dotdot-target.sqlite")))
         missing = os.path.join(self.tempdir.name, "does-not-exist.sqlite")
         store = PairingStore.open_existing(missing, clock=self.clock)
         with self.assertRaises(sqlite3.Error):
