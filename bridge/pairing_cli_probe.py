@@ -1494,6 +1494,7 @@ class PairingCLIProbe(unittest.TestCase):
     def test_windows_unsupported_locations_fail_before_store_access(self):
         invalid_paths = (
             r"C:\folder\pairing.sqlite:stream",
+            r"C:",
             r"1:stream",
             r"7:\folder\pairing.sqlite",
             r"_:stream",
@@ -1505,6 +1506,9 @@ class PairingCLIProbe(unittest.TestCase):
             r"\\?\C:\folder.\pairing.sqlite",
             r"\\?\C:\folder \pairing.sqlite",
             r"\\?\UNC\server\share\pairing.sqlite.",
+            r"\\?\C:\work\\pairing.sqlite",
+            r"\\?\C:\work\\sub\pairing.sqlite",
+            r"\\?\UNC\server\share\\pairing.sqlite",
         )
         real_stat = pairing.os.stat
         touched_windows_paths = []
@@ -1518,6 +1522,8 @@ class PairingCLIProbe(unittest.TestCase):
         with mock.patch.object(pairing.os, "path", pairing.ntpath):
             with mock.patch.object(
                     pairing.os, "stat", side_effect=guarded_stat):
+                with self.assertRaisesRegex(ValueError, "must name a file"):
+                    pairing._normalized_store_path(r"C:")
                 for path in invalid_paths:
                     with self.subTest(path=path):
                         with self.assertRaises(ValueError):
@@ -1537,8 +1543,8 @@ class PairingCLIProbe(unittest.TestCase):
     def test_windows_multicomponent_collapse_reports_parent_error_plainly(self):
         cases = (
             (r"C:\work\existing-file\child\..\..\pairing.sqlite",
-             r"C:\work\existing-file\child", NotADirectoryError,
-             "not a folder"),
+             r"C:\work\existing-file\child", FileNotFoundError,
+             "missing"),
             (r"C:missing-parent\..\pairing.sqlite",
              r"C:\work\missing-parent", FileNotFoundError,
              "missing"),
@@ -1554,7 +1560,7 @@ class PairingCLIProbe(unittest.TestCase):
             raise AssertionError("unexpected Windows component lookup")
 
         def guarded_stat(candidate, *args, **kwargs):
-            if candidate.startswith("C:\\"):
+            if candidate.startswith("C:"):
                 raise AssertionError("destination filesystem lookup happened")
             return real_stat(candidate, *args, **kwargs)
 
