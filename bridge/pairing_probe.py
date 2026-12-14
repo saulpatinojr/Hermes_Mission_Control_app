@@ -780,8 +780,11 @@ class PairingProbe(unittest.TestCase):
             ntpath.normcase(r"\\?\C:\work"),
             ntpath.normcase(r"\\?\C:\work\existing-dir"),
             ntpath.normcase(r"\\?\UNC\server\share\existing-dir"),
+            ntpath.normcase(r"C:\restricted-survivor\existing-dir"),
         }
         files = {ntpath.normcase(r"C:\work\existing-file")}
+        restricted_survivor = ntpath.normcase(r"C:\restricted-survivor")
+        file_child = ntpath.normcase(r"C:\work\existing-file\child")
         checked = []
 
         def fake_stat(path):
@@ -790,6 +793,10 @@ class PairingProbe(unittest.TestCase):
             self.assertNotIn(".", tail.split("\\"))
             self.assertNotIn("..", tail.split("\\"))
             path = ntpath.normcase(path)
+            if path == restricted_survivor:
+                raise PermissionError
+            if path == file_child:
+                raise NotADirectoryError
             if path in directories:
                 mode = pairing.stat_module.S_IFDIR
             elif path in files:
@@ -812,7 +819,11 @@ class PairingProbe(unittest.TestCase):
              r"C:\work\dangling-symlink", FileNotFoundError),
             (r"C:\work\existing-file\..",
              r"C:\work\existing-file", NotADirectoryError),
+            (r"C:\work\existing-file\child\..\..",
+             r"C:\work\existing-file\child", NotADirectoryError),
             (r"missing-parent\..",
+             r"C:\work\missing-parent", FileNotFoundError),
+            (r"C:missing-parent\..",
              r"C:\work\missing-parent", FileNotFoundError),
             (r"\work\missing-parent\..",
              r"C:\work\missing-parent", FileNotFoundError),
@@ -844,11 +855,27 @@ class PairingProbe(unittest.TestCase):
              r"\\?\C:\work\existing-dir"),
             (r"\\?\UNC\server\share\existing-dir\..",
              r"\\?\UNC\server\share\existing-dir"),
+            (r"C:\restricted-survivor\existing-dir\..",
+             r"C:\restricted-survivor\existing-dir"),
         )
         for path, target in valid_cases:
             with self.subTest(path=path):
                 validate(path)
                 self.assertEqual(checked, [ntpath.normcase(target)])
+
+    def test_windows_location_validation_keeps_drive_forms(self):
+        supported = (
+            r"C:\folder\pairing.sqlite",
+            r"C:relative.sqlite",
+            r"\root-relative\pairing.sqlite",
+            r"relative\pairing.sqlite",
+            r"\\server\share\pairing.sqlite",
+            r"\\?\C:\folder\pairing.sqlite",
+            r"\\?\UNC\server\share\pairing.sqlite",
+        )
+        for path in supported:
+            with self.subTest(path=path):
+                pairing._validate_windows_location(path)
 
     def test_windows_path_without_dotdot_skips_incremental_stat(self):
         directory_stat = os.stat_result(
@@ -1171,6 +1198,9 @@ class PairingProbe(unittest.TestCase):
                 r"\\server\share\folder:bad\pairing.sqlite",
                 r"\\server?\share\pairing.sqlite",
                 r"\\server\share?\pairing.sqlite",
+                r"1:stream",
+                r"7:\folder\pairing.sqlite",
+                r"_:stream",
                 r"\\?\C:\folder.\pairing.sqlite",
                 r"\\?\C:\folder \pairing.sqlite",
                 r"\\?\UNC\server\share\pairing.sqlite."):

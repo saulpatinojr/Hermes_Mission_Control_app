@@ -4,6 +4,7 @@
 import io
 import json
 import os
+import posixpath
 import sqlite3
 import sys
 import tempfile
@@ -1394,7 +1395,7 @@ class PairingCLIProbe(unittest.TestCase):
             self.skipTest("Symlinks are unavailable in this fixture environment")
 
         resolved_physical_parent = os.path.realpath(physical_parent)
-        if os.name == "posix":
+        if os.path is posixpath:
             nested_parent = os.path.join(resolved_physical_parent, "nested")
             os.mkdir(nested_parent)
             nested_link = os.path.join(self.tempdir.name, "nested-link")
@@ -1441,6 +1442,19 @@ class PairingCLIProbe(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "symbolic link"):
             pairing.PairingStore.open_existing(final_link)
+        hop_dir = os.path.join(physical_parent, "hop")
+        os.mkdir(hop_dir)
+        hop_dotdot_link = os.path.join(
+            hop_dir, os.pardir, "final-link.sqlite")
+        with mock.patch.object(
+                pairing, "_validate_windows_parent_components",
+                wraps=pairing._validate_windows_parent_components) as validator:
+            with self.assertRaisesRegex(ValueError, "symbolic link"):
+                pairing.PairingStore.open_existing(hop_dotdot_link)
+        if os.path is pairing.ntpath:
+            validator.assert_called_once()
+        else:
+            validator.assert_not_called()
         with mock.patch.object(pairing.os, "name", "nt"):
             with mock.patch.object(pairing, "_windows_sqlite_uri") as formatter:
                 with mock.patch.object(
@@ -1480,6 +1494,9 @@ class PairingCLIProbe(unittest.TestCase):
     def test_windows_unsupported_locations_fail_before_store_access(self):
         invalid_paths = (
             r"C:\folder\pairing.sqlite:stream",
+            r"1:stream",
+            r"7:\folder\pairing.sqlite",
+            r"_:stream",
             r"\\server:bad\share\pairing.sqlite",
             r"\\server\share:bad\pairing.sqlite",
             r"\\server\share\folder:stream\pairing.sqlite",
@@ -1493,7 +1510,7 @@ class PairingCLIProbe(unittest.TestCase):
         touched_windows_paths = []
 
         def guarded_stat(path, *args, **kwargs):
-            if path.startswith("C:") or path.startswith("\\\\"):
+            if path.startswith(("C:", "1:", "7:", "_:", "\\\\")):
                 touched_windows_paths.append(path)
                 raise AssertionError("filesystem access happened")
             return real_stat(path, *args, **kwargs)
@@ -1516,6 +1533,57 @@ class PairingCLIProbe(unittest.TestCase):
                                 "not a valid file location", output.text())
                             self.assertNotIn("Traceback", output.text())
         self.assertEqual(touched_windows_paths, [])
+
+    def test_windows_multicomponent_collapse_reports_parent_error_plainly(self):
+        cases = (
+            (r"C:\work\existing-file\child\..\..\pairing.sqlite",
+             r"C:\work\existing-file\child", NotADirectoryError,
+             "not a folder"),
+            (r"C:missing-parent\..\pairing.sqlite",
+             r"C:\work\missing-parent", FileNotFoundError,
+             "missing"),
+        )
+        real_stat = pairing.os.stat
+        checked = []
+
+        def windows_component_stat(candidate):
+            checked.append(candidate)
+            for _, target, error_type, _ in cases:
+                if candidate == target:
+                    raise error_type
+            raise AssertionError("unexpected Windows component lookup")
+
+        def guarded_stat(candidate, *args, **kwargs):
+            if candidate.startswith("C:\\"):
+                raise AssertionError("destination filesystem lookup happened")
+            return real_stat(candidate, *args, **kwargs)
+
+        real_validator = pairing._validate_windows_parent_components
+
+        def validate_components(parent):
+            return real_validator(
+                parent, stat_func=windows_component_stat, cwd=r"C:\work")
+
+        with mock.patch.object(pairing.os, "path", pairing.ntpath):
+            with mock.patch.object(
+                    pairing, "_validate_windows_parent_components",
+                    side_effect=validate_components) as validator:
+                with mock.patch.object(pairing.os, "stat", side_effect=guarded_stat):
+                    for path, target, error_type, message in cases:
+                        with self.subTest(path=path):
+                            with self.assertRaises(error_type):
+                                pairing.PairingStore.open_existing(path)
+                            for command in (["devices"], ["init-store"]):
+                                output = Terminal()
+                                self.assertEqual(cli.main(
+                                    command, output=output,
+                                    environ={"BRIDGE_PAIRING_DB": path}), 1)
+                                self.assertIn(message, output.text())
+                                self.assertNotIn("Traceback", output.text())
+        self.assertEqual(validator.call_count, 6)
+        self.assertEqual(
+            checked,
+            [target for _, target, _, _ in cases for _ in range(3)])
 
     def test_copy_fallback_identity_check_rejects_path_change(self):
         source = os.path.join(self.tempdir.name, "copy-source.sqlite")

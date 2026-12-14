@@ -354,7 +354,9 @@ def _validate_windows_location(path):
                 or any("?" in component for component in components[:2])):
             raise ValueError("unsupported Windows pairing location")
     else:
-        _, tail = ntpath.splitdrive(path)
+        drive, tail = ntpath.splitdrive(path)
+        if drive and re.fullmatch(r"[A-Za-z]:", drive) is None:
+            raise ValueError("unsupported Windows pairing location")
         components = tail.lstrip("\\").split("\\")
         if any(":" in component for component in components):
             raise ValueError("unsupported Windows pairing location")
