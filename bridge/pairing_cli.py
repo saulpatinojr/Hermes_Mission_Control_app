@@ -18,9 +18,20 @@ except ImportError:
     except ImportError:
         pairing = None
 
+try:
+    from vendor.nayuki.qrcodegen import QrCode
+except ImportError:
+    try:
+        from .vendor.nayuki.qrcodegen import QrCode
+    except ImportError:
+        QrCode = None
+
 
 DEFAULT_WAIT_SECONDS = 120.0
 POLL_INTERVAL_SECONDS = 0.5
+_QR_DARK_BG = "\x1b[40m"
+_QR_LIGHT_BG = "\x1b[107m"
+_QR_RESET = "\x1b[0m"
 
 
 class PairingCLIError(Exception):
@@ -360,6 +371,99 @@ def _isatty(stream):
         return False
 
 
+def _terminal_qr(payload):
+    """Return a high-contrast half-block QR and its visible column width."""
+    if QrCode is None:
+        return None, 0
+    try:
+        qr = QrCode.encode_binary(payload.encode("utf-8"), QrCode.Ecc.LOW)
+    except (UnicodeError, ValueError, OverflowError):
+        return None, 0
+
+    quiet = 4
+    width = qr.get_size() + quiet * 2
+    height = width if width % 2 == 0 else width + 1
+
+    def module(x, y):
+        source_x = x - quiet
+        source_y = y - quiet
+        return (0 <= source_x < qr.get_size()
+                and 0 <= source_y < qr.get_size()
+                and qr.get_module(source_x, source_y))
+
+    rows = []
+    for y in range(0, height, 2):
+        cells = []
+        for x in range(width):
+            top_dark = module(x, y)
+            bottom_dark = module(x, y + 1)
+            if top_dark == bottom_dark:
+                cells.append((_QR_DARK_BG if top_dark else _QR_LIGHT_BG) + " ")
+            else:
+                foreground = "30" if top_dark else "97"
+                background = "40" if bottom_dark else "107"
+                cells.append(f"\x1b[{foreground};{background}m▀")
+        rows.append("".join(cells) + _QR_RESET)
+    return "\n".join(rows) + "\n", width
+
+
+def _terminal_columns(output=None):
+    stream = sys.stdout if output is None else output
+    try:
+        return os.get_terminal_size(stream.fileno()).columns
+    except (AttributeError, OSError, TypeError, ValueError):
+        return 0
+
+
+def _supports_terminal_qr():
+    return ("NO_COLOR" not in os.environ
+            and os.environ.get("TERM", "").lower() != "dumb")
+
+
+def _expiry_message(expires_at):
+    remaining = max(0.0, expires_at - time.time())
+    if remaining < 60:
+        return "This request expires in less than a minute."
+    minutes = int((remaining + 59) // 60)
+    return f"This request expires in about {minutes} minutes."
+
+
+def _display_offer(payload, expires_at, output):
+    _say(output, "Waiting for the phone.")
+    _say(output, _expiry_message(expires_at))
+    art, width = _terminal_qr(payload)
+    if not _supports_terminal_qr():
+        fallback_reason = "This terminal cannot show a QR code."
+    elif art is None:
+        fallback_reason = "This request cannot be shown as a QR code."
+    elif _terminal_columns(output) < width:
+        fallback_reason = "This terminal is too narrow to show the QR code."
+    else:
+        encoding = getattr(output, "encoding", None)
+        if isinstance(encoding, str):
+            try:
+                art.encode(encoding)
+            except (LookupError, UnicodeError):
+                fallback_reason = "This terminal cannot display the QR symbols."
+            else:
+                fallback_reason = None
+        else:
+            fallback_reason = None
+        if fallback_reason is None:
+            try:
+                output.write("Point your phone at this code:\n")
+                output.write(art)
+                output.flush()
+                return "qr"
+            except UnicodeError:
+                fallback_reason = "This terminal cannot display the QR symbols."
+
+    _say(output, fallback_reason + " Enter this text on the phone:")
+    output.write(payload + "\n")
+    output.flush()
+    return "text"
+
+
 def _yes(input_fn, prompt):
     try:
         return input_fn(prompt).strip().lower() == "yes"
@@ -436,14 +540,12 @@ def run_pair(store, input_fn=input, output=None, wait_seconds=DEFAULT_WAIT_SECON
              "until its short time limit ends.")
         return 1
     try:
-        _say(output, "Waiting for the phone. Enter this text on the phone:")
-        output.write(payload + "\n")
-        output.flush()
+        _display_offer(payload, offer.expires_at, output)
     except (OSError, UnicodeError):
         # Do not reject or otherwise change an offer because its display failed.
         try:
-            _say(output, "The text could not be displayed. The unused request "
-                 "remains until its short time limit ends.")
+            _say(output, "The request could not be displayed. It remains available "
+                 "until its short time limit ends.")
         except (OSError, UnicodeError):
             pass
         return 1

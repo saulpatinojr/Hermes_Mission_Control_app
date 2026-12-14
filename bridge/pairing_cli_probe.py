@@ -5,7 +5,11 @@ import io
 import json
 import os
 import posixpath
+import re
+import shutil
 import sqlite3
+import struct
+import subprocess
 import sys
 import tempfile
 import threading
@@ -23,6 +27,16 @@ import pairing_cli as cli
 
 
 BASE_URL = "https://fixture.example.test"
+
+
+class SafeTranscript(str):
+    def __repr__(self):
+        redacted = re.sub(
+            r"mc-pair:v1:[A-Za-z0-9_-]+={0,2}",
+            "[pairing text redacted]",
+            str(self),
+        )
+        return repr(redacted)
 
 
 class Terminal:
@@ -44,9 +58,14 @@ class Terminal:
 
     def text(self):
         with self._condition:
-            return "".join(self._text)
+            return SafeTranscript("".join(self._text))
 
     def wait_for(self, text, timeout=5):
+        if text == pairing.PAYLOAD_PREFIX:
+            return self.wait_for_any((
+                "Point your phone at this code:",
+                "Enter this text on the phone:",
+            ), timeout=timeout)
         deadline = time.monotonic() + timeout
         with self._condition:
             while text not in "".join(self._text):
@@ -55,6 +74,18 @@ class Terminal:
                     return False
                 self._condition.wait(remaining)
             return True
+
+    def wait_for_any(self, texts, timeout=5):
+        deadline = time.monotonic() + timeout
+        with self._condition:
+            while True:
+                output = "".join(self._text)
+                if any(text in output for text in texts):
+                    return True
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                self._condition.wait(remaining)
 
 
 class AsciiTerminal(Terminal):
@@ -102,6 +133,34 @@ class DeferredStatusStore:
 
 
 class PairingCLIProbe(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.qr_decoder_temp = tempfile.TemporaryDirectory(
+            prefix="pairing-qr-decoder-fixture-")
+        cls.qr_decoder_path = os.path.join(
+            cls.qr_decoder_temp.name, "decode-fixture")
+        compiler = shutil.which("cc") or shutil.which("gcc")
+        if compiler is None:
+            raise RuntimeError(
+                "An available C compiler is required for the QR fixture decoder.")
+        vendor = os.path.join(HERE, "tests", "vendor", "quirc")
+        sources = [
+            os.path.join(HERE, "tests", "qr_decode_fixture.c"),
+            *(os.path.join(vendor, name) for name in (
+                "decode.c", "identify.c", "quirc.c", "version_db.c")),
+        ]
+        compiled = subprocess.run(
+            [compiler, "-std=c99", "-O2", "-I", vendor,
+             *sources, "-o", cls.qr_decoder_path],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+        if compiled.returncode != 0:
+            cls.qr_decoder_temp.cleanup()
+            raise RuntimeError("The independent QR fixture decoder did not build.")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.qr_decoder_temp.cleanup()
+
     def setUp(self):
         self.tempdir = tempfile.TemporaryDirectory(prefix="pairing-cli-fixture-")
         self.addCleanup(self.tempdir.cleanup)
@@ -122,7 +181,9 @@ class PairingCLIProbe(unittest.TestCase):
     def _stop_bridge(self):
         self.bridge.stop()
         for value in self.guarded:
-            self.assertNotIn(value, self.bridge.output)
+            self.assertFalse(
+                value in self.bridge.output,
+                "Sensitive fixture material appeared in bridge output.")
         self.assertNotIn("got_len=", self.bridge.output)
 
     def _guard(self, *values):
@@ -140,33 +201,149 @@ class PairingCLIProbe(unittest.TestCase):
         finally:
             conn.close()
 
+    def _decode_terminal_qr(self, art):
+        pixel_rows = []
+        pattern = re.compile(r"\x1b\[([0-9;]+)m(▀| )")
+        lines = art.splitlines()
+        self.assertTrue(lines, "The terminal QR image was empty.")
+        expected_width = None
+        for line in lines:
+            if line.endswith("\x1b[0m"):
+                line = line[:-4]
+            top_row = bytearray()
+            bottom_row = bytearray()
+            position = 0
+            for match in pattern.finditer(line):
+                self.assertEqual(
+                    match.start(), position,
+                    "The terminal QR image contained an invalid cell.")
+                codes = {int(code) for code in match.group(1).split(";")}
+                glyph = match.group(2)
+                if glyph == " ":
+                    shade = 0 if 40 in codes else 255 if 107 in codes else None
+                    self.assertIsNotNone(
+                        shade, "A terminal QR cell lacked explicit contrast.")
+                    top_row.append(shade)
+                    bottom_row.append(shade)
+                else:
+                    top_shade = 0 if 30 in codes else 255 if 97 in codes else None
+                    bottom_shade = (
+                        0 if 40 in codes else 255 if 107 in codes else None)
+                    self.assertIsNotNone(
+                        top_shade,
+                        "A terminal QR cell lacked a foreground color.")
+                    self.assertIsNotNone(
+                        bottom_shade,
+                        "A terminal QR cell lacked a background color.")
+                    top_row.append(top_shade)
+                    bottom_row.append(bottom_shade)
+                position = match.end()
+            self.assertEqual(
+                position, len(line),
+                "The terminal QR image contained an invalid cell.")
+            if expected_width is None:
+                expected_width = len(top_row)
+            self.assertEqual(
+                len(top_row), expected_width,
+                "The terminal QR rows had inconsistent widths.")
+            pixel_rows.extend((bytes(top_row), bytes(bottom_row)))
+
+        width = expected_width
+        height = len(pixel_rows)
+        self.assertGreater(width, 0, "The terminal QR image had no modules.")
+        self.assertGreater(height, 0, "The terminal QR image had no rows.")
+        quiet = bytes([255]) * 4
+        self.assertTrue(
+            all(row[:4] == quiet and row[-4:] == quiet for row in pixel_rows),
+            "The terminal QR image did not preserve its side quiet zone.")
+        self.assertTrue(
+            all(row == bytes([255]) * width for row in pixel_rows[:4])
+            and all(row == bytes([255]) * width for row in pixel_rows[-4:]),
+            "The terminal QR image did not preserve its top and bottom quiet zone.")
+        image = b"".join(pixel_rows)
+        decoded = subprocess.run(
+            [self.qr_decoder_path],
+            input=struct.pack("<II", width, height) + image,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+        self.assertEqual(
+            decoded.returncode, 0,
+            "The independent QR decoder could not read the terminal image.")
+        try:
+            return decoded.stdout.decode("utf-8")
+        except UnicodeError:
+            self.fail("The independent QR decoder returned invalid fixture text.")
+
     def _payload(self, terminal):
-        lines = terminal.text().splitlines()
-        payloads = [line for line in lines
-                    if line.startswith(pairing.PAYLOAD_PREFIX)]
-        self.assertEqual(len(payloads), 1)
-        self.assertEqual(terminal.text().count(payloads[0]), 1)
-        return payloads[0]
+        qr_marker = "Point your phone at this code:\n"
+        text_marker = "Enter this text on the phone:\n"
+        self.assertTrue(
+            terminal.wait_for_any((
+                qr_marker + "\x1b[",
+                text_marker + pairing.PAYLOAD_PREFIX,
+            )),
+            "The pairing request was not displayed.")
+        transcript = terminal.text()
+        if qr_marker in transcript:
+            self.assertTrue(
+                transcript.count(qr_marker) == 1,
+                "The terminal displayed more than one QR code.")
+            art_lines = []
+            for line in transcript.split(qr_marker, 1)[1].splitlines():
+                if not line.startswith("\x1b["):
+                    break
+                art_lines.append(line)
+            self.assertTrue(art_lines, "The terminal QR image was empty.")
+            return self._decode_terminal_qr("\n".join(art_lines) + "\n")
+
+        self.assertTrue(
+            transcript.count(text_marker) == 1,
+            "The typed pairing text was not displayed exactly once.")
+        remainder = transcript.split(text_marker, 1)[1]
+        lines = remainder.splitlines()
+        payload = lines[0] if lines else ""
+        self.assertTrue(
+            payload.startswith(pairing.PAYLOAD_PREFIX),
+            "The typed fallback did not contain a pairing request.")
+        self.assertTrue(
+            transcript.count(payload) == 1,
+            "The typed pairing request was displayed more than once.")
+        return payload
 
     def _start_pair(self, answers, wait_seconds=2, sleep_fn=time.sleep,
                     ttl_seconds=pairing.DEFAULT_TTL_SECONDS, store=None,
-                    monotonic=time.monotonic):
-        terminal = Terminal()
+                    monotonic=time.monotonic, terminal=None,
+                    terminal_columns=200):
+        terminal = Terminal() if terminal is None else terminal
         result = []
         if store is None:
             store = pairing.PairingStore.open_existing(self.store_path)
 
         def run():
-            result.append(cli.run_pair(
-                store,
-                input_fn=answers,
-                output=terminal,
-                wait_seconds=wait_seconds,
-                poll_interval=0.01,
-                sleep_fn=sleep_fn,
-                ttl_seconds=ttl_seconds,
-                monotonic=monotonic,
-            ))
+            if terminal_columns is None:
+                result.append(cli.run_pair(
+                    store,
+                    input_fn=answers,
+                    output=terminal,
+                    wait_seconds=wait_seconds,
+                    poll_interval=0.01,
+                    sleep_fn=sleep_fn,
+                    ttl_seconds=ttl_seconds,
+                    monotonic=monotonic,
+                ))
+            else:
+                with mock.patch.object(
+                        cli, "_terminal_columns",
+                        return_value=terminal_columns):
+                    result.append(cli.run_pair(
+                        store,
+                        input_fn=answers,
+                        output=terminal,
+                        wait_seconds=wait_seconds,
+                        poll_interval=0.01,
+                        sleep_fn=sleep_fn,
+                        ttl_seconds=ttl_seconds,
+                        monotonic=monotonic,
+                    ))
 
         thread = threading.Thread(target=run)
         thread.start()
@@ -206,9 +383,13 @@ class PairingCLIProbe(unittest.TestCase):
         self._guard(offer.code, claim.claim_secret, collected.credential)
         return collected
 
-    def _finish_pair(self, answers):
-        terminal, result, thread = self._start_pair(answers)
-        self.assertTrue(terminal.wait_for(pairing.PAYLOAD_PREFIX))
+    def _finish_pair(self, answers, terminal=None, terminal_columns=None):
+        terminal, result, thread = self._start_pair(
+            answers, terminal=terminal, terminal_columns=terminal_columns)
+        self.assertTrue(terminal.wait_for_any((
+            "Point your phone at this code:",
+            "Enter this text on the phone:",
+        )))
         payload_text = self._payload(terminal)
         payload, status, claimed = self._claim(payload_text)
         self.assertEqual(status, 200)
@@ -217,6 +398,48 @@ class PairingCLIProbe(unittest.TestCase):
         self.assertFalse(thread.is_alive())
         self.assertEqual(result, [0])
         return terminal, payload, claimed
+
+    def test_terminal_qr_decodes_exact_fixture_payload(self):
+        synthetic_payload = "fixture-only pairing request text"
+        art, visible_width = cli._terminal_qr(synthetic_payload)
+        self.assertIsNotNone(art, "The fixture QR was not rendered.")
+        decoded = self._decode_terminal_qr(art)
+        self.assertTrue(
+            decoded == synthetic_payload,
+            "Independent decoding did not recover the exact fixture text.")
+        self.assertGreaterEqual(visible_width, 29)
+
+    def test_narrow_and_legacy_terminals_fall_back_without_burning_offer(self):
+        cases = (
+            (Terminal(), 20, "too narrow"),
+            (AsciiTerminal(), 300, "cannot display the QR symbols"),
+        )
+        for terminal, columns, reason in cases:
+            with self.subTest(reason=reason):
+                with mock.patch.object(
+                        cli, "_supports_terminal_qr", return_value=True):
+                    terminal, payload, claimed = self._finish_pair(
+                        Answers(["yes", ""]),
+                        terminal=terminal,
+                        terminal_columns=columns,
+                    )
+                transcript = terminal.text()
+                self.assertTrue(
+                    reason in transcript,
+                    "The expected terminal fallback reason was not shown.")
+                self.assertTrue(
+                    transcript.count(pairing.PAYLOAD_PREFIX) == 1,
+                    "The text fallback was not shown exactly once.")
+                self.assertTrue(
+                    "Point your phone at this code:" not in transcript,
+                    "The QR code was shown despite a fallback condition.")
+                self.assertEqual(
+                    self.store.pairing_state(payload.pairing_id),
+                    pairing.STATE_APPROVED)
+                status, collected = self._collect(
+                    payload.pairing_id, claimed["claim_secret"])
+                self.assertEqual(status, 200)
+                self._guard(collected["credential"])
 
     def test_pair_claim_approve_collect_read_only_and_transcript_redaction(self):
         terminal, payload, claimed = self._finish_pair(
@@ -245,15 +468,28 @@ class PairingCLIProbe(unittest.TestCase):
         self.assertEqual(self.bridge.dispatch_calls(), dispatches)
 
         transcript = terminal.text()
-        self.assertEqual(transcript.count(pairing.PAYLOAD_PREFIX), 1)
+        qr_shown = "Point your phone at this code:" in transcript
+        text_shown = "Enter this text on the phone:" in transcript
+        self.assertTrue(qr_shown != text_shown)
+        if qr_shown:
+            self.assertTrue(
+                pairing.PAYLOAD_PREFIX not in transcript,
+                "The typed pairing text appeared alongside the QR code.")
+        else:
+            self.assertTrue(
+                transcript.count(pairing.PAYLOAD_PREFIX) == 1,
+                "The typed request was not displayed exactly once.")
+        self.assertTrue(transcript.count("This request expires ") == 1)
         for secret in (
             claimed["claim_secret"],
             collected["credential"],
             pairing._hash("credential", collected["credential"]),
         ):
-            self.assertNotIn(secret, transcript)
+            self.assertFalse(
+                secret in transcript,
+                "Sensitive fixture material appeared in the terminal output.")
         redacted = transcript.replace(
-            self._payload(terminal), "[TEXT PAYLOAD REDACTED]")
+            self._payload(terminal), "[pairing text redacted]")
         for secret in (
             claimed["claim_secret"],
             collected["credential"],
@@ -274,7 +510,9 @@ class PairingCLIProbe(unittest.TestCase):
             collected["credential"],
             pairing._hash("credential", collected["credential"]),
         ):
-            self.assertNotIn(secret, redacted)
+            self.assertFalse(
+                secret in redacted,
+                "Sensitive fixture material appeared in the transcript.")
 
         # Existing public health and legacy-token behavior remain unchanged.
         self.assertEqual(self.bridge.request("GET", "/api/health")[0], 200)
@@ -810,19 +1048,22 @@ class PairingCLIProbe(unittest.TestCase):
         self.assertNotIn("credential", body)
         self.assertEqual(self._count("paired_devices"), 0)
 
-    def test_payload_display_failure_does_not_burn_offer(self):
-        class FailingPayloadTerminal(Terminal):
+    def test_qr_display_failure_does_not_burn_offer(self):
+        class FailingQRTerminal(Terminal):
             def write(self, text):
-                if text.startswith(pairing.PAYLOAD_PREFIX):
-                    raise OSError("synthetic terminal write failure")
+                if text.startswith("Point your phone at this code:"):
+                    raise OSError("synthetic terminal display failure")
                 return super().write(text)
 
-        terminal = FailingPayloadTerminal()
-        result = cli.run_pair(
-            pairing.PairingStore.open_existing(self.store_path),
-            input_fn=Answers(),
-            output=terminal,
-        )
+        terminal = FailingQRTerminal()
+        with mock.patch.object(
+                cli, "_supports_terminal_qr", return_value=True), \
+                mock.patch.object(cli, "_terminal_columns", return_value=300):
+            result = cli.run_pair(
+                pairing.PairingStore.open_existing(self.store_path),
+                input_fn=Answers(),
+                output=terminal,
+            )
         self.assertEqual(result, 1)
         self.assertEqual(self._count("pairing_offers"), 1)
         conn = sqlite3.connect(self.store_path)
@@ -832,8 +1073,13 @@ class PairingCLIProbe(unittest.TestCase):
         finally:
             conn.close()
         self.assertEqual(row[1], pairing.STATE_OFFERED)
-        self.assertIn("unused request remains", terminal.text())
-        self.assertNotIn(pairing.PAYLOAD_PREFIX, terminal.text())
+        transcript = terminal.text()
+        self.assertTrue(
+            "The request could not be displayed." in transcript,
+            "The terminal display failure was not reported.")
+        self.assertTrue(
+            pairing.PAYLOAD_PREFIX not in transcript,
+            "The typed pairing text was unexpectedly displayed.")
 
     def test_devices_and_revoke_use_safe_records_and_existing_auth(self):
         offer = self.store.create_offer()
