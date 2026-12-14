@@ -764,6 +764,12 @@ class PairingProbe(unittest.TestCase):
             with self.assertRaises(ValueError):
                 PairingStore(path, clock=self.clock)
 
+    def test_store_path_rejects_empty_and_dot_final_components(self):
+        for path in ("", ".", "..", "folder/"):
+            with self.subTest(path=path):
+                with self.assertRaises(ValueError):
+                    pairing._normalized_store_path(path)
+
     def test_secret_construction_requires_bounded_ascii_token(self):
         for bad in BAD_TOKENS:
             exc = _caught(Secret, bad)
@@ -1018,6 +1024,22 @@ class PairingProbe(unittest.TestCase):
                 self.assert_url_refused(offer, body, "https://[2001:db8::1]:8443" + path)
         for path in GOOD_PATHS:
             self.assert_url_accepted(offer, "https://bridge.example.test" + path)
+
+    def test_sqlite_uri_encodes_windows_unc_and_extended_paths(self):
+        self.assertEqual(
+            pairing._sqlite_uri(
+                r"\\server\share\pair #1?.sqlite", "rw", windows=True),
+            "file:////server/share/pair%20%231%3F.sqlite?mode=rw")
+        self.assertEqual(
+            pairing._sqlite_uri(
+                r"\\?\UNC\server\share\pairing store.sqlite",
+                "ro", windows=True),
+            "file:////server/share/pairing%20store.sqlite?mode=ro")
+        self.assertEqual(
+            pairing._sqlite_uri(
+                r"\\?\C:\Program Files\pairing.sqlite",
+                "rwc", windows=True),
+            "file:///C:/Program%20Files/pairing.sqlite?mode=rwc")
 
     def test_stored_hashes_must_be_lowercase_hex(self):
         offer, claim, collected = self.full_pair()

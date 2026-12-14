@@ -591,8 +591,8 @@ class PairingCLIProbe(unittest.TestCase):
         self.assertEqual(self._count("paired_devices"), 0)
 
     def test_unconfirmed_cancel_is_reported_in_every_pair_exit_branch(self):
-        cases = ("timeout", "wait interrupt", "approval prompt interrupt",
-                 "changes prompt interrupt")
+        cases = ("timeout", "wait interrupt", "owner declines",
+                 "approval prompt interrupt", "changes prompt interrupt")
         for case in cases:
             with self.subTest(case=case):
                 store = pairing.PairingStore.open_existing(self.store_path)
@@ -641,6 +641,9 @@ class PairingCLIProbe(unittest.TestCase):
                 monotonic.calls = 0
 
                 def input_with_store_change(prompt):
+                    if case == "owner declines" and prompt.startswith("Approve"):
+                        corrupt_expiry()
+                        return "no"
                     if case == "approval prompt interrupt" and prompt.startswith(
                             "Approve"):
                         corrupt_expiry()
@@ -673,6 +676,7 @@ class PairingCLIProbe(unittest.TestCase):
                 expected_state = {
                     "timeout": pairing.STATE_OFFERED,
                     "wait interrupt": None,
+                    "owner declines": pairing.STATE_CLAIMED,
                     "approval prompt interrupt": pairing.STATE_CLAIMED,
                     "changes prompt interrupt": pairing.STATE_APPROVED,
                 }[case]
@@ -1312,6 +1316,26 @@ class PairingCLIProbe(unittest.TestCase):
                     self.assertEqual(handle.read(), content)
                 self.assertEqual(set(os.listdir(self.tempdir.name)), before)
 
+        existing = os.path.join(self.tempdir.name, "already-present.sqlite")
+        pairing.PairingStore(existing).probe()
+        with open(existing, "rb") as handle:
+            existing_bytes = handle.read()
+        existing_sidecar = existing + "-wal"
+        with open(existing_sidecar, "wb") as handle:
+            handle.write(b"preserve existing sidecar")
+        sidecar_bytes = b"preserve existing sidecar"
+        out = Terminal()
+        self.assertEqual(cli.main(
+            ["init-store"], output=out,
+            environ={"BRIDGE_PAIRING_DB": existing}), 1)
+        self.assertIn("already exists", out.text())
+        self.assertIn("left unchanged", out.text())
+        self.assertNotIn("leftover pairing-storage file", out.text())
+        with open(existing, "rb") as handle:
+            self.assertEqual(handle.read(), existing_bytes)
+        with open(existing_sidecar, "rb") as handle:
+            self.assertEqual(handle.read(), sidecar_bytes)
+
     def test_store_paths_resolve_parent_but_refuse_final_symlinks(self):
         physical_parent = os.path.join(self.tempdir.name, "physical")
         linked_parent = os.path.join(self.tempdir.name, "linked")
@@ -1320,6 +1344,23 @@ class PairingCLIProbe(unittest.TestCase):
             os.symlink(physical_parent, linked_parent, target_is_directory=True)
         except (AttributeError, NotImplementedError, OSError):
             self.skipTest("Symlinks are unavailable in this fixture environment")
+
+        nested_parent = os.path.join(physical_parent, "nested")
+        os.mkdir(nested_parent)
+        nested_link = os.path.join(self.tempdir.name, "nested-link")
+        os.symlink(nested_parent, nested_link, target_is_directory=True)
+        dotdot_destination = os.path.join(
+            nested_link, "..", "through-link-parent.sqlite")
+        resolved_dotdot = os.path.join(
+            physical_parent, "through-link-parent.sqlite")
+        self.assertEqual(
+            pairing._normalized_store_path(dotdot_destination), resolved_dotdot)
+        out = Terminal()
+        self.assertEqual(cli.main(
+            ["init-store"], output=out,
+            environ={"BRIDGE_PAIRING_DB": dotdot_destination}), 0)
+        pairing.PairingStore.open_existing(dotdot_destination).probe()
+        self.assertTrue(os.path.isfile(resolved_dotdot))
 
         alias_destination = os.path.join(linked_parent, "normalized.sqlite")
         out = Terminal()
@@ -1377,40 +1418,32 @@ class PairingCLIProbe(unittest.TestCase):
             name.startswith(".pairing-init-")
             for name in os.listdir(physical_parent)))
 
-    def test_copy_fallback_preserves_mid_copy_replacement(self):
+    def test_copy_fallback_detects_replacement_before_identity_check(self):
         source = os.path.join(self.tempdir.name, "copy-source.sqlite")
         destination = os.path.join(self.tempdir.name, "copy-destination.sqlite")
+        replacement_path = os.path.join(self.tempdir.name, "replacement.sqlite")
         with open(source, "wb") as handle:
             handle.write(b"x" * 131072)
         replacement = b"synthetic replacement bytes"
-        create_exclusive = cli._create_exclusive
-        real_write = os.write
-        destination_fds = []
+        with open(replacement_path, "wb") as handle:
+            handle.write(replacement)
+        same_file = cli._same_file
         replaced = []
 
-        def record_destination_fd(path):
-            descriptor = create_exclusive(path)
-            destination_fds.append(descriptor)
-            return descriptor
-
-        def replace_after_first_write(descriptor, data):
-            written = real_write(descriptor, data)
-            if (descriptor in destination_fds and not replaced):
-                os.close(descriptor)
-                os.unlink(destination)
-                with open(destination, "xb") as handle:
-                    handle.write(replacement)
+        def move_coexisting_replacement(path, identity):
+            if path == destination and not replaced:
+                os.replace(replacement_path, destination)
                 replaced.append(True)
-            return written
+            return same_file(path, identity)
 
         with mock.patch.object(
-                cli, "_create_exclusive", new=record_destination_fd):
-            with mock.patch.object(
-                    cli.os, "write", new=replace_after_first_write):
-                with self.assertRaises(cli.PairingCLIError):
-                    cli._copy_staged_no_replace(source, destination)
+                cli, "_same_file", new=move_coexisting_replacement):
+            with self.assertRaises(cli.PairingCLIError) as raised:
+                cli._copy_staged_no_replace(source, destination)
 
+        self.assertIn("changed during setup", str(raised.exception))
         self.assertEqual(replaced, [True])
+        self.assertFalse(os.path.exists(replacement_path))
         with open(destination, "rb") as handle:
             self.assertEqual(handle.read(), replacement)
 

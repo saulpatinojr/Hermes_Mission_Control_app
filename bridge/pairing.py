@@ -48,6 +48,7 @@ import sqlite3
 import stat as stat_module
 import time
 import unicodedata
+from urllib.parse import quote
 from dataclasses import dataclass
 
 SCOPE_READ = "read"
@@ -329,11 +330,11 @@ def _normalized_store_path(path):
         raise ValueError("pairing store path is required")
     if path.strip() == ":memory:":
         raise ValueError("pairing store must be a file; an in-memory store is refused")
-    absolute = os.path.abspath(path)
-    parent, name = os.path.split(absolute)
-    if not name:
+    parent, name = os.path.split(path)
+    if name in ("", ".", ".."):
         raise ValueError("pairing store path must name a file")
-    normalized = os.path.join(os.path.realpath(parent), name)
+    resolved_parent = os.path.realpath(parent or os.curdir)
+    normalized = os.path.join(resolved_parent, name)
     try:
         info = os.lstat(normalized)
     except FileNotFoundError:
@@ -344,7 +345,24 @@ def _normalized_store_path(path):
     return normalized
 
 
-def _sqlite_uri(path, mode):
+def _sqlite_uri(path, mode, windows=None):
+    use_windows_paths = os.name == "nt" if windows is None else windows
+    if use_windows_paths:
+        path = str(path)
+        extended_unc_prefix = "\\\\?\\UNC\\"
+        extended_prefix = "\\\\?\\"
+        if path.upper().startswith(extended_unc_prefix.upper()):
+            path = "\\\\" + path[len(extended_unc_prefix):]
+        elif path.startswith(extended_prefix):
+            path = path[len(extended_prefix):]
+        forward_path = path.replace("\\", "/")
+        if forward_path.startswith("//"):
+            encoded_path = quote(forward_path.lstrip("/"), safe="/:")
+            uri = "file:////" + encoded_path
+        else:
+            encoded_path = quote(forward_path, safe="/:")
+            uri = "file:///" + encoded_path
+        return uri + "?mode=" + mode
     return Path(_normalized_store_path(path)).as_uri() + "?mode=" + mode
 
 

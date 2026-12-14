@@ -42,12 +42,10 @@ def _open_store(environ=None, require_offers=True):
         raise PairingCLIError(
             "Pairing support is unavailable. Restore pairing.py beside the bridge.")
     path = _configured_path(environ)
-    try:
-        path = pairing._normalized_store_path(path)
-    except (ValueError, OSError):
+    if os.path.islink(path):
         raise PairingCLIError(
             "The configured pairing location is not a valid file location. "
-            "Choose a file for pairing storage.") from None
+            "Choose a file for pairing storage.")
     if os.path.isdir(path):
         raise PairingCLIError(
             "The configured pairing location is a folder. Set BRIDGE_PAIRING_DB "
@@ -56,6 +54,12 @@ def _open_store(environ=None, require_offers=True):
         raise PairingCLIError(
             "The configured pairing store is missing. Check BRIDGE_PAIRING_DB; "
             "for first use, run 'python pairing_cli.py init-store'.")
+    try:
+        path = pairing._normalized_store_path(path)
+    except (ValueError, OSError):
+        raise PairingCLIError(
+            "The configured pairing location is not a valid file location. "
+            "Choose a file for pairing storage.") from None
     try:
         store = pairing.PairingStore.open_existing(path)
         store.probe(require_offers=require_offers)
@@ -235,13 +239,6 @@ def _initialize_store(environ=None, output=None):
         raise PairingCLIError(
             "The configured pairing location is not a valid file location. "
             "Choose a file for pairing storage.") from None
-    _refuse_destination_sidecars(path)
-    try:
-        pairing.PairingStore.open_existing(path)
-    except ValueError:
-        raise PairingCLIError(
-            "The configured pairing location is not a valid file location. "
-            "Choose a file for pairing storage.") from None
     try:
         if os.path.lexists(path):
             raise PairingCLIError(
@@ -251,6 +248,7 @@ def _initialize_store(environ=None, output=None):
         raise PairingCLIError(
             "The configured pairing location is not a valid file location. "
             "Choose a file for pairing storage.") from None
+    _refuse_destination_sidecars(path)
 
     descriptor = None
     staging_path = None
