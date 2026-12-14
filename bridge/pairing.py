@@ -382,18 +382,19 @@ class PairingStore:
             return conn
         return self._connect()
 
-    def probe(self):
-        """Check required tables and columns without creating or changing data."""
+    def probe(self, require_offers=True):
+        """Check the tables needed by a command without writing to the store."""
         conn = sqlite3.connect(
             _sqlite_uri(self._path, "ro"),
             uri=True, timeout=30, isolation_level=None)
         try:
-            conn.execute(
-                "SELECT pairing_id, code_hash, created_at, expires_at,"
-                " requested_scope, state, device_label, claim_secret_hash,"
-                " claimed_at, approved_scope, approved_at, decided_at,"
-                " collected_at, device_id FROM pairing_offers LIMIT 0"
-            ).fetchall()
+            if require_offers:
+                conn.execute(
+                    "SELECT pairing_id, code_hash, created_at, expires_at,"
+                    " requested_scope, state, device_label, claim_secret_hash,"
+                    " claimed_at, approved_scope, approved_at, decided_at,"
+                    " collected_at, device_id FROM pairing_offers LIMIT 0"
+                ).fetchall()
             conn.execute(
                 "SELECT device_id, pairing_id, credential_hash, label, scope,"
                 " created_at, last_seen_at, revoked_at FROM paired_devices"

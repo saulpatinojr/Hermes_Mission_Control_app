@@ -6,7 +6,6 @@ from datetime import datetime, timezone
 import os
 import sqlite3
 import sys
-import tempfile
 import time
 
 try:
@@ -36,7 +35,7 @@ def _configured_path(environ=None):
     return path
 
 
-def _open_store(environ=None):
+def _open_store(environ=None, require_offers=True):
     if pairing is None:
         raise PairingCLIError(
             "Pairing support is unavailable. Restore pairing.py beside the bridge.")
@@ -51,7 +50,7 @@ def _open_store(environ=None):
             "for first use, run 'python pairing_cli.py init-store'.")
     try:
         store = pairing.PairingStore.open_existing(path)
-        store.probe()
+        store.probe(require_offers=require_offers)
         return store
     except (ValueError, sqlite3.Error, OSError):
         raise PairingCLIError(
@@ -59,37 +58,71 @@ def _open_store(environ=None):
             "Restore a valid pairing store at its configured location.") from None
 
 
+def _create_exclusive(path):
+    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+    flags |= getattr(os, "O_BINARY", 0)
+    return os.open(path, flags, 0o600)
+
+
 def _initialize_store(environ=None, output=None):
     if pairing is None:
         raise PairingCLIError(
             "Pairing support is unavailable. Restore pairing.py beside the bridge.")
     path = _configured_path(environ)
-    if os.path.lexists(path):
-        raise PairingCLIError(
-            "A file or folder already exists at the configured pairing location. "
-            "It was left unchanged.")
-    temp_path = None
     try:
-        parent = os.path.dirname(os.path.abspath(path))
-        descriptor, temp_path = tempfile.mkstemp(
-            prefix=".pairing-init-", suffix=".sqlite", dir=parent)
-        os.close(descriptor)
-        store = pairing.PairingStore(temp_path)
-        store.probe()
-        os.link(temp_path, path)
-    except FileExistsError:
+        pairing.PairingStore.open_existing(path)
+    except ValueError:
         raise PairingCLIError(
-            "A file or folder already exists at the configured pairing location. "
-            "It was left unchanged.") from None
+            "The configured pairing location is not a valid file location. "
+            "Choose a file for pairing storage.") from None
+    try:
+        if os.path.lexists(path):
+            raise PairingCLIError(
+                "A file or folder already exists at the configured pairing "
+                "location. It was left unchanged.")
+    except (OSError, ValueError):
+        raise PairingCLIError(
+            "The configured pairing location is not a valid file location. "
+            "Choose a file for pairing storage.") from None
+
+    descriptor = None
+    created_identity = None
+    initialized = False
+    try:
+        try:
+            descriptor = _create_exclusive(path)
+        except FileExistsError:
+            raise PairingCLIError(
+                "A file or folder already exists at the configured pairing "
+                "location. It was left unchanged.") from None
+        stat = os.fstat(descriptor)
+        created_identity = (stat.st_dev, stat.st_ino)
+        os.close(descriptor)
+        descriptor = None
+        store = pairing.PairingStore(path)
+        store.probe()
+        initialized = True
     except (ValueError, sqlite3.Error, OSError):
         raise PairingCLIError(
-            "The pairing store could not be created. Check that its parent folder "
-            "exists and BRIDGE_PAIRING_DB names the intended file.") from None
+            "The pairing store could not be created. Check that the configured "
+            "file location is writable and points to the intended store.") from None
     finally:
-        if temp_path is not None:
-            for suffix in ("", "-journal", "-wal", "-shm"):
+        if descriptor is not None:
+            try:
+                os.close(descriptor)
+            except OSError:
+                pass
+        if created_identity is not None and not initialized:
+            try:
+                stat = os.stat(path, follow_symlinks=False)
+                owns_path = (stat.st_dev, stat.st_ino) == created_identity
+            except OSError:
+                owns_path = False
+            if owns_path:
                 try:
-                    os.unlink(temp_path + suffix)
+                    stat = os.stat(path, follow_symlinks=False)
+                    if (stat.st_dev, stat.st_ino) == created_identity:
+                        os.unlink(path)
                 except OSError:
                     pass
     if output is not None:
@@ -235,7 +268,10 @@ def run_pair(store, input_fn=input, output=None, wait_seconds=DEFAULT_WAIT_SECON
             if status is None:
                 _say(output, "This request is no longer available.")
                 return 1
-            if status.state in (pairing.STATE_REJECTED, pairing.STATE_EXPIRED):
+            if status.state == pairing.STATE_EXPIRED:
+                _say(output, "This request expired before a phone connected.")
+                return 1
+            if status.state == pairing.STATE_REJECTED:
                 _say(output, "This request ended before the phone connected.")
                 return 1
             if time.time() >= status.expires_at:
@@ -412,7 +448,7 @@ def main(argv=None, input_fn=input, output=None, environ=None):
             _say(output, str(exc))
             return 1
     try:
-        store = _open_store(environ)
+        store = _open_store(environ, require_offers=False)
         if args.command == "devices":
             return _show_devices(store, output)
         if args.command == "revoke":
