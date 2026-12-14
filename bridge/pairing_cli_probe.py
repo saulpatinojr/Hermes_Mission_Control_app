@@ -459,6 +459,39 @@ class PairingCLIProbe(unittest.TestCase):
             self.store.pairing_state(payload.pairing_id), pairing.STATE_EXPIRED)
         self.assertEqual(self._count("paired_devices"), 0)
 
+    def test_wall_expiry_unconfirmed_after_concurrent_approval_fails(self):
+        answers = Answers()
+        deferred = DeferredStatusStore(
+            pairing.PairingStore.open_existing(self.store_path))
+        terminal, result, thread = self._start_pair(
+            answers, store=deferred, wait_seconds=2)
+        self.assertTrue(terminal.wait_for(pairing.PAYLOAD_PREFIX))
+        payload, status, claimed = self._claim(self._payload(terminal))
+        self.assertEqual(status, 200)
+        self._guard(claimed["claim_secret"])
+        self.assertTrue(deferred.waiting.wait(5))
+        self.assertTrue(self.store.approve(payload.pairing_id))
+
+        conn = sqlite3.connect(self.store_path)
+        try:
+            conn.execute(
+                "UPDATE pairing_offers SET expires_at = ? WHERE pairing_id = ?",
+                (time.time() - 1, payload.pairing_id))
+            conn.commit()
+        finally:
+            conn.close()
+        deferred.resume.set()
+
+        thread.join(5)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(result, [1])
+        self.assertEqual(len(answers.prompts), 1)
+        self.assertIn("could not be confirmed closed", terminal.text())
+        self.assertIn("may remain until its time limit ends", terminal.text())
+        self.assertEqual(
+            self.store.pairing_state(payload.pairing_id), pairing.STATE_APPROVED)
+        self.assertEqual(self._count("paired_devices"), 0)
+
     def test_monotonic_wait_limit_does_not_hide_an_unexpired_claim(self):
         answers = Answers(["yes", ""])
         deferred = DeferredStatusStore(
@@ -565,8 +598,7 @@ class PairingCLIProbe(unittest.TestCase):
                 store = pairing.PairingStore.open_existing(self.store_path)
                 scripted_answers = {
                     "owner declines": ["no"],
-                    "approval prompt interrupt": [KeyboardInterrupt()],
-                    "changes prompt interrupt": ["yes", KeyboardInterrupt()],
+                    "changes prompt interrupt": ["yes"],
                 }.get(case, [])
                 answers = Answers(scripted_answers)
                 ready = threading.Event()
@@ -595,8 +627,6 @@ class PairingCLIProbe(unittest.TestCase):
                             conn.commit()
                         finally:
                             conn.close()
-                    else:
-                        corrupt_expiry()
                     raise KeyboardInterrupt
 
                 def monotonic():
@@ -1127,15 +1157,30 @@ class PairingCLIProbe(unittest.TestCase):
 
         create_path = os.path.join(self.tempdir.name, "explicit.sqlite")
         out = Terminal()
+        initialized_paths = []
+        original_init = pairing.PairingStore.__init__
+
+        def record_initialized_path(store, path, clock=None):
+            initialized_paths.append(os.path.abspath(path))
+            return original_init(store, path, clock)
+
         with mock.patch.object(
-                cli.os, "link",
-                side_effect=OSError("synthetic hard-link restriction")):
-            self.assertEqual(cli.main(
-                ["init-store"], output=out,
-                environ={"BRIDGE_PAIRING_DB": create_path}), 0)
+                pairing.PairingStore, "__init__", new=record_initialized_path):
+            with mock.patch.object(
+                    cli.os, "link",
+                    side_effect=OSError("synthetic hard-link restriction")):
+                self.assertEqual(cli.main(
+                    ["init-store"], output=out,
+                    environ={"BRIDGE_PAIRING_DB": create_path}), 0)
         self.assertTrue(os.path.isfile(create_path))
+        self.assertNotIn(os.path.abspath(create_path), initialized_paths)
         with open(create_path, "rb") as handle:
             original = handle.read()
+        for suffix in ("-journal", "-wal", "-shm"):
+            self.assertFalse(os.path.exists(create_path + suffix))
+        self.assertFalse(any(
+            name.startswith(".pairing-init-")
+            for name in os.listdir(self.tempdir.name)))
         self.assertEqual(cli.main(
             ["init-store"], output=Terminal(),
             environ={"BRIDGE_PAIRING_DB": create_path}), 1)
@@ -1155,13 +1200,13 @@ class PairingCLIProbe(unittest.TestCase):
 
         raced = os.path.join(self.tempdir.name, "raced.sqlite")
         publication_barrier = threading.Barrier(2)
-        actual_create = cli._create_exclusive
+        actual_publish = cli._publish_staged
         results = []
         outputs = [Terminal(), Terminal()]
 
-        def synchronized_create(path):
+        def synchronized_publish(staging_path, path):
             publication_barrier.wait(timeout=5)
-            return actual_create(path)
+            return actual_publish(staging_path, path)
 
         def initialize(index):
             results.append(cli.main(
@@ -1169,7 +1214,7 @@ class PairingCLIProbe(unittest.TestCase):
                 environ={"BRIDGE_PAIRING_DB": raced}))
 
         with mock.patch.object(
-                cli, "_create_exclusive", side_effect=synchronized_create):
+                cli, "_publish_staged", side_effect=synchronized_publish):
             threads = [
                 threading.Thread(target=initialize, args=(index,))
                 for index in range(2)
@@ -1188,44 +1233,33 @@ class PairingCLIProbe(unittest.TestCase):
         self.assertFalse(any(
             name.startswith(".pairing-init-")
             for name in os.listdir(self.tempdir.name)))
+        for suffix in ("-journal", "-wal", "-shm"):
+            self.assertFalse(os.path.exists(raced + suffix))
 
         appeared = os.path.join(self.tempdir.name, "appeared.sqlite")
         appeared_bytes = b"synthetic concurrent store"
-        actual_create = cli._create_exclusive
+        actual_init = pairing.PairingStore.__init__
 
-        def create_file_before_publication(path):
-            with open(path, "xb") as handle:
-                handle.write(appeared_bytes)
-            return actual_create(path)
+        def create_destination_before_schema(self, path, clock=None):
+            if os.path.abspath(path) != os.path.abspath(appeared):
+                with open(appeared, "xb") as handle:
+                    handle.write(appeared_bytes)
+            return actual_init(self, path, clock)
 
         out = Terminal()
         with mock.patch.object(
-                cli, "_create_exclusive",
-                side_effect=create_file_before_publication):
+                pairing.PairingStore, "__init__",
+                new=create_destination_before_schema):
             self.assertEqual(cli.main(
                 ["init-store"], output=out,
                 environ={"BRIDGE_PAIRING_DB": appeared}), 1)
         self.assertIn("left unchanged", out.text())
+        self.assertNotIn("Pairing storage is ready", out.text())
         with open(appeared, "rb") as handle:
             self.assertEqual(handle.read(), appeared_bytes)
         self.assertFalse(any(
-            name.startswith("appeared.sqlite-")
-            for name in os.listdir(self.tempdir.name)))
-
-        failed_init = os.path.join(self.tempdir.name, "failed-init.sqlite")
-        out = Terminal()
-        with mock.patch.object(
-                pairing.PairingStore, "probe",
-                side_effect=sqlite3.DatabaseError("synthetic schema failure")):
-            self.assertEqual(cli.main(
-                ["init-store"], output=out,
-                environ={"BRIDGE_PAIRING_DB": failed_init}), 1)
-        self.assertFalse(os.path.exists(failed_init))
-        self.assertFalse(any(
             name.startswith(".pairing-init-")
-            for name in os.listdir(self.tempdir.name)))
-        self.assertFalse(any(
-            name.startswith("failed-init.sqlite-")
+            or name.startswith("appeared.sqlite-")
             for name in os.listdir(self.tempdir.name)))
 
         corrupt = os.path.join(self.tempdir.name, "corrupt.sqlite")
@@ -1254,6 +1288,62 @@ class PairingCLIProbe(unittest.TestCase):
                 environ={"BRIDGE_PAIRING_DB": self.store_path}), 1)
         self.assertIn("Pairing support is unavailable", out.text())
         self.assertNotIn("Traceback", out.text())
+
+    def test_init_store_mid_schema_failure_leaves_no_files(self):
+        destination = os.path.join(self.tempdir.name, "partial.sqlite")
+        before = set(os.listdir(self.tempdir.name))
+
+        def fail_during_schema(store, path, clock=None):
+            store._init_common(path, clock, existing_only=False)
+            conn = store._connect()
+            try:
+                conn.execute("CREATE TABLE partial_schema (value TEXT)")
+                conn.commit()
+            finally:
+                conn.close()
+            for suffix in ("-journal", "-wal", "-shm"):
+                with open(path + suffix, "wb") as handle:
+                    handle.write(b"synthetic sidecar")
+            raise sqlite3.DatabaseError("synthetic mid-schema failure")
+
+        out = Terminal()
+        with mock.patch.object(
+                pairing.PairingStore, "__init__", new=fail_during_schema):
+            result = cli.main(
+                ["init-store"], output=out,
+                environ={"BRIDGE_PAIRING_DB": destination})
+        self.assertEqual(result, 1)
+        self.assertIn("could not be created", out.text())
+        self.assertNotIn("Pairing storage is ready", out.text())
+        self.assertFalse(os.path.exists(destination))
+        self.assertEqual(set(os.listdir(self.tempdir.name)), before)
+
+    def test_init_store_descriptor_stat_failure_leaves_no_files(self):
+        destination = os.path.join(self.tempdir.name, "stat-failure.sqlite")
+        before = set(os.listdir(self.tempdir.name))
+        out = Terminal()
+        copy_publish = cli._copy_staged_no_replace
+
+        def fail_descriptor_stat(staging_path, path):
+            with mock.patch.object(
+                    cli.os, "fstat",
+                    side_effect=OSError("synthetic descriptor-stat failure")):
+                return copy_publish(staging_path, path)
+
+        with mock.patch.object(
+                cli, "_publish_staged",
+                side_effect=fail_descriptor_stat):
+            result = cli.main(
+                ["init-store"], output=out,
+                environ={"BRIDGE_PAIRING_DB": destination})
+
+        self.assertEqual(result, 1)
+        self.assertIn("could not be safely published", out.text())
+        self.assertNotIn("Pairing storage is ready", out.text())
+        self.assertEqual(set(os.listdir(self.tempdir.name)), before)
+        self.assertFalse(os.path.exists(destination))
+        for suffix in ("-journal", "-wal", "-shm"):
+            self.assertFalse(os.path.exists(destination + suffix))
 
     def test_typed_corruption_prevents_approval_and_revocation_changes(self):
         offer = self.store.create_offer()
@@ -1350,6 +1440,37 @@ class PairingCLIProbe(unittest.TestCase):
             )
         self.assertEqual(result, 0)
         self.assertIn("No change made.", cancel_output.text())
+        self.assertEqual(self.store.device(device.device_id), before)
+
+    def test_pair_pre_offer_cancel_and_revoke_interrupt_do_not_mutate(self):
+        before_offers = self._count("pairing_offers")
+
+        def interrupt(_):
+            raise KeyboardInterrupt
+
+        pair_output = Terminal()
+        result = cli.run_pair(
+            pairing.PairingStore.open_existing(self.store_path),
+            input_fn=interrupt,
+            output=pair_output,
+        )
+        self.assertEqual(result, 0)
+        self.assertNotIn(pairing.PAYLOAD_PREFIX, pair_output.text())
+        self.assertIn("No phone was connected", pair_output.text())
+        self.assertEqual(self._count("pairing_offers"), before_offers)
+
+        device = self._seed_device("Interrupted revoke phone")
+        before = self.store.device(device.device_id)
+        revoke_output = Terminal()
+        with mock.patch.object(sys, "stdin", Terminal()):
+            result = cli.main(
+                ["revoke", device.device_id],
+                input_fn=interrupt,
+                output=revoke_output,
+                environ={"BRIDGE_PAIRING_DB": self.store_path},
+            )
+        self.assertEqual(result, 0)
+        self.assertIn("No change made.", revoke_output.text())
         self.assertEqual(self.store.device(device.device_id), before)
 
 

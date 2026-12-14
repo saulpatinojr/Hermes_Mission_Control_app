@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import os
 import sqlite3
 import sys
+import tempfile
 import time
 
 try:
@@ -64,6 +65,128 @@ def _create_exclusive(path):
     return os.open(path, flags, 0o600)
 
 
+def _same_file(path, identity):
+    try:
+        stat = os.stat(path, follow_symlinks=False)
+    except OSError:
+        return False
+    return (stat.st_dev, stat.st_ino) == identity
+
+
+def _remove_incomplete_destination(path, identity):
+    if identity is not None:
+        if _same_file(path, identity):
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+        return
+    try:
+        stat = os.stat(path, follow_symlinks=False)
+        if stat.st_size == 0:
+            os.unlink(path)
+    except OSError:
+        pass
+
+
+def _copy_staged_no_replace(staging_path, destination):
+    binary = getattr(os, "O_BINARY", 0)
+    source_fd = None
+    destination_fd = None
+    destination_identity = None
+    destination_created = False
+    published = False
+    try:
+        source_fd = os.open(staging_path, os.O_RDONLY | binary)
+        try:
+            destination_fd = _create_exclusive(destination)
+        except FileExistsError:
+            raise PairingCLIError(
+                "A file or folder already exists at the configured pairing "
+                "location. It was left unchanged.") from None
+        destination_created = True
+        try:
+            stat = os.fstat(destination_fd)
+        except OSError:
+            raise PairingCLIError(
+                "The pairing store could not be safely published. "
+                "Check the configured file location.") from None
+        destination_identity = (stat.st_dev, stat.st_ino)
+
+        while True:
+            chunk = os.read(source_fd, 65536)
+            if not chunk:
+                break
+            remaining = memoryview(chunk)
+            while remaining:
+                written = os.write(destination_fd, remaining)
+                if written <= 0:
+                    raise OSError("pairing store write made no progress")
+                remaining = remaining[written:]
+        os.fsync(destination_fd)
+        if not _same_file(destination, destination_identity):
+            raise PairingCLIError(
+                "The configured pairing location changed during setup. "
+                "No change was made.")
+        published = True
+    except PairingCLIError:
+        raise
+    except OSError:
+        raise PairingCLIError(
+            "The pairing store could not be safely published. "
+            "Check the configured file location.") from None
+    finally:
+        for descriptor in (source_fd, destination_fd):
+            if descriptor is not None:
+                try:
+                    os.close(descriptor)
+                except OSError:
+                    pass
+        if destination_created and not published:
+            _remove_incomplete_destination(
+                destination, destination_identity)
+
+
+def _publish_staged(staging_path, destination):
+    if os.name == "nt":
+        try:
+            os.rename(staging_path, destination)
+            return
+        except FileExistsError:
+            raise PairingCLIError(
+                "A file or folder already exists at the configured pairing "
+                "location. It was left unchanged.") from None
+        except OSError:
+            _copy_staged_no_replace(staging_path, destination)
+            return
+
+    link = getattr(os, "link", None)
+    if callable(link):
+        try:
+            link(staging_path, destination)
+            return
+        except FileExistsError:
+            raise PairingCLIError(
+                "A file or folder already exists at the configured pairing "
+                "location. It was left unchanged.") from None
+        except (NotImplementedError, OSError):
+            pass
+    _copy_staged_no_replace(staging_path, destination)
+
+
+def _remove_staging_files(staging_path):
+    failures = []
+    for suffix in ("-journal", "-wal", "-shm", ""):
+        try:
+            os.unlink(staging_path + suffix)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            failures.append(exc)
+    if failures:
+        raise OSError("could not remove temporary pairing files") from None
+
+
 def _initialize_store(environ=None, output=None):
     if pairing is None:
         raise PairingCLIError(
@@ -86,22 +209,21 @@ def _initialize_store(environ=None, output=None):
             "Choose a file for pairing storage.") from None
 
     descriptor = None
-    created_identity = None
-    initialized = False
+    staging_path = None
+    staging_removed = False
     try:
-        try:
-            descriptor = _create_exclusive(path)
-        except FileExistsError:
-            raise PairingCLIError(
-                "A file or folder already exists at the configured pairing "
-                "location. It was left unchanged.") from None
-        stat = os.fstat(descriptor)
-        created_identity = (stat.st_dev, stat.st_ino)
+        parent = os.path.dirname(os.path.abspath(path))
+        descriptor, staging_path = tempfile.mkstemp(
+            prefix=".pairing-init-", suffix=".sqlite", dir=parent)
         os.close(descriptor)
         descriptor = None
-        store = pairing.PairingStore(path)
+        store = pairing.PairingStore(staging_path)
         store.probe()
-        initialized = True
+        _publish_staged(staging_path, path)
+        _remove_staging_files(staging_path)
+        staging_removed = True
+    except PairingCLIError:
+        raise
     except (ValueError, sqlite3.Error, OSError):
         raise PairingCLIError(
             "The pairing store could not be created. Check that the configured "
@@ -112,19 +234,11 @@ def _initialize_store(environ=None, output=None):
                 os.close(descriptor)
             except OSError:
                 pass
-        if created_identity is not None and not initialized:
+        if staging_path is not None and not staging_removed:
             try:
-                stat = os.stat(path, follow_symlinks=False)
-                owns_path = (stat.st_dev, stat.st_ino) == created_identity
+                _remove_staging_files(staging_path)
             except OSError:
-                owns_path = False
-            if owns_path:
-                try:
-                    stat = os.stat(path, follow_symlinks=False)
-                    if (stat.st_dev, stat.st_ino) == created_identity:
-                        os.unlink(path)
-                except OSError:
-                    pass
+                pass
     if output is not None:
         output.write("Pairing storage is ready at the configured location.\n")
         output.flush()
