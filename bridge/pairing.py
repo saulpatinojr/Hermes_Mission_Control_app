@@ -382,6 +382,27 @@ class PairingStore:
             return conn
         return self._connect()
 
+    def probe(self):
+        """Check required tables and columns without creating or changing data."""
+        conn = sqlite3.connect(
+            _sqlite_uri(self._path, "ro"),
+            uri=True, timeout=30, isolation_level=None)
+        try:
+            conn.execute(
+                "SELECT pairing_id, code_hash, created_at, expires_at,"
+                " requested_scope, state, device_label, claim_secret_hash,"
+                " claimed_at, approved_scope, approved_at, decided_at,"
+                " collected_at, device_id FROM pairing_offers LIMIT 0"
+            ).fetchall()
+            conn.execute(
+                "SELECT device_id, pairing_id, credential_hash, label, scope,"
+                " created_at, last_seen_at, revoked_at FROM paired_devices"
+                " LIMIT 0"
+            ).fetchall()
+        finally:
+            conn.close()
+        return True
+
     def _connect_with_timeout(self, timeout):
         if timeout is None:
             return self._connect()
@@ -691,6 +712,41 @@ class PairingStore:
             revoked_at=row["revoked_at"],
         )
 
+    @staticmethod
+    def _validated_device_record(row):
+        """Build a safe record only after validating this one stored row."""
+        record = PairingStore._record(row)
+        if (not _valid_id(record.device_id)
+                or not _valid_stored_hash(row["credential_hash"])
+                or not isinstance(record.label, str)
+                or not isinstance(record.scope, str)
+                or record.scope not in SCOPES
+                or not _valid_stored_expiry(record.created_at)
+                or not _valid_stored_expiry(record.last_seen_at)
+                or (record.revoked_at is not None
+                    and not _valid_stored_expiry(record.revoked_at))):
+            raise ValueError("pairing store contains invalid device data")
+        try:
+            if _clean_label(record.label) != record.label:
+                raise ValueError("pairing store contains invalid device data")
+        except ValueError:
+            raise ValueError("pairing store contains invalid device data") from None
+        return record
+
+    def device_for_revoke(self, device_id):
+        """Return one validated device row for host-side revocation."""
+        if not _valid_id(device_id):
+            return None
+        conn = self._connect_readonly()
+        try:
+            row = conn.execute(
+                "SELECT device_id, credential_hash, label, scope, created_at,"
+                " last_seen_at, revoked_at FROM paired_devices"
+                " WHERE device_id = ?", (device_id,)).fetchone()
+        finally:
+            conn.close()
+        return None if row is None else self._validated_device_record(row)
+
     def device_status(self, device_id):
         """Return "unknown", "active", or "revoked" for a device id."""
         record = self.device(device_id)
@@ -720,27 +776,7 @@ class PairingStore:
                 " ORDER BY created_at, device_id").fetchall()
         finally:
             conn.close()
-        records = []
-        for row in rows:
-            record = self._record(row)
-            if (not _valid_id(record.device_id)
-                    or not _valid_stored_hash(row["credential_hash"])
-                    or not isinstance(record.label, str)
-                    or not isinstance(record.scope, str)
-                    or record.scope not in SCOPES
-                    or not _valid_stored_expiry(record.created_at)
-                    or not _valid_stored_expiry(record.last_seen_at)
-                    or (record.revoked_at is not None
-                        and not _valid_stored_expiry(record.revoked_at))):
-                raise ValueError("pairing store contains invalid device data")
-            try:
-                if _clean_label(record.label) != record.label:
-                    raise ValueError("pairing store contains invalid device data")
-            except ValueError:
-                raise ValueError(
-                    "pairing store contains invalid device data") from None
-            records.append(record)
-        return records
+        return [self._validated_device_record(row) for row in rows]
 
     def touch_device(self, device_id, timeout=None):
         """Update ``last_seen_at`` for an active device. Returns True if updated.

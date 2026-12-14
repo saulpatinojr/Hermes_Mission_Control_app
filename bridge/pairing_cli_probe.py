@@ -56,6 +56,14 @@ class Terminal:
             return True
 
 
+class AsciiTerminal(Terminal):
+    encoding = "ascii"
+
+    def write(self, text):
+        text.encode(self.encoding)
+        return super().write(text)
+
+
 class Answers:
     def __init__(self, answers=()):
         self.answers = list(answers)
@@ -71,6 +79,25 @@ class Answers:
                 raise answer
             return answer
         return ""
+
+
+class DeferredStatusStore:
+    def __init__(self, store):
+        self.store = store
+        self.waiting = threading.Event()
+        self.resume = threading.Event()
+        self._first_status = True
+
+    def __getattr__(self, name):
+        return getattr(self.store, name)
+
+    def pairing_status(self, pairing_id):
+        if self._first_status:
+            self._first_status = False
+            self.waiting.set()
+            if not self.resume.wait(5):
+                raise RuntimeError("fixture status gate timed out")
+        return self.store.pairing_status(pairing_id)
 
 
 class PairingCLIProbe(unittest.TestCase):
@@ -121,10 +148,12 @@ class PairingCLIProbe(unittest.TestCase):
         return payloads[0]
 
     def _start_pair(self, answers, wait_seconds=2, sleep_fn=time.sleep,
-                    ttl_seconds=pairing.DEFAULT_TTL_SECONDS):
+                    ttl_seconds=pairing.DEFAULT_TTL_SECONDS, store=None,
+                    monotonic=time.monotonic):
         terminal = Terminal()
         result = []
-        store = pairing.PairingStore.open_existing(self.store_path)
+        if store is None:
+            store = pairing.PairingStore.open_existing(self.store_path)
 
         def run():
             result.append(cli.run_pair(
@@ -135,6 +164,7 @@ class PairingCLIProbe(unittest.TestCase):
                 poll_interval=0.01,
                 sleep_fn=sleep_fn,
                 ttl_seconds=ttl_seconds,
+                monotonic=monotonic,
             ))
 
         thread = threading.Thread(target=run)
@@ -163,6 +193,16 @@ class PairingCLIProbe(unittest.TestCase):
             body={"pairing_id": pairing_id, "claim_secret": claim_secret})
         self.assertEqual(headers.get("Cache-Control"), "no-store")
         return status, json.loads(data)
+
+    def _seed_device(self, label):
+        offer = self.store.create_offer()
+        claim = self.store.claim(offer.pairing_id, offer.code, label)
+        self.assertIsNotNone(claim)
+        self.assertTrue(self.store.approve(offer.pairing_id, grant_controls=True))
+        collected = self.store.collect(offer.pairing_id, claim.claim_secret)
+        self.assertIsNotNone(collected)
+        self._guard(offer.code, claim.claim_secret, collected.credential)
+        return collected
 
     def _finish_pair(self, answers):
         terminal, result, thread = self._start_pair(answers)
@@ -355,6 +395,188 @@ class PairingCLIProbe(unittest.TestCase):
         self.assertEqual(status, 401)
         self.assertNotIn("credential", body)
 
+    def test_claim_first_seen_after_expiry_is_not_prompted_for_approval(self):
+        answers = Answers()
+        deferred = DeferredStatusStore(
+            pairing.PairingStore.open_existing(self.store_path))
+        terminal, result, thread = self._start_pair(
+            answers, store=deferred, wait_seconds=2)
+        self.assertTrue(terminal.wait_for(pairing.PAYLOAD_PREFIX))
+        payload, status, claimed = self._claim(self._payload(terminal))
+        self.assertEqual(status, 200)
+        self.assertTrue(deferred.waiting.wait(5))
+
+        conn = sqlite3.connect(self.store_path)
+        try:
+            conn.execute(
+                "UPDATE pairing_offers SET expires_at = ? WHERE pairing_id = ?",
+                (time.time() - 1, payload.pairing_id))
+            conn.commit()
+        finally:
+            conn.close()
+        deferred.resume.set()
+
+        thread.join(5)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(result, [0])
+        self.assertEqual(len(answers.prompts), 1)
+        self.assertEqual(
+            self.store.pairing_state(payload.pairing_id), pairing.STATE_EXPIRED)
+        self.assertIn("expired before approval", terminal.text())
+        status, body = self._collect(payload.pairing_id, claimed["claim_secret"])
+        self.assertEqual(status, 401)
+        self.assertNotIn("credential", body)
+
+    def test_monotonic_wait_limit_does_not_hide_an_unexpired_claim(self):
+        answers = Answers(["yes", ""])
+        deferred = DeferredStatusStore(
+            pairing.PairingStore.open_existing(self.store_path))
+        clock = [0.0]
+        terminal, result, thread = self._start_pair(
+            answers, store=deferred, wait_seconds=0.1,
+            monotonic=lambda: clock[0])
+        self.assertTrue(terminal.wait_for(pairing.PAYLOAD_PREFIX))
+        payload, status, claimed = self._claim(self._payload(terminal))
+        self.assertEqual(status, 200)
+        self.assertTrue(deferred.waiting.wait(5))
+        clock[0] = 10.0
+        deferred.resume.set()
+
+        thread.join(5)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(result, [0])
+        self.assertEqual(
+            self.store.pairing_state(payload.pairing_id), pairing.STATE_APPROVED)
+        self.assertEqual(self._count("paired_devices"), 0)
+        status, collected = self._collect(payload.pairing_id, claimed["claim_secret"])
+        self.assertEqual(status, 200)
+        self._guard(collected["credential"])
+
+    def test_typed_corruption_during_poll_stops_before_owner_prompt(self):
+        answers = Answers()
+        deferred = DeferredStatusStore(
+            pairing.PairingStore.open_existing(self.store_path))
+        terminal, result, thread = self._start_pair(
+            answers, store=deferred, wait_seconds=2)
+        self.assertTrue(terminal.wait_for(pairing.PAYLOAD_PREFIX))
+        payload, status, claimed = self._claim(
+            self._payload(terminal), label="Poll phone")
+        self.assertEqual(status, 200)
+        self._guard(claimed["claim_secret"])
+        self.assertTrue(deferred.waiting.wait(5))
+
+        conn = sqlite3.connect(self.store_path)
+        try:
+            conn.execute(
+                "UPDATE pairing_offers SET device_label = ? WHERE pairing_id = ?",
+                (sqlite3.Binary(b"bad label"), payload.pairing_id))
+            conn.commit()
+        finally:
+            conn.close()
+        deferred.resume.set()
+
+        thread.join(5)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(result, [1])
+        self.assertEqual(len(answers.prompts), 1)
+        self.assertEqual(
+            self.store.pairing_state(payload.pairing_id), pairing.STATE_CLAIMED)
+        self.assertIn("invalid data", terminal.text())
+        self.assertNotIn("Traceback", terminal.text())
+        self.assertEqual(self._count("paired_devices"), 0)
+
+    def test_typed_corruption_at_approval_refuses_without_commit(self):
+        class CorruptExpiryAtApprove:
+            def __init__(self, store, store_path):
+                self.store = store
+                self.store_path = store_path
+
+            def __getattr__(self, name):
+                return getattr(self.store, name)
+
+            def approve(self, pairing_id, grant_controls=False):
+                conn = sqlite3.connect(self.store_path)
+                try:
+                    conn.execute(
+                        "UPDATE pairing_offers SET expires_at = ?"
+                        " WHERE pairing_id = ?",
+                        ("not numeric", pairing_id))
+                    conn.commit()
+                finally:
+                    conn.close()
+                return self.store.approve(pairing_id, grant_controls)
+
+        answers = Answers(["yes", ""])
+        wrapper = CorruptExpiryAtApprove(
+            pairing.PairingStore.open_existing(self.store_path), self.store_path)
+        terminal, result, thread = self._start_pair(
+            answers, store=wrapper, wait_seconds=2)
+        self.assertTrue(terminal.wait_for(pairing.PAYLOAD_PREFIX))
+        payload, status, claimed = self._claim(
+            self._payload(terminal), label="Approval phone")
+        self.assertEqual(status, 200)
+        self._guard(claimed["claim_secret"])
+        thread.join(5)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(result, [1])
+        self.assertEqual(
+            self.store.pairing_state(payload.pairing_id), pairing.STATE_CLAIMED)
+        self.assertIn("No phone was approved", terminal.text())
+        self.assertNotIn("Traceback", terminal.text())
+        self.assertEqual(self._count("paired_devices"), 0)
+
+    def test_unconfirmed_cancel_is_reported_in_every_pair_exit_branch(self):
+        cases = ("timeout", "wait interrupt", "owner declines",
+                 "approval prompt interrupt", "changes prompt interrupt")
+        for case in cases:
+            with self.subTest(case=case):
+                store = pairing.PairingStore.open_existing(self.store_path)
+                original_reject = store.reject
+                scripted_answers = {
+                    "owner declines": ["no"],
+                    "approval prompt interrupt": [KeyboardInterrupt()],
+                    "changes prompt interrupt": ["yes", KeyboardInterrupt()],
+                }.get(case, [])
+                answers = Answers(scripted_answers)
+
+                def interrupt_wait(_):
+                    raise KeyboardInterrupt
+
+                sleep_fn = interrupt_wait if case == "wait interrupt" else time.sleep
+                wait_seconds = 0 if case == "timeout" else 2
+                with mock.patch.object(store, "reject", return_value=False):
+                    terminal, result, thread = self._start_pair(
+                        answers, wait_seconds=wait_seconds,
+                        sleep_fn=sleep_fn, store=store)
+                    self.assertTrue(terminal.wait_for(pairing.PAYLOAD_PREFIX))
+                    payload_text = self._payload(terminal)
+                    payload = pairing.decode_payload(payload_text)
+                    claimed = None
+                    if case not in ("timeout", "wait interrupt"):
+                        payload, status, claimed = self._claim(payload_text)
+                        self.assertEqual(status, 200)
+                    thread.join(5)
+                    self.assertFalse(thread.is_alive())
+                    self.assertEqual(result, [1])
+                    self.assertIn("could not be confirmed closed", terminal.text())
+                    self.assertIn("may remain until its time limit ends",
+                                  terminal.text())
+                    expected_state = (
+                        pairing.STATE_OFFERED
+                        if case in ("timeout", "wait interrupt")
+                        else pairing.STATE_CLAIMED
+                    )
+                    self.assertEqual(
+                        self.store.pairing_state(payload.pairing_id),
+                        expected_state)
+                    self.assertEqual(self._count("paired_devices"), 0)
+                    if claimed is not None:
+                        status, body = self._collect(
+                            payload.pairing_id, claimed["claim_secret"])
+                        self.assertEqual(status, 401)
+                        self.assertNotIn("credential", body)
+                self.assertTrue(original_reject(payload.pairing_id))
+
     def test_second_active_offer_is_refused_without_replacing_first(self):
         existing = self.store.create_offer()
         before = self._count("pairing_offers")
@@ -369,6 +591,32 @@ class PairingCLIProbe(unittest.TestCase):
         self.assertEqual(
             self.store.pairing_state(existing.pairing_id), pairing.STATE_OFFERED)
         self.assertNotIn(pairing.PAYLOAD_PREFIX, terminal.text())
+
+    def test_fresh_start_after_expiry_opens_new_request(self):
+        previous = self.store.create_offer()
+        conn = sqlite3.connect(self.store_path)
+        try:
+            conn.execute(
+                "UPDATE pairing_offers SET expires_at = ? WHERE pairing_id = ?",
+                (time.time() - 1, previous.pairing_id))
+            conn.commit()
+        finally:
+            conn.close()
+
+        terminal = Terminal()
+        result = cli.run_pair(
+            pairing.PairingStore.open_existing(self.store_path),
+            input_fn=Answers(),
+            output=terminal,
+            wait_seconds=0,
+        )
+        payload = pairing.decode_payload(self._payload(terminal))
+        self.assertEqual(result, 0)
+        self.assertNotEqual(payload.pairing_id, previous.pairing_id)
+        self.assertEqual(
+            self.store.pairing_state(previous.pairing_id), pairing.STATE_EXPIRED)
+        self.assertEqual(
+            self.store.pairing_state(payload.pairing_id), pairing.STATE_REJECTED)
 
     def test_simultaneous_pair_starts_create_only_one_active_offer(self):
         barrier = threading.Barrier(2)
@@ -495,11 +743,25 @@ class PairingCLIProbe(unittest.TestCase):
 
         before = self.store.device(collected.device_id)
         prompts = []
+        unknown_output = Terminal()
         unknown_status = cli._revoke_device(
             self.store, "0" * pairing.ID_CHARS,
-            lambda prompt: prompts.append(prompt), Terminal())
+            lambda prompt: prompts.append(prompt), unknown_output)
         self.assertEqual(unknown_status, 1)
+        self.assertIn("No phone matches", unknown_output.text())
         self.assertEqual(prompts, [])
+        self.assertEqual(self.store.device(collected.device_id), before)
+
+        cancel_output = Terminal()
+        with mock.patch.object(sys, "stdin", Terminal()):
+            cancel_result = cli.main(
+                ["revoke", collected.device_id],
+                input_fn=lambda _: "no",
+                output=cancel_output,
+                environ={"BRIDGE_PAIRING_DB": self.store_path},
+            )
+        self.assertEqual(cancel_result, 0)
+        self.assertIn("No change made.", cancel_output.text())
         self.assertEqual(self.store.device(collected.device_id), before)
 
         revoke_output = Terminal()
@@ -537,6 +799,118 @@ class PairingCLIProbe(unittest.TestCase):
             environ={"BRIDGE_PAIRING_DB": self.store_path}), 0)
         self.assertIn("State: Turned off", revoked_listing.text())
 
+    def test_unicode_label_is_safe_in_pair_devices_and_revoke(self):
+        answers = Answers(["yes", ""])
+        terminal = AsciiTerminal()
+        result = []
+
+        def run_pair_ascii():
+            result.append(cli.run_pair(
+                pairing.PairingStore.open_existing(self.store_path),
+                input_fn=answers,
+                output=terminal,
+                wait_seconds=2,
+                poll_interval=0.01,
+            ))
+
+        thread = threading.Thread(target=run_pair_ascii)
+        thread.start()
+        self.assertTrue(terminal.wait_for(pairing.PAYLOAD_PREFIX))
+        payload_text = self._payload(terminal)
+        payload, status, claimed = self._claim(
+            payload_text, label="Phone 📱")
+        self.assertEqual(status, 200)
+        thread.join(5)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(result, [0])
+        escaped_label = r"Phone \U0001f4f1"
+        self.assertIn(escaped_label, terminal.text())
+
+        status, collected = self._collect(payload.pairing_id, claimed["claim_secret"])
+        self.assertEqual(status, 200)
+        self._guard(collected["credential"])
+
+        listing = AsciiTerminal()
+        self.assertEqual(cli.main(
+            ["devices"], output=listing,
+            environ={"BRIDGE_PAIRING_DB": self.store_path}), 0)
+        self.assertIn(escaped_label, listing.text())
+
+        revoked = AsciiTerminal()
+        with mock.patch.object(sys, "stdin", AsciiTerminal()):
+            result = cli.main(
+                ["revoke", collected["device_id"]],
+                input_fn=lambda _: "yes",
+                output=revoked,
+                environ={"BRIDGE_PAIRING_DB": self.store_path},
+            )
+        self.assertEqual(result, 0)
+        self.assertIn(escaped_label, revoked.text())
+        self.assertEqual(self.store.device_status(collected["device_id"]),
+                         pairing.DEVICE_REVOKED)
+
+    def test_out_of_range_timestamp_does_not_partially_print_device_list(self):
+        normal = self._seed_device("Earlier phone")
+        invalid_time = self._seed_device("Later phone")
+        conn = sqlite3.connect(self.store_path)
+        try:
+            conn.execute(
+                "UPDATE paired_devices SET created_at = ? WHERE device_id = ?",
+                (time.time() - 100, normal.device_id))
+            conn.execute(
+                "UPDATE paired_devices SET created_at = ? WHERE device_id = ?",
+                (1e100, invalid_time.device_id))
+            conn.commit()
+        finally:
+            conn.close()
+
+        output = Terminal()
+        result = cli.main(
+            ["devices"], output=output,
+            environ={"BRIDGE_PAIRING_DB": self.store_path})
+        self.assertEqual(result, 1)
+        self.assertIn("invalid device time", output.text())
+        self.assertNotIn("Phone:", output.text())
+        self.assertNotIn("Traceback", output.text())
+
+    def test_missing_isatty_streams_fail_without_mutating_store(self):
+        class WriteOnly:
+            encoding = "ascii"
+
+            def __init__(self):
+                self.value = ""
+
+            def write(self, text):
+                self.value += text
+                return len(text)
+
+            def flush(self):
+                return None
+
+        before = self._count("pairing_offers")
+        output = WriteOnly()
+        with mock.patch.object(sys, "stdin", None):
+            result = cli.main(
+                ["pair"], input_fn=Answers(), output=output,
+                environ={"BRIDGE_PAIRING_DB": self.store_path})
+        self.assertEqual(result, 1)
+        self.assertIn("interactive terminal", output.value)
+        self.assertEqual(self._count("pairing_offers"), before)
+        with mock.patch.object(sys, "stdout", None):
+            self.assertEqual(cli.main(
+                ["pair"], environ={"BRIDGE_PAIRING_DB": self.store_path}), 1)
+
+        device = self._seed_device("Stream phone")
+        before_status = self.store.device_status(device.device_id)
+        output = WriteOnly()
+        with mock.patch.object(sys, "stdin", None):
+            result = cli.main(
+                ["revoke", device.device_id], input_fn=lambda _: "yes",
+                output=output, environ={"BRIDGE_PAIRING_DB": self.store_path})
+        self.assertEqual(result, 1)
+        self.assertIn("interactive terminal", output.value)
+        self.assertEqual(self.store.device_status(device.device_id), before_status)
+
     def test_store_location_errors_are_plain_and_creation_is_explicit(self):
         out = Terminal()
         self.assertEqual(cli.main(["devices"], output=out, environ={}), 1)
@@ -552,6 +926,23 @@ class PairingCLIProbe(unittest.TestCase):
         self.assertIn("init-store", out.text())
         self.assertNotIn("Traceback", out.text())
 
+        schema_less = os.path.join(self.tempdir.name, "schema-less.sqlite")
+        sqlite3.connect(schema_less).close()
+        with open(schema_less, "rb") as handle:
+            schema_less_before = handle.read()
+        prompts = []
+        out = Terminal()
+        with mock.patch.object(sys, "stdin", Terminal()):
+            self.assertEqual(cli.main(
+                ["pair"], input_fn=lambda prompt: prompts.append(prompt),
+                output=out,
+                environ={"BRIDGE_PAIRING_DB": schema_less}), 1)
+        self.assertEqual(prompts, [])
+        self.assertIn("corrupt, incomplete, or unreadable", out.text())
+        self.assertNotIn("Traceback", out.text())
+        with open(schema_less, "rb") as handle:
+            self.assertEqual(handle.read(), schema_less_before)
+
         create_path = os.path.join(self.tempdir.name, "explicit.sqlite")
         out = Terminal()
         self.assertEqual(cli.main(
@@ -565,6 +956,50 @@ class PairingCLIProbe(unittest.TestCase):
             environ={"BRIDGE_PAIRING_DB": create_path}), 1)
         with open(create_path, "rb") as handle:
             self.assertEqual(handle.read(), original)
+
+        preexisting = os.path.join(self.tempdir.name, "preexisting.sqlite")
+        with open(preexisting, "wb") as handle:
+            handle.write(b"synthetic existing bytes")
+        out = Terminal()
+        self.assertEqual(cli.main(
+            ["init-store"], output=out,
+            environ={"BRIDGE_PAIRING_DB": preexisting}), 1)
+        self.assertIn("left unchanged", out.text())
+        with open(preexisting, "rb") as handle:
+            self.assertEqual(handle.read(), b"synthetic existing bytes")
+
+        raced = os.path.join(self.tempdir.name, "raced.sqlite")
+        raced_bytes = b"synthetic concurrently-created file"
+
+        def create_racing_file(source, destination):
+            with open(destination, "wb") as handle:
+                handle.write(raced_bytes)
+            raise FileExistsError
+
+        out = Terminal()
+        with mock.patch.object(cli.os, "link", side_effect=create_racing_file):
+            self.assertEqual(cli.main(
+                ["init-store"], output=out,
+                environ={"BRIDGE_PAIRING_DB": raced}), 1)
+        self.assertIn("left unchanged", out.text())
+        with open(raced, "rb") as handle:
+            self.assertEqual(handle.read(), raced_bytes)
+        self.assertFalse(any(
+            name.startswith(".pairing-init-")
+            for name in os.listdir(self.tempdir.name)))
+
+        failed_init = os.path.join(self.tempdir.name, "failed-init.sqlite")
+        out = Terminal()
+        with mock.patch.object(
+                pairing.PairingStore, "probe",
+                side_effect=sqlite3.DatabaseError("synthetic schema failure")):
+            self.assertEqual(cli.main(
+                ["init-store"], output=out,
+                environ={"BRIDGE_PAIRING_DB": failed_init}), 1)
+        self.assertFalse(os.path.exists(failed_init))
+        self.assertFalse(any(
+            name.startswith(".pairing-init-")
+            for name in os.listdir(self.tempdir.name)))
 
         corrupt = os.path.join(self.tempdir.name, "corrupt.sqlite")
         with open(corrupt, "wb") as handle:
@@ -617,30 +1052,41 @@ class PairingCLIProbe(unittest.TestCase):
             self.store.pairing_state(offer.pairing_id), pairing.STATE_CLAIMED)
         self.assertNotIn("Traceback", out.text())
 
-        device_offer = self.store.create_offer()
-        device_claim = self.store.claim(
-            device_offer.pairing_id, device_offer.code, "Bad record")
-        self.assertTrue(self.store.approve(device_offer.pairing_id))
-        device = self.store.collect(
-            device_offer.pairing_id, device_claim.claim_secret)
-        self.assertIsNotNone(device)
+        unrelated_bad = self._seed_device("Unrelated broken phone")
+        selected_bad = self._seed_device("Selected broken phone")
+        healthy = self._seed_device("Healthy phone")
         conn = sqlite3.connect(self.store_path)
         try:
             conn.execute(
+                "UPDATE paired_devices SET last_seen_at = ? WHERE device_id = ?",
+                ("not numeric", unrelated_bad.device_id))
+            conn.execute(
                 "UPDATE paired_devices SET label = ? WHERE device_id = ?",
-                (sqlite3.Binary(b"bad label"), device.device_id))
+                (sqlite3.Binary(b"bad label"), selected_bad.device_id))
             conn.commit()
         finally:
             conn.close()
+
+        healthy_output = Terminal()
+        with mock.patch.object(sys, "stdin", Terminal()):
+            healthy_result = cli.main(
+                ["revoke", healthy.device_id], input_fn=lambda _: "yes",
+                output=healthy_output,
+                environ={"BRIDGE_PAIRING_DB": self.store_path})
+        self.assertEqual(healthy_result, 0)
+        self.assertIn("Healthy phone is now turned off", healthy_output.text())
+        self.assertEqual(self.store.device_status(healthy.device_id),
+                         pairing.DEVICE_REVOKED)
+
         out = Terminal()
         with mock.patch.object(sys, "stdin", Terminal()):
             result = cli.main(
-                ["revoke", device.device_id], input_fn=lambda _: "yes",
+                ["revoke", selected_bad.device_id], input_fn=lambda _: "yes",
                 output=out, environ={"BRIDGE_PAIRING_DB": self.store_path})
         self.assertEqual(result, 1)
-        self.assertEqual(self.store.device_status(device.device_id),
+        self.assertEqual(self.store.device_status(selected_bad.device_id),
                          pairing.DEVICE_ACTIVE)
-        self.assertIn("invalid device record", out.text())
+        self.assertIn("saved details are invalid", out.text())
         self.assertNotIn("Traceback", out.text())
 
     def test_cli_prompts_require_terminal_and_handle_cancel_without_mutation(self):

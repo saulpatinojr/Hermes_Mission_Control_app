@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import os
 import sqlite3
 import sys
+import tempfile
 import time
 
 try:
@@ -49,11 +50,13 @@ def _open_store(environ=None):
             "The configured pairing store is missing. Check BRIDGE_PAIRING_DB; "
             "for first use, run 'python pairing_cli.py init-store'.")
     try:
-        return pairing.PairingStore.open_existing(path)
+        store = pairing.PairingStore.open_existing(path)
+        store.probe()
+        return store
     except (ValueError, sqlite3.Error, OSError):
         raise PairingCLIError(
-            "The configured pairing store cannot be opened. Check its location "
-            "and restore a valid store.") from None
+            "The configured pairing store is corrupt, incomplete, or unreadable. "
+            "Restore a valid pairing store at its configured location.") from None
 
 
 def _initialize_store(environ=None, output=None):
@@ -65,13 +68,30 @@ def _initialize_store(environ=None, output=None):
         raise PairingCLIError(
             "A file or folder already exists at the configured pairing location. "
             "It was left unchanged.")
+    temp_path = None
     try:
-        store = pairing.PairingStore(path)
-        store.list_devices()
+        parent = os.path.dirname(os.path.abspath(path))
+        descriptor, temp_path = tempfile.mkstemp(
+            prefix=".pairing-init-", suffix=".sqlite", dir=parent)
+        os.close(descriptor)
+        store = pairing.PairingStore(temp_path)
+        store.probe()
+        os.link(temp_path, path)
+    except FileExistsError:
+        raise PairingCLIError(
+            "A file or folder already exists at the configured pairing location. "
+            "It was left unchanged.") from None
     except (ValueError, sqlite3.Error, OSError):
         raise PairingCLIError(
             "The pairing store could not be created. Check that its parent folder "
             "exists and BRIDGE_PAIRING_DB names the intended file.") from None
+    finally:
+        if temp_path is not None:
+            for suffix in ("", "-journal", "-wal", "-shm"):
+                try:
+                    os.unlink(temp_path + suffix)
+                except OSError:
+                    pass
     if output is not None:
         output.write("Pairing storage is ready at the configured location.\n")
         output.flush()
@@ -93,8 +113,30 @@ def _validate_base_url(base_url):
 
 
 def _say(output, text):
-    output.write(text + "\n")
+    encoding = getattr(output, "encoding", None)
+    if isinstance(encoding, str):
+        try:
+            text.encode(encoding)
+        except (LookupError, UnicodeError):
+            try:
+                text = text.encode(
+                    encoding, errors="backslashreplace").decode(encoding)
+            except LookupError:
+                text = text.encode("ascii", errors="backslashreplace").decode("ascii")
+    try:
+        output.write(text + "\n")
+    except UnicodeEncodeError:
+        safe_text = text.encode("ascii", errors="backslashreplace").decode("ascii")
+        output.write(safe_text + "\n")
     output.flush()
+
+
+def _isatty(stream):
+    try:
+        check = getattr(stream, "isatty", None)
+        return callable(check) and bool(check())
+    except (OSError, ValueError):
+        return False
 
 
 def _yes(input_fn, prompt):
@@ -106,10 +148,23 @@ def _yes(input_fn, prompt):
 
 def _cancel_offer(store, pairing_id):
     try:
-        store.reject(pairing_id)
+        if store.reject(pairing_id):
+            return True
+        status = store.pairing_status(pairing_id)
+        return (status is not None
+                and status.state in (pairing.STATE_REJECTED,
+                                     pairing.STATE_EXPIRED))
     except (ValueError, sqlite3.Error, OSError):
         return False
-    return True
+
+
+def _close_or_report(store, pairing_id, output, closed_text):
+    if _cancel_offer(store, pairing_id):
+        _say(output, closed_text)
+        return 0
+    _say(output, "The request could not be confirmed closed. It may remain "
+         "until its time limit ends. Check the pairing store before trying again.")
+    return 1
 
 
 def run_pair(store, input_fn=input, output=None, wait_seconds=DEFAULT_WAIT_SECONDS,
@@ -180,23 +235,27 @@ def run_pair(store, input_fn=input, output=None, wait_seconds=DEFAULT_WAIT_SECON
             if status is None:
                 _say(output, "This request is no longer available.")
                 return 1
-            if status.state == pairing.STATE_CLAIMED:
-                break
             if status.state in (pairing.STATE_REJECTED, pairing.STATE_EXPIRED):
                 _say(output, "This request ended before the phone connected.")
                 return 1
+            if time.time() >= status.expires_at:
+                return _close_or_report(
+                    store, offer.pairing_id, output,
+                    "The request expired before approval.")
+            if status.state == pairing.STATE_CLAIMED:
+                break
             if status.state != pairing.STATE_OFFERED:
                 _say(output, "This request is already being handled elsewhere.")
                 return 1
-            if time.time() >= status.expires_at or monotonic() >= deadline:
-                _cancel_offer(store, offer.pairing_id)
-                _say(output, "No phone connected in time. The request was canceled.")
-                return 0
+            if monotonic() >= deadline:
+                return _close_or_report(
+                    store, offer.pairing_id, output,
+                    "The waiting period ended. The request was closed.")
             sleep_fn(min(poll_interval, max(0.0, deadline - monotonic())))
     except KeyboardInterrupt:
-        _cancel_offer(store, offer.pairing_id)
-        _say(output, "Pairing canceled. The request was closed.")
-        return 0
+        return _close_or_report(
+            store, offer.pairing_id, output,
+            "Pairing canceled. The request was closed.")
     except (ValueError, sqlite3.Error, OSError):
         _say(output, "The pairing store has invalid data or cannot be read. "
              "Check the configured store before continuing.")
@@ -209,15 +268,15 @@ def run_pair(store, input_fn=input, output=None, wait_seconds=DEFAULT_WAIT_SECON
         approve = _yes(
             input_fn, "Approve this phone for view-only access? [yes/no] ")
         if not approve:
-            _cancel_offer(store, offer.pairing_id)
-            _say(output, "This phone was not approved.")
-            return 0
+            return _close_or_report(
+                store, offer.pairing_id, output,
+                "This phone was not approved. The request was closed.")
         allow_changes = _yes(
             input_fn, "Also allow this phone to make changes? [yes/no] ")
     except KeyboardInterrupt:
-        _cancel_offer(store, offer.pairing_id)
-        _say(output, "Pairing canceled. The request was closed.")
-        return 0
+        return _close_or_report(
+            store, offer.pairing_id, output,
+            "Pairing canceled. The request was closed.")
     try:
         approved = store.approve(
             offer.pairing_id, grant_controls=allow_changes)
@@ -255,26 +314,31 @@ def _show_devices(store, output):
     if not records:
         _say(output, "No phones are registered.")
         return 0
+    lines = []
     for record in records:
         ability = ("Can view the board" if record.scope == pairing.SCOPE_READ
                    else "Can view the board and make changes")
         state = "Turned off" if record.status == pairing.DEVICE_REVOKED else "Connected"
-        _say(output, f"Device ID: {record.device_id}")
-        _say(output, f"Phone: {record.label}")
-        _say(output, f"What it can do: {ability}")
-        _say(output, f"Created: {_format_time(record.created_at)}")
-        _say(output, f"Last seen: {_format_time(record.last_seen_at)}")
-        _say(output, f"State: {state}")
+        lines.extend((
+            f"Device ID: {record.device_id}",
+            f"Phone: {record.label}",
+            f"What it can do: {ability}",
+            f"Created: {_format_time(record.created_at)}",
+            f"Last seen: {_format_time(record.last_seen_at)}",
+            f"State: {state}",
+        ))
+    for line in lines:
+        _say(output, line)
     return 0
 
 
 def _revoke_device(store, device_id, input_fn, output):
     try:
-        records = store.list_devices()
+        record = store.device_for_revoke(device_id)
     except (ValueError, sqlite3.Error, OSError):
         raise PairingCLIError(
-            "The pairing store has an invalid device record. Repair or restore it.") from None
-    record = next((item for item in records if item.device_id == device_id), None)
+            "This phone's saved details are invalid. Repair its pairing record "
+            "before turning off access.") from None
     if record is None:
         _say(output, "No phone matches that device ID.")
         return 1
@@ -325,6 +389,8 @@ def _parser():
 def main(argv=None, input_fn=input, output=None, environ=None):
     if output is None:
         output = sys.stdout
+    if output is None:
+        return 1
     args = _parser().parse_args(argv)
     if pairing is None:
         _say(output, "Pairing support is unavailable. Restore pairing.py beside the bridge.")
@@ -336,7 +402,7 @@ def main(argv=None, input_fn=input, output=None, environ=None):
             _say(output, str(exc))
             return 1
     if args.command == "pair":
-        if not sys.stdin.isatty() or not output.isatty():
+        if not _isatty(sys.stdin) or not _isatty(output):
             _say(output, "Pairing must run in the owner's interactive terminal.")
             return 1
         try:
@@ -350,7 +416,7 @@ def main(argv=None, input_fn=input, output=None, environ=None):
         if args.command == "devices":
             return _show_devices(store, output)
         if args.command == "revoke":
-            if not sys.stdin.isatty() or not output.isatty():
+            if not _isatty(sys.stdin) or not _isatty(output):
                 _say(output, "Turning off access requires the owner's interactive terminal.")
                 return 1
             return _revoke_device(store, args.device_id, input_fn, output)
