@@ -86,12 +86,16 @@ location produces a plain error and a repair instruction.
 Run `python pairing_cli.py pair` in the owner's interactive terminal. The
 command asks for the phone's HTTPS bridge address, creates one short-lived
 request, and shows a QR code for that request in the terminal. The terminal
-output uses ANSI black and bright-white backgrounds and Unicode half-block
-characters with a four-module quiet border for contrast on light and dark
-themes. A terminal that
-is too narrow, has `NO_COLOR` set, uses `TERM=dumb`, or cannot display the
-required character gets the typed text instead. The text is not written to a
-file or log. The request expires after the core's default 120 seconds, and
+output uses ANSI black and bright-white backgrounds, two ASCII columns per QR
+module, and a four-module quiet border. This avoids ambiguous-width Unicode
+symbols and provides contrast on light and dark themes. The QR is shown only
+when the terminal reports a usable `TERM`, an ASCII-compatible output
+encoding, ANSI support (including virtual-terminal processing on Windows),
+and enough width and height for the full image and preceding instructions.
+Otherwise the typed text is shown instead. A QR write failure also falls back
+to the text on the same terminal; an interrupt while generating or displaying
+the QR closes the request before the command exits. The text is not written to
+a file or log. The request expires after the core's default 120 seconds, and
 the terminal states the remaining time in minutes or seconds.
 Press Ctrl+C to cancel. If another request is still active, the command
 refuses to start a second one; after an old request expires, starting again

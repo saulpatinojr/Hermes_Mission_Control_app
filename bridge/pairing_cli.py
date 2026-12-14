@@ -32,6 +32,8 @@ POLL_INTERVAL_SECONDS = 0.5
 _QR_DARK_BG = "\x1b[40m"
 _QR_LIGHT_BG = "\x1b[107m"
 _QR_RESET = "\x1b[0m"
+PAIRING_ADDRESS_PROMPT = "Enter the HTTPS address the phone will use: "
+QR_PROMPT = "Point your phone at this code:\n"
 
 
 class PairingCLIError(Exception):
@@ -372,17 +374,16 @@ def _isatty(stream):
 
 
 def _terminal_qr(payload):
-    """Return a high-contrast half-block QR and its visible column width."""
+    """Return a high-contrast QR using two unambiguous ASCII columns per cell."""
     if QrCode is None:
-        return None, 0
+        return None, 0, 0
     try:
         qr = QrCode.encode_binary(payload.encode("utf-8"), QrCode.Ecc.LOW)
     except (UnicodeError, ValueError, OverflowError):
-        return None, 0
+        return None, 0, 0
 
     quiet = 4
     width = qr.get_size() + quiet * 2
-    height = width if width % 2 == 0 else width + 1
 
     def module(x, y):
         source_x = x - quiet
@@ -392,32 +393,72 @@ def _terminal_qr(payload):
                 and qr.get_module(source_x, source_y))
 
     rows = []
-    for y in range(0, height, 2):
+    for y in range(width):
         cells = []
         for x in range(width):
-            top_dark = module(x, y)
-            bottom_dark = module(x, y + 1)
-            if top_dark == bottom_dark:
-                cells.append((_QR_DARK_BG if top_dark else _QR_LIGHT_BG) + " ")
-            else:
-                foreground = "30" if top_dark else "97"
-                background = "40" if bottom_dark else "107"
-                cells.append(f"\x1b[{foreground};{background}m▀")
+            cells.append((_QR_DARK_BG if module(x, y) else _QR_LIGHT_BG) + "  ")
         rows.append("".join(cells) + _QR_RESET)
-    return "\n".join(rows) + "\n", width
+    return "\n".join(rows) + "\n", width * 2, width
 
 
-def _terminal_columns(output=None):
+def _terminal_dimensions(output=None):
     stream = sys.stdout if output is None else output
     try:
-        return os.get_terminal_size(stream.fileno()).columns
+        size = os.get_terminal_size(stream.fileno())
+        return size.columns, size.lines
     except (AttributeError, OSError, TypeError, ValueError):
+        return 0, 0
+
+
+def _windows_vt_processing_enabled(output):
+    if os.name != "nt":
+        return True
+    try:
+        import ctypes
+        import msvcrt
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        get_console_mode = kernel32.GetConsoleMode
+        get_console_mode.argtypes = (
+            ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong))
+        get_console_mode.restype = ctypes.c_int
+        handle = ctypes.c_void_p(msvcrt.get_osfhandle(output.fileno()))
+        mode = ctypes.c_ulong()
+        return (bool(get_console_mode(handle, ctypes.byref(mode)))
+                and bool(mode.value & 0x0004))
+    except (
+            AttributeError, ImportError, OSError, OverflowError,
+            TypeError, ValueError):
+        return False
+
+
+def _supports_terminal_qr(output):
+    if "NO_COLOR" in os.environ:
+        return False
+    term = os.environ.get("TERM")
+    if (not isinstance(term, str) or not term.strip()
+            or term.strip().lower() == "dumb"):
+        return False
+    if not _isatty(output):
+        return False
+    encoding = getattr(output, "encoding", None)
+    if not isinstance(encoding, str) or not encoding.strip():
+        return False
+    ansi_sample = "\x1b[40m  \x1b[0m"
+    try:
+        if ansi_sample.encode(encoding) != ansi_sample.encode("ascii"):
+            return False
+    except (LookupError, UnicodeError):
+        return False
+    return _windows_vt_processing_enabled(output)
+
+
+def _qr_preceding_lines(base_url, columns):
+    if columns <= 0:
         return 0
-
-
-def _supports_terminal_qr():
-    return ("NO_COLOR" not in os.environ
-            and os.environ.get("TERM", "").lower() != "dumb")
+    address_chars = len(PAIRING_ADDRESS_PROMPT) + len(base_url)
+    address_lines = max(1, (address_chars + columns - 1) // columns)
+    return 1 + address_lines + 3
 
 
 def _expiry_message(expires_at):
@@ -428,36 +469,33 @@ def _expiry_message(expires_at):
     return f"This request expires in about {minutes} minutes."
 
 
-def _display_offer(payload, expires_at, output):
+def _display_offer(payload, expires_at, output, base_url):
+    fallback_reason = None
+    if not _supports_terminal_qr(output):
+        fallback_reason = "This terminal cannot show a QR code."
+        art, width, height = None, 0, 0
+    else:
+        art, width, height = _terminal_qr(payload)
+        if art is None:
+            fallback_reason = "This request cannot be shown as a QR code."
+        else:
+            columns, rows = _terminal_dimensions(output)
+            if columns < width:
+                fallback_reason = (
+                    "This terminal is too narrow to show the QR code.")
+            elif rows < height + _qr_preceding_lines(base_url, columns):
+                fallback_reason = (
+                    "This terminal is too short to show the QR code.")
+
     _say(output, "Waiting for the phone.")
     _say(output, _expiry_message(expires_at))
-    art, width = _terminal_qr(payload)
-    if not _supports_terminal_qr():
-        fallback_reason = "This terminal cannot show a QR code."
-    elif art is None:
-        fallback_reason = "This request cannot be shown as a QR code."
-    elif _terminal_columns(output) < width:
-        fallback_reason = "This terminal is too narrow to show the QR code."
-    else:
-        encoding = getattr(output, "encoding", None)
-        if isinstance(encoding, str):
-            try:
-                art.encode(encoding)
-            except (LookupError, UnicodeError):
-                fallback_reason = "This terminal cannot display the QR symbols."
-            else:
-                fallback_reason = None
-        else:
-            fallback_reason = None
-        if fallback_reason is None:
-            try:
-                output.write("Point your phone at this code:\n")
-                output.write(art)
-                output.flush()
-                return "qr"
-            except UnicodeError:
-                fallback_reason = "This terminal cannot display the QR symbols."
-
+    if fallback_reason is None:
+        try:
+            output.write(QR_PROMPT + art)
+            output.flush()
+            return "qr"
+        except (OSError, UnicodeError):
+            fallback_reason = "The QR code could not be shown."
     _say(output, fallback_reason + " Enter this text on the phone:")
     output.write(payload + "\n")
     output.flush()
@@ -504,7 +542,7 @@ def run_pair(store, input_fn=input, output=None, wait_seconds=DEFAULT_WAIT_SECON
         ttl_seconds = pairing.DEFAULT_TTL_SECONDS
     try:
         _say(output, "Connect a phone")
-        base_url = input_fn("Enter the HTTPS address the phone will use: ").strip()
+        base_url = input_fn(PAIRING_ADDRESS_PROMPT).strip()
         _validate_base_url(base_url)
     except pairing.PayloadError:
         _say(output, "That address was not accepted. Enter the phone's HTTPS address.")
@@ -540,7 +578,11 @@ def run_pair(store, input_fn=input, output=None, wait_seconds=DEFAULT_WAIT_SECON
              "until its short time limit ends.")
         return 1
     try:
-        _display_offer(payload, offer.expires_at, output)
+        _display_offer(payload, offer.expires_at, output, base_url)
+    except KeyboardInterrupt:
+        return _close_or_report(
+            store, offer.pairing_id, output,
+            "Pairing canceled. The request was closed.")
     except (OSError, UnicodeError):
         # Do not reject or otherwise change an offer because its display failed.
         try:

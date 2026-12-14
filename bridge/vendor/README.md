@@ -8,6 +8,8 @@ QR Code generator library, release **v1.8.0**, commit
 - Official repository: https://github.com/nayuki/QR-Code-generator
 - Pinned source: https://github.com/nayuki/QR-Code-generator/blob/720f62bddb7226106071d4728c292cb1df519ceb/python/qrcodegen.py
 - Source SHA-256: `b089855caf16185c61421ea4927c1b213cf9468940d71fa8ab11ef83662dcc84`
+- The digest covers the exact upstream bytes, including its single final line
+  feed; the vendored file is byte-for-byte identical to that pinned source.
 - License: MIT; the full license is in `nayuki/LICENSE.txt` and the original
   attribution and license header remain in `nayuki/qrcodegen.py`.
 
