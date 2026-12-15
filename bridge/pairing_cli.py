@@ -32,6 +32,12 @@ POLL_INTERVAL_SECONDS = 0.5
 _QR_DARK_BG = "\x1b[40m"
 _QR_LIGHT_BG = "\x1b[107m"
 _QR_RESET = "\x1b[0m"
+_QR_COLOR_TERMS = frozenset({
+    "xterm-256color",
+    "screen-256color",
+    "tmux-256color",
+    "rxvt-unicode-256color",
+})
 PAIRING_ADDRESS_PROMPT = "Enter the HTTPS address the phone will use: "
 QR_PROMPT = "Point your phone at this code:\n"
 
@@ -425,19 +431,24 @@ def _windows_vt_processing_enabled(output):
         handle = ctypes.c_void_p(msvcrt.get_osfhandle(output.fileno()))
         mode = ctypes.c_ulong()
         return (bool(get_console_mode(handle, ctypes.byref(mode)))
-                and bool(mode.value & 0x0004))
+                and _windows_mode_supports_qr(mode.value))
     except (
             AttributeError, ImportError, OSError, OverflowError,
             TypeError, ValueError):
         return False
 
 
+def _windows_mode_supports_qr(mode):
+    required = 0x0001 | 0x0004  # processed output plus virtual-terminal processing
+    return mode & required == required
+
+
 def _supports_terminal_qr(output):
     if "NO_COLOR" in os.environ:
         return False
     term = os.environ.get("TERM")
-    if (not isinstance(term, str) or not term.strip()
-            or term.strip().lower() == "dumb"):
+    if (not isinstance(term, str)
+            or term.strip().lower() not in _QR_COLOR_TERMS):
         return False
     if not _isatty(output):
         return False
@@ -483,7 +494,9 @@ def _display_offer(payload, expires_at, output, base_url):
             if columns < width:
                 fallback_reason = (
                     "This terminal is too narrow to show the QR code.")
-            elif rows < height + _qr_preceding_lines(base_url, columns):
+            # The image ends with a newline. Reserve its destination row too,
+            # or that final newline can scroll the preceding instructions.
+            elif rows <= height + _qr_preceding_lines(base_url, columns):
                 fallback_reason = (
                     "This terminal is too short to show the QR code.")
 
@@ -495,6 +508,11 @@ def _display_offer(payload, expires_at, output, base_url):
             output.flush()
             return "qr"
         except (OSError, UnicodeError):
+            try:
+                output.write(_QR_RESET + "\n")
+                output.flush()
+            except (OSError, UnicodeError):
+                pass
             fallback_reason = "The QR code could not be shown."
     _say(output, fallback_reason + " Enter this text on the phone:")
     output.write(payload + "\n")
