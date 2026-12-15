@@ -13,36 +13,42 @@ struct NativePushRegistrationClient {
     static func makeRegisterRequest(
         baseURLString: String,
         bridgeToken: String,
-        body: NativePushRegistrationBody
+        body: NativePushRegistrationBody,
+        authKind: BridgeAuthKind = .legacy
     ) throws -> URLRequest {
         try makeRequest(
             method: registerMethod,
             baseURLString: baseURLString,
             bridgeToken: bridgeToken,
-            body: body)
+            body: body,
+            authKind: authKind)
     }
 
     static func makeUnregisterRequest(
         baseURLString: String,
         bridgeToken: String,
-        body: NativePushUnregistrationBody
+        body: NativePushUnregistrationBody,
+        authKind: BridgeAuthKind = .legacy
     ) throws -> URLRequest {
         try makeRequest(
             method: unregisterMethod,
             baseURLString: baseURLString,
             bridgeToken: bridgeToken,
-            body: body)
+            body: body,
+            authKind: authKind)
     }
 
     func register(
         baseURLString: String,
         bridgeToken: String,
-        body: NativePushRegistrationBody
+        body: NativePushRegistrationBody,
+        authKind: BridgeAuthKind = .legacy
     ) async throws {
         let request = try Self.makeRegisterRequest(
             baseURLString: baseURLString,
             bridgeToken: bridgeToken,
-            body: body)
+            body: body,
+            authKind: authKind)
         let (data, response) = try await URLSession.shared.data(for: request)
         let http = try validatedResponse(response)
         if isUnsupportedStatus(http.statusCode) {
@@ -58,12 +64,14 @@ struct NativePushRegistrationClient {
     func unregister(
         baseURLString: String,
         bridgeToken: String,
-        body: NativePushUnregistrationBody
+        body: NativePushUnregistrationBody,
+        authKind: BridgeAuthKind = .legacy
     ) async throws {
         let request = try Self.makeUnregisterRequest(
             baseURLString: baseURLString,
             bridgeToken: bridgeToken,
-            body: body)
+            body: body,
+            authKind: authKind)
         let (data, response) = try await URLSession.shared.data(for: request)
         let http = try validatedResponse(response)
         if isUnsupportedStatus(http.statusCode) {
@@ -80,12 +88,20 @@ struct NativePushRegistrationClient {
         method: String,
         baseURLString: String,
         bridgeToken: String,
-        body: Body
+        body: Body,
+        authKind: BridgeAuthKind
     ) throws -> URLRequest {
+        // The notification route accepts only connections added the
+        // original way. An approved device's issued secret is never
+        // put on it — not to register, and not to unregister either.
+        guard authKind == .legacy else {
+            throw NativePushRegistrationError.unsupported
+        }
         var request = try BridgeClient.makeReadRequest(
             baseURLString: baseURLString,
             path: route,
-            token: bridgeToken)
+            token: bridgeToken,
+            authKind: authKind)
         request.httpMethod = method
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(body)

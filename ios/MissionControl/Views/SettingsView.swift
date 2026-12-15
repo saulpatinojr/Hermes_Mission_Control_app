@@ -8,6 +8,7 @@ struct SettingsView: View {
     @State private var editorTarget: EditorTarget?
     @State private var pendingRemoval: EnvironmentEntry?
     @State private var isEnableConfirmationPresented = false
+    @State private var isPairingPresented = false
 
     private enum EditorTarget: Identifiable {
         case add
@@ -56,13 +57,17 @@ struct SettingsView: View {
                 NativeAddonsSection()
 
                 if let entry = state.activeEnvironment {
-                    Section("Allow changes for \(entry.name)") {
+                    Section(entry.pairing?.scope == .read ? "Documents for \(entry.name)" : "Allow changes for \(entry.name)") {
                         LabeledContent(
                             "Connection status",
                             value: NativeStatusPresentation.derive(
                                 connection: state.connection,
                                 eventStream: state.eventStreamState).badgeTitle)
-                        LabeledContent("Access token", value: state.hasToken(for: entry.id) ? "Saved" : "Not saved")
+                        if entry.pairing == nil {
+                            LabeledContent("Access token", value: state.hasToken(for: entry.id) ? "Saved" : "Not saved")
+                        } else {
+                            LabeledContent("Approved by the computer", value: state.hasToken(for: entry.id) ? "Yes" : "No")
+                        }
 
                         prerequisiteRow("Connected to your agents", passed: state.connection == .live)
                         prerequisiteRow(
@@ -70,9 +75,13 @@ struct SettingsView: View {
                             passed: entry.identity != nil
                                 && state.identityState == .verified
                                 && state.bridgeIdentity?.id == entry.identity?.id)
-                        prerequisiteRow("Access token saved on this device", passed: state.hasToken(for: entry.id))
+                        prerequisiteRow(
+                            entry.pairing == nil
+                                ? "Access token saved on this device"
+                                : "This device was approved by the computer",
+                            passed: state.hasToken(for: entry.id))
                         if let blocker = state.verificationBlocker {
-                            Text("Changes aren’t allowed yet: \(blocker)")
+                            Text(entry.pairing?.scope == .read ? "Not ready yet: \(blocker)" : "Changes aren’t allowed yet: \(blocker)")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -92,7 +101,7 @@ struct SettingsView: View {
                                 if state.isVerifyingReads {
                                     Label("Checking the connection…", systemImage: "hourglass")
                                 } else {
-                                    Label("Check connection and allow changes", systemImage: "checkmark.shield")
+                                    Label(entry.pairing?.scope == .read ? "Check connection and show documents" : "Check connection and allow changes", systemImage: "checkmark.shield")
                                 }
                             }
                             .disabled(state.isVerifyingReads)
@@ -126,7 +135,7 @@ struct SettingsView: View {
                                     }
                                 }
                                 if !report.coreReadsPassed {
-                                    Text("The connection, work board, and agent list must match before changes are allowed.")
+                                    Text("The connection, work board, and agent list must match first.")
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 } else {
@@ -145,16 +154,14 @@ struct SettingsView: View {
                         }
 
                         if let verified = entry.verifiedCapabilities {
-                            Text(state.identityState == .verified
-                                 ? "Changes are allowed · checked \(HumanTimeFormatter.label(verified.verifiedAt))"
-                                 : "Changes aren’t allowed until the connection matches the identity saved here.")
+                            Text(verifiedSummary(entry, verifiedAt: verified.verifiedAt))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
-                            Button("Return to view-only", role: .destructive) {
+                            Button(entry.pairing?.scope == .read ? "Turn off documents" : "Return to view-only", role: .destructive) {
                                 state.returnToReadOnly()
                             }
                         } else {
-                            Text("You can view this work board, but not change it until you allow changes.")
+                            Text(entry.pairing?.scope == .read ? "The computer approved viewing only. Check the connection to show documents here too, if the computer offers them." : "You can view this work board, but not change it until you allow changes.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -176,7 +183,7 @@ struct SettingsView: View {
                                 }
                                 .buttonStyle(.borderless)
                             }
-                            Text(state.hasToken(for: entry.id) ? "Access token saved" : "No access token saved")
+                            Text(connectionDetail(entry))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                             if let identity = entry.identity {
@@ -189,6 +196,11 @@ struct SettingsView: View {
                                     .foregroundStyle(.secondary)
                             }
                         }
+                    }
+                    Button {
+                        isPairingPresented = true
+                    } label: {
+                        Label(PairingFlowModel.title, systemImage: "qrcode.viewfinder")
                     }
                     Button {
                         editorTarget = .add
@@ -206,6 +218,9 @@ struct SettingsView: View {
             .navigationTitle("Settings")
             .task(id: state.source) {
                 await state.loadAddons()
+            }
+            .sheet(isPresented: $isPairingPresented) {
+                PairingFlowView()
             }
             .sheet(item: $editorTarget) { target in
                 switch target {
@@ -228,14 +243,16 @@ struct SettingsView: View {
                 }
                 Button("Close", role: .cancel) { pendingRemoval = nil }
             } message: { entry in
-                Text("Its saved access token and saved board are deleted. If it is selected, the app returns to Demo.")
+                Text("Its saved sign-in and saved board are deleted. If it is selected, the app returns to Demo.")
             }
             .confirmationDialog(
-                "Allow changes for \(state.activeEnvironmentName)?",
+                state.activeEnvironment?.pairing?.scope == .read
+                    ? "Show documents for \(state.activeEnvironmentName)?"
+                    : "Allow changes for \(state.activeEnvironmentName)?",
                 isPresented: $isEnableConfirmationPresented,
                 titleVisibility: .visible
             ) {
-                Button("Allow changes") {
+                Button(state.activeEnvironment?.pairing?.scope == .read ? "Show documents" : "Allow changes") {
                     state.enableVerifiedCapabilities()
                 }
                 Button("Cancel", role: .cancel) {}
@@ -245,9 +262,41 @@ struct SettingsView: View {
         }
     }
 
+    private func verifiedSummary(_ entry: EnvironmentEntry, verifiedAt: String) -> String {
+        if entry.pairing?.scope == .read {
+            guard state.identityState == .verified else {
+                return "Documents aren’t shown until the connection matches the identity saved here."
+            }
+            return entry.verifiedCapabilities?.flags.outputs.list == true
+                ? "Viewing only, documents included · checked \(HumanTimeFormatter.label(verifiedAt))"
+                : "Viewing only; documents weren’t available when this was checked · checked \(HumanTimeFormatter.label(verifiedAt))"
+        }
+        return state.identityState == .verified
+            ? "Changes are allowed · checked \(HumanTimeFormatter.label(verifiedAt))"
+            : "Changes aren’t allowed until the connection matches the identity saved here."
+    }
+
+    private func connectionDetail(_ entry: EnvironmentEntry) -> String {
+        if let pairing = entry.pairing {
+            return pairing.scope == .read
+                ? "Approved by the computer — viewing only"
+                : "Approved by the computer"
+        }
+        return state.hasToken(for: entry.id) ? "Access token saved" : "No access token saved"
+    }
+
     private var enableConfirmationMessage: String {
         guard let report = state.readVerificationReport else {
             return "No connection checks are available."
+        }
+        if state.activeEnvironment?.pairing?.scope == .read {
+            let documents = report.outputsAvailable
+                ? "The document list and previews will be available."
+                : "The document list and previews stay off because that check didn't pass."
+            let activity = report.eventsAvailable
+                ? "Recent activity will be available too."
+                : "Recent activity stays off."
+            return "The computer approved viewing only for this device, and that does not change: nothing here can change the board. \(documents) \(activity) The required connection, work board, and agent checks passed."
         }
         var enabled = [
                 "Create task", "Add note", "Mark stuck", "Approve and continue",
@@ -329,11 +378,19 @@ struct EnvironmentEditorView: View {
                 Section("Connection") {
                     TextField("Name", text: $name)
                         .textInputAutocapitalization(.words)
-                    TextField("Connection address", text: $bridgeUrl)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .keyboardType(.URL)
+                    if entry?.pairing == nil {
+                        TextField("Connection address", text: $bridgeUrl)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .keyboardType(.URL)
+                    } else {
+                        LabeledContent("Connection address", value: bridgeUrl)
+                        Text("The computer approved this device at this address. To use a different address, remove this connection and connect again.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
+                if entry?.pairing == nil {
                 Section("Access token") {
                     SecureField(entry == nil ? "Access token" : "Access token (blank keeps the saved one)", text: $token)
                         .textInputAutocapitalization(.never)
@@ -341,6 +398,7 @@ struct EnvironmentEditorView: View {
                     Text("Saved securely on this device. It is sent only when connecting and is never added to the connection address.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                }
                 }
                 if let errorMessage {
                     Section {

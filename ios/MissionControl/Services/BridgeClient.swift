@@ -27,6 +27,51 @@ enum BridgeError: Error, CustomStringConvertible {
     }
 }
 
+/// Redirects are never followed for pairing or for a connection the
+/// computer approved for this device: a redirect could carry a
+/// one-time code, a claim secret, or this device's issued secret to
+/// an address other than the one that was confirmed, and the health
+/// identity that was checked need not be the server that answers.
+/// Refusing the redirect surfaces the 3xx answer itself, which every
+/// caller already treats as a failure; the final address is checked
+/// as well, in case anything else moves the request. Original
+/// connections keep their previous behaviour unchanged.
+enum RedirectGuard {
+    static func refusesRedirects(for authKind: BridgeAuthKind) -> Bool {
+        authKind == .paired
+    }
+
+    /// A request already built for an approved device, recognised by
+    /// the header that carries its issued secret (the live-updates
+    /// transport sees only the request, not the connection).
+    static func refusesRedirects(for request: URLRequest) -> Bool {
+        request.value(forHTTPHeaderField: BridgeAuthKind.paired.headerField) != nil
+    }
+
+    /// The answer must come from exactly the address that was asked.
+    static func finalURLMatches(requested: URL?, final: URL?) -> Bool {
+        guard let requested, let final else { return false }
+        return requested == final
+    }
+
+    /// The one redirect decision: none is ever followed.
+    static func redirectDecision() -> URLRequest? { nil }
+
+    static let delegate = RedirectRefusingDelegate()
+}
+
+final class RedirectRefusingDelegate: NSObject, URLSessionTaskDelegate {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        completionHandler(RedirectGuard.redirectDecision())
+    }
+}
+
 /// Port of the web client's `normalizeBaseUrl`: http/https only, plain
 /// http only on loopback hosts, no credentials in the URL, no `token`
 /// query parameter (the token travels in its own field and header),
@@ -150,9 +195,13 @@ enum BridgeReadRoute {
 /// write routes. Every mutation requires the environment's Keychain token.
 struct BridgeClient {
     let baseURLString: String
+    /// Which header carries the Keychain secret for this connection.
+    /// Original connections keep their header unchanged.
+    let authKind: BridgeAuthKind
 
-    init(bridgeUrl: String) throws {
+    init(bridgeUrl: String, authKind: BridgeAuthKind = .legacy) throws {
         baseURLString = try normalizeBridgeURL(bridgeUrl)
+        self.authKind = authKind
     }
 
     /// Pure request builder used by the live POST methods and contract
@@ -162,7 +211,8 @@ struct BridgeClient {
         baseURLString: String,
         path: String,
         token: String,
-        body: [String: Any]
+        body: [String: Any],
+        authKind: BridgeAuthKind = .legacy
     ) throws -> URLRequest {
         let normalized = try normalizeBridgeURL(baseURLString)
         guard let url = URL(string: normalized + path) else {
@@ -177,7 +227,7 @@ struct BridgeClient {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue(trimmedToken, forHTTPHeaderField: "X-Bridge-Token")
+        request.setValue(trimmedToken, forHTTPHeaderField: authKind.headerField)
         request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         request.timeoutInterval = 20
         request.httpBody = try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
@@ -189,7 +239,8 @@ struct BridgeClient {
     static func makeReadRequest(
         baseURLString: String,
         path: String,
-        token: String?
+        token: String?,
+        authKind: BridgeAuthKind = .legacy
     ) throws -> URLRequest {
         let normalized = try normalizeBridgeURL(baseURLString)
         guard let url = URL(string: normalized + path) else {
@@ -203,7 +254,7 @@ struct BridgeClient {
         if let token, !token.trimmingCharacters(in: .whitespaces).isEmpty {
             request.setValue(
                 token.trimmingCharacters(in: .whitespaces),
-                forHTTPHeaderField: "X-Bridge-Token")
+                forHTTPHeaderField: authKind.headerField)
         }
         return request
     }
@@ -213,7 +264,8 @@ struct BridgeClient {
         token: String,
         after: Int64,
         limit: Int,
-        streamID: String
+        streamID: String,
+        authKind: BridgeAuthKind = .legacy
     ) throws -> URLRequest {
         guard after >= 0, !streamID.isEmpty else {
             throw BridgeError.invalidRequest("A valid activity cursor is required.")
@@ -225,10 +277,11 @@ struct BridgeClient {
         return try makeReadRequest(
             baseURLString: baseURLString,
             path: BridgeReadRoute.spineEvents(after: after, limit: limit, streamID: streamID),
-            token: trimmedToken)
+            token: trimmedToken,
+            authKind: authKind)
     }
 
-    static func makeAddonsRequest(baseURLString: String, token: String) throws -> URLRequest {
+    static func makeAddonsRequest(baseURLString: String, token: String, authKind: BridgeAuthKind = .legacy) throws -> URLRequest {
         let trimmedToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedToken.isEmpty else {
             throw BridgeError.invalidRequest("A bridge token is required for add-on details.")
@@ -236,18 +289,40 @@ struct BridgeClient {
         return try makeReadRequest(
             baseURLString: baseURLString,
             path: BridgeReadRoute.addons,
-            token: trimmedToken)
+            token: trimmedToken,
+            authKind: authKind)
+    }
+
+    /// Sends one request. An approved device's requests never follow
+    /// a redirect and must be answered by exactly the address that
+    /// was asked; an original connection is sent as before.
+    private func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        let data: Data
+        let response: URLResponse
+        if RedirectGuard.refusesRedirects(for: authKind) {
+            (data, response) = try await URLSession.shared.data(
+                for: request, delegate: RedirectGuard.delegate)
+            guard RedirectGuard.finalURLMatches(
+                requested: request.url, final: response.url) else {
+                throw BridgeError.malformed(
+                    "The connection answered from a different address, so its answer was not used.")
+            }
+        } else {
+            (data, response) = try await URLSession.shared.data(for: request)
+        }
+        guard let http = response as? HTTPURLResponse else {
+            throw BridgeError.malformed("Bridge response was not an HTTP response.")
+        }
+        return (data, http)
     }
 
     private func fetchJSON(path: String, token: String?) async throws -> Any {
         let request = try Self.makeReadRequest(
             baseURLString: baseURLString,
             path: path,
-            token: token)
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw BridgeError.malformed("Bridge response was not an HTTP response.")
-        }
+            token: token,
+            authKind: authKind)
+        let (data, http) = try await send(request)
         let payload: Any? = try? JSONSerialization.jsonObject(with: data)
         guard (200..<300).contains(http.statusCode) else {
             var detail: String?
@@ -267,11 +342,9 @@ struct BridgeClient {
             baseURLString: baseURLString,
             path: path,
             token: token,
-            body: body)
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw BridgeError.malformed("Bridge response was not an HTTP response.")
-        }
+            body: body,
+            authKind: authKind)
+        let (data, http) = try await send(request)
 
         let payload = try? JSONSerialization.jsonObject(with: data)
         guard (200..<300).contains(http.statusCode) else {
@@ -447,11 +520,9 @@ struct BridgeClient {
             token: token,
             after: after,
             limit: limit,
-            streamID: streamID)
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw BridgeError.malformed("Bridge response was not an HTTP response.")
-        }
+            streamID: streamID,
+            authKind: authKind)
+        let (data, http) = try await send(request)
         let payload: Any? = try? JSONSerialization.jsonObject(with: data)
         guard (200..<300).contains(http.statusCode) else {
             throw BridgeError.http(status: http.statusCode, detail: Self.errorDetail(payload))
@@ -509,11 +580,8 @@ struct BridgeClient {
     }
 
     func fetchAddons(token: String) async throws -> NativeAddonsSnapshot {
-        let request = try Self.makeAddonsRequest(baseURLString: baseURLString, token: token)
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw BridgeError.malformed("Bridge response was not an HTTP response.")
-        }
+        let request = try Self.makeAddonsRequest(baseURLString: baseURLString, token: token, authKind: authKind)
+        let (data, http) = try await send(request)
         let payload: Any? = try? JSONSerialization.jsonObject(with: data)
         guard (200..<300).contains(http.statusCode) else {
             throw BridgeError.http(status: http.statusCode, detail: Self.errorDetail(payload))
