@@ -31,7 +31,7 @@ jobs:
         working-directory: ios
     steps:
       - name: Check out the repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Select Xcode 27.2
         uses: maxim-lobanov/setup-xcode@v1
@@ -361,7 +361,7 @@ jobs:
       TARGETS: ${{ inputs.targets || 'all' }}
     steps:
       - name: Check out the repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Select Xcode 27.2
         uses: maxim-lobanov/setup-xcode@v1
