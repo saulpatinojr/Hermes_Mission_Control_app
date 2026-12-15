@@ -467,7 +467,9 @@ class PairingCLIProbe(unittest.TestCase):
                 "device_label": label,
             })
         body = json.loads(data)
-        self.assertEqual(headers.get("Cache-Control"), "no-store")
+        self.assertTrue(
+            headers.get("Cache-Control") == "no-store",
+            "Claim response cache policy was not protected.")
         return payload, status, body
 
     def _collect(self, pairing_id, claim_secret):
@@ -475,7 +477,9 @@ class PairingCLIProbe(unittest.TestCase):
         status, headers, data = self.bridge.request(
             "POST", "/api/pairing/collect",
             body={"pairing_id": pairing_id, "claim_secret": claim_secret})
-        self.assertEqual(headers.get("Cache-Control"), "no-store")
+        self.assertTrue(
+            headers.get("Cache-Control") == "no-store",
+            "Collection response cache policy was not protected.")
         return status, json.loads(data)
 
     def _seed_device(self, label, store=None):
@@ -529,7 +533,6 @@ class PairingCLIProbe(unittest.TestCase):
             transcript,
             str(transcript),
             transcript.replace("Changed instructions", "Different wording"),
-            repr(transcript),
         )
         for view in views:
             self.assertFalse(
@@ -541,6 +544,16 @@ class PairingCLIProbe(unittest.TestCase):
             self.assertFalse(
                 "synthetic" in view,
                 "Terminal transcript retained fixture text.")
+        transcript_repr = repr(transcript)
+        self.assertFalse(
+            r"\x1b" in transcript_repr,
+            "Terminal transcript representation retained escaped QR controls.")
+        self.assertFalse(
+            pairing.PAYLOAD_PREFIX in transcript_repr,
+            "Terminal transcript representation retained pairing text.")
+        self.assertFalse(
+            "synthetic" in transcript_repr,
+            "Terminal transcript representation retained fixture text.")
         self.assertTrue(
             "[QR image redacted]" in transcript,
             "Terminal transcript did not mark the removed QR art.")
@@ -774,12 +787,16 @@ class PairingCLIProbe(unittest.TestCase):
     def test_pair_claim_approve_collect_read_only_and_transcript_redaction(self):
         terminal, payload, claimed = self._finish_pair(
             Answers(["yes", ""]))
-        self.assertEqual(payload.base_url, BASE_URL)
+        self.assertTrue(
+            payload.base_url == BASE_URL,
+            "The pairing address did not match the fixture address.")
         self.assertEqual(self._count("paired_devices"), 0)
         status, collected = self._collect(
             payload.pairing_id, claimed["claim_secret"])
         self.assertEqual(status, 200)
-        self.assertEqual(collected["label"], "Fixture phone")
+        self.assertTrue(
+            collected["label"] == "Fixture phone",
+            "The collected device label did not match the fixture label.")
         self._guard(collected["credential"])
         second_status, second_body = self._collect(
             payload.pairing_id, claimed["claim_secret"])
@@ -1577,6 +1594,10 @@ class PairingCLIProbe(unittest.TestCase):
                         qr_index >= 0 and reset_index > qr_index
                         and closed_index > reset_index,
                         "Display reset did not precede confirmed cancellation.")
+                    if stage == "recovery":
+                        self.assertTrue(
+                            terminal.recovery_write_count == 2,
+                            "The interrupted recovery reset was not retried.")
                 self.assertTrue(
                     "Pairing canceled. The request was closed."
                     in terminal.text(),
