@@ -92,14 +92,16 @@ symbols and provides contrast on light and dark themes. The QR is shown only
 for the conservative `xterm-256color`, `screen-256color`,
 `tmux-256color`, or `rxvt-unicode-256color` `TERM` values, an
 ASCII-compatible output encoding, and enough width and height for the full
-image, preceding instructions, and final newline. Other terminal types,
-including basic and monochrome terminals, get the typed text instead. On
-Windows, both processed output and virtual-terminal processing must be enabled.
-A QR write failure resets the display and starts a fresh line before falling
-back to typed text on the same terminal; an interrupt while generating or
-displaying the QR closes the request before the command exits. The text is not
-written to a file or log. The request expires after the core's default
-120 seconds, and the terminal states the remaining time in minutes or seconds.
+image, preceding instructions, and final newline, with one spare column.
+Other terminal types, including basic and monochrome terminals, get the typed
+text instead. On Windows, an unset `TERM` is accepted only when the output
+handle confirms processed output and virtual-terminal processing; an explicit
+unsupported `TERM` still falls back to typed text. A failed QR write or
+interrupt makes a best-effort display reset and fresh line before typed
+fallback or cancellation text. An interrupt while generating the QR closes
+the request before the command exits. The text is not written to a file or
+log. The request expires after the core's default 120 seconds, and the
+terminal states the remaining time in minutes or seconds.
 Press Ctrl+C to cancel. If another request is still active, the command
 refuses to start a second one; after an old request expires, starting again
 marks it expired first. The pairing core has no matching confirmation phrase

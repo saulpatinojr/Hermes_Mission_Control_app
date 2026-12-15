@@ -447,8 +447,11 @@ def _supports_terminal_qr(output):
     if "NO_COLOR" in os.environ:
         return False
     term = os.environ.get("TERM")
-    if (not isinstance(term, str)
-            or term.strip().lower() not in _QR_COLOR_TERMS):
+    if term is None:
+        if os.name != "nt":
+            return False
+    elif (not isinstance(term, str)
+          or term.strip().lower() not in _QR_COLOR_TERMS):
         return False
     if not _isatty(output):
         return False
@@ -480,6 +483,21 @@ def _expiry_message(expires_at):
     return f"This request expires in about {minutes} minutes."
 
 
+def _reset_qr_terminal_line(output):
+    try:
+        output.write(_QR_RESET + "\n")
+        output.flush()
+    except KeyboardInterrupt:
+        try:
+            output.write(_QR_RESET + "\n")
+            output.flush()
+        except (KeyboardInterrupt, OSError, UnicodeError):
+            pass
+        raise
+    except (OSError, UnicodeError):
+        pass
+
+
 def _display_offer(payload, expires_at, output, base_url):
     fallback_reason = None
     if not _supports_terminal_qr(output):
@@ -491,9 +509,9 @@ def _display_offer(payload, expires_at, output, base_url):
             fallback_reason = "This request cannot be shown as a QR code."
         else:
             columns, rows = _terminal_dimensions(output)
-            if columns < width:
+            if columns <= width:
                 fallback_reason = (
-                    "This terminal is too narrow to show the QR code.")
+                    "This terminal is too narrow to show the QR code safely.")
             # The image ends with a newline. Reserve its destination row too,
             # or that final newline can scroll the preceding instructions.
             elif rows <= height + _qr_preceding_lines(base_url, columns):
@@ -507,12 +525,11 @@ def _display_offer(payload, expires_at, output, base_url):
             output.write(QR_PROMPT + art)
             output.flush()
             return "qr"
+        except KeyboardInterrupt:
+            _reset_qr_terminal_line(output)
+            raise
         except (OSError, UnicodeError):
-            try:
-                output.write(_QR_RESET + "\n")
-                output.flush()
-            except (OSError, UnicodeError):
-                pass
+            _reset_qr_terminal_line(output)
             fallback_reason = "The QR code could not be shown."
     _say(output, fallback_reason + " Enter this text on the phone:")
     output.write(payload + "\n")

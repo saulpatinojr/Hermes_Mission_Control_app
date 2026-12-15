@@ -148,6 +148,25 @@ class Terminal:
                     return False
                 self._condition.wait(remaining)
 
+    def wait_for_typed_payload(self, timeout=5):
+        deadline = time.monotonic() + timeout
+        marker = "Enter this text on the phone:\n"
+        with self._condition:
+            while True:
+                transcript = "".join(self._text)
+                start = transcript.find(marker)
+                if start >= 0:
+                    payload_start = start + len(marker)
+                    newline = transcript.find("\n", payload_start)
+                    if (newline >= 0
+                            and transcript[payload_start:newline].startswith(
+                                pairing.PAYLOAD_PREFIX)):
+                        return True
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                self._condition.wait(remaining)
+
 
 class AsciiTerminal(Terminal):
     encoding = "ascii"
@@ -236,6 +255,16 @@ class PairingCLIProbe(unittest.TestCase):
         if hasattr(cls, "qr_decoder_temp"):
             cls.qr_decoder_temp.cleanup()
 
+    def assertIn(self, member, container, msg=None):
+        self.assertTrue(
+            member in container,
+            "Expected fixture content was not present.")
+
+    def assertNotIn(self, member, container, msg=None):
+        self.assertFalse(
+            member in container,
+            "Unexpected fixture content was present.")
+
     def setUp(self):
         self.tempdir = tempfile.TemporaryDirectory(prefix="pairing-cli-fixture-")
         self.addCleanup(self.tempdir.cleanup)
@@ -259,7 +288,9 @@ class PairingCLIProbe(unittest.TestCase):
             self.assertFalse(
                 value in self.bridge.output,
                 "Sensitive fixture material appeared in bridge output.")
-        self.assertNotIn("got_len=", self.bridge.output)
+        self.assertFalse(
+            "got_len=" in self.bridge.output,
+            "Bridge output contained a forbidden length diagnostic.")
 
     def _guard(self, *values):
         for value in values:
@@ -365,6 +396,23 @@ class PairingCLIProbe(unittest.TestCase):
         self.assertTrue(
             transcript.count(payload) == 1,
             "The typed pairing request was displayed more than once.")
+        return payload
+
+    def _typed_payload(self, terminal):
+        self.assertTrue(
+            terminal.wait_for_typed_payload(),
+            "The typed pairing fallback was not displayed.")
+        transcript = terminal.raw_text()
+        marker = "Enter this text on the phone:\n"
+        remainder = transcript.split(marker, 1)[1]
+        lines = remainder.splitlines()
+        payload = lines[0] if lines else ""
+        self.assertTrue(
+            payload.startswith(pairing.PAYLOAD_PREFIX),
+            "The typed fallback did not contain the offer text.")
+        self.assertTrue(
+            transcript.count(payload) == 1,
+            "The typed fallback was not displayed exactly once.")
         return payload
 
     def _start_pair(self, answers, wait_seconds=2, sleep_fn=time.sleep,
@@ -484,13 +532,18 @@ class PairingCLIProbe(unittest.TestCase):
             repr(transcript),
         )
         for view in views:
-            self.assertNotIn("\x1b[", view,
-                             "Terminal transcript retained QR controls.")
-            self.assertNotIn(pairing.PAYLOAD_PREFIX, view,
-                             "Terminal transcript retained pairing text.")
-            self.assertNotIn("synthetic", view,
-                             "Terminal transcript retained fixture text.")
-        self.assertIn("[QR image redacted]", transcript)
+            self.assertFalse(
+                "\x1b[" in view,
+                "Terminal transcript retained QR controls.")
+            self.assertFalse(
+                pairing.PAYLOAD_PREFIX in view,
+                "Terminal transcript retained pairing text.")
+            self.assertFalse(
+                "synthetic" in view,
+                "Terminal transcript retained fixture text.")
+        self.assertTrue(
+            "[QR image redacted]" in transcript,
+            "Terminal transcript did not mark the removed QR art.")
         self.assertEqual(transcript.count("[QR image redacted]"), 1)
 
     def test_decoder_build_failure_cleans_temporary_directory(self):
@@ -606,11 +659,15 @@ class PairingCLIProbe(unittest.TestCase):
                 self._guard(collected["credential"])
 
     def test_terminal_without_encoding_falls_back_and_keeps_offer_usable(self):
-        terminal, payload, claimed = self._finish_pair(
-            Answers(["yes", ""]),
-            terminal=NoEncodingTerminal(),
-            terminal_dimensions=(500, 160),
-        )
+        with mock.patch.dict(
+                cli.os.environ, {"TERM": "xterm-256color"}, clear=True), \
+                mock.patch.object(
+                    cli, "_windows_vt_processing_enabled", return_value=True):
+            terminal, payload, claimed = self._finish_pair(
+                Answers(["yes", ""]),
+                terminal=NoEncodingTerminal(),
+                terminal_dimensions=(500, 160),
+            )
         transcript = terminal.text()
         self.assertTrue(
             "This terminal cannot show a QR code." in transcript,
@@ -627,13 +684,17 @@ class PairingCLIProbe(unittest.TestCase):
 
     def test_qr_capability_checks_fail_closed(self):
         terminal = Terminal()
-        with mock.patch.dict(cli.os.environ, {}, clear=True):
+        with mock.patch.object(cli.os, "name", "posix"), \
+                mock.patch.dict(cli.os.environ, {}, clear=True), \
+                mock.patch.object(
+                    cli, "_windows_vt_processing_enabled", return_value=True):
             self.assertFalse(
                 cli._supports_terminal_qr(terminal),
                 "QR support was assumed when TERM was unset.")
-        for term in ("vt100", "vt220", "linux", "xterm"):
+        for term in ("dumb", "vt100", "vt220", "linux", "xterm"):
             with self.subTest(term=term), mock.patch.dict(
                     cli.os.environ, {"TERM": term}, clear=True), \
+                    mock.patch.object(cli.os, "name", "posix"), \
                     mock.patch.object(
                         cli, "_windows_vt_processing_enabled",
                         return_value=True):
@@ -642,16 +703,12 @@ class PairingCLIProbe(unittest.TestCase):
                     "QR support was assumed without bright background colors.")
         with mock.patch.dict(
                 cli.os.environ, {"TERM": "xterm-256color"}, clear=True), \
+                mock.patch.object(cli.os, "name", "posix"), \
                 mock.patch.object(
                     cli, "_windows_vt_processing_enabled", return_value=True):
             self.assertTrue(
                 cli._supports_terminal_qr(terminal),
                 "A supported 256-color terminal was rejected.")
-            with mock.patch.object(
-                    cli, "_windows_vt_processing_enabled", return_value=False):
-                self.assertFalse(
-                    cli._supports_terminal_qr(terminal),
-                    "QR support was assumed without Windows VT support.")
             self.assertFalse(
                 cli._supports_terminal_qr(NoEncodingTerminal()),
                 "QR support was assumed with an unknown output encoding.")
@@ -660,22 +717,46 @@ class PairingCLIProbe(unittest.TestCase):
         self.assertFalse(cli._windows_mode_supports_qr(0x0004))
         self.assertTrue(cli._windows_mode_supports_qr(0x0005))
 
+    def test_windows_qr_allows_unset_term_only_with_both_console_flags(self):
+        terminal = Terminal()
+        with mock.patch.object(cli.os, "name", "nt"), \
+                mock.patch.dict(cli.os.environ, {}, clear=True):
+            for mode, expected in (
+                    (0x0005, True), (0x0001, False),
+                    (0x0004, False), (0, False)):
+                with self.subTest(mode=mode), mock.patch.object(
+                        cli, "_windows_vt_processing_enabled",
+                        return_value=cli._windows_mode_supports_qr(mode)):
+                    self.assertEqual(
+                        cli._supports_terminal_qr(terminal), expected)
+            with mock.patch.dict(
+                    cli.os.environ, {"TERM": "vt100"}, clear=True), \
+                    mock.patch.object(
+                        cli, "_windows_vt_processing_enabled",
+                        return_value=True):
+                self.assertFalse(
+                    cli._supports_terminal_qr(terminal),
+                    "An explicit unsupported TERM enabled QR output.")
+
     def test_terminal_qr_height_boundary_reserves_final_newline(self):
         synthetic_payload = "fixture-only pairing request text"
         art, width, height = cli._terminal_qr(synthetic_payload)
         self.assertIsNotNone(art, "The fixture QR was not rendered.")
-        columns = width
         wrapped_address = "https://" + "x" * 140 + ".example.test"
-        self.assertGreater(
-            len(cli.PAIRING_ADDRESS_PROMPT) + len(wrapped_address), columns,
-            "The terminal address fixture did not wrap.")
-        preceding = cli._qr_preceding_lines(wrapped_address, columns)
-        self.assertGreater(preceding, 5,
-                           "The wrapped address was not counted.")
+        cases = []
+        for columns, row_extra, expected in (
+                (width, 1, "text"),
+                (width + 1, 0, "text"),
+                (width + 1, 1, "qr")):
+            self.assertGreater(
+                len(cli.PAIRING_ADDRESS_PROMPT) + len(wrapped_address),
+                columns, "The terminal address fixture did not wrap.")
+            preceding = cli._qr_preceding_lines(wrapped_address, columns)
+            self.assertGreater(preceding, 5,
+                               "The wrapped address was not counted.")
+            cases.append((columns, height + preceding + row_extra, expected))
 
-        for available_rows, expected in (
-                (height + preceding, "text"),
-                (height + preceding + 1, "qr")):
+        for columns, available_rows, expected in cases:
             terminal = Terminal()
             with self.subTest(expected=expected), \
                     mock.patch.object(
@@ -1333,13 +1414,39 @@ class PairingCLIProbe(unittest.TestCase):
         for stage in ("write", "flush"):
             with self.subTest(stage=stage):
                 terminal = FailingQRTerminal(stage)
+                class RecordingStore:
+                    def __init__(self, wrapped):
+                        self.wrapped = wrapped
+                        self.offer = None
+
+                    def create_offer(self, *args, **kwargs):
+                        self.offer = self.wrapped.create_offer(*args, **kwargs)
+                        return self.offer
+
+                    def __getattr__(self, name):
+                        return getattr(self.wrapped, name)
+
+                recording_store = RecordingStore(
+                    pairing.PairingStore.open_existing(self.store_path))
                 with mock.patch.object(
                         cli, "_supports_terminal_qr", return_value=True):
-                    terminal, payload, claimed = self._finish_pair(
+                    terminal, result, thread = self._start_pair(
                         Answers(["yes", ""]),
                         terminal=terminal,
                         terminal_dimensions=(500, 160),
+                        store=recording_store,
                     )
+                    fallback_text = self._typed_payload(terminal)
+                    expected_text = pairing.encode_payload(
+                        pairing.payload_for_offer(recording_store.offer, BASE_URL))
+                    self.assertTrue(
+                        fallback_text == expected_text,
+                        "The typed fallback did not match the active offer.")
+                    payload, status, claimed = self._claim(fallback_text)
+                    self.assertEqual(status, 200)
+                    thread.join(5)
+                self.assertFalse(thread.is_alive())
+                self.assertEqual(result, [0])
                 transcript = terminal.text()
                 self.assertTrue(
                     terminal.failed_display,
@@ -1377,17 +1484,50 @@ class PairingCLIProbe(unittest.TestCase):
                 self.assertEqual(status, 200)
                 self._guard(collected["credential"])
 
-    def test_keyboard_interrupt_during_qr_generation_or_display_closes_offer(self):
+    def test_keyboard_interrupt_during_qr_display_and_recovery_closes_offer(self):
         class InterruptingQRTerminal(Terminal):
+            def __init__(self, interrupt_stage):
+                super().__init__()
+                self.interrupt_stage = interrupt_stage
+                self.qr_write_seen = False
+                self.partial_qr_written = False
+                self.recovery_write_count = 0
+                self.recovery_flush_interrupted = False
+
             def write(self, text):
                 if text.startswith(cli.QR_PROMPT):
-                    raise KeyboardInterrupt
+                    self.qr_write_seen = True
+                    if self.interrupt_stage in ("write", "recovery"):
+                        partial = text[:len(cli.QR_PROMPT) + 24]
+                        super().write(partial)
+                        self.partial_qr_written = (
+                            "\x1b[40m" in partial or "\x1b[107m" in partial)
+                        if self.interrupt_stage == "write":
+                            raise KeyboardInterrupt
+                        raise OSError("synthetic terminal write failure")
+                if text == cli._QR_RESET + "\n":
+                    self.recovery_write_count += 1
                 return super().write(text)
 
-        for stage in ("generation", "display"):
+            def flush(self):
+                if (self.interrupt_stage == "flush" and self.qr_write_seen
+                        and not self.partial_qr_written):
+                    self.partial_qr_written = any(
+                        chunk.startswith(cli.QR_PROMPT)
+                        and ("\x1b[40m" in chunk or "\x1b[107m" in chunk)
+                        for chunk in self.chunks())
+                    raise KeyboardInterrupt
+                if (self.interrupt_stage == "recovery"
+                        and self.recovery_write_count == 1
+                        and not self.recovery_flush_interrupted):
+                    self.recovery_flush_interrupted = True
+                    raise KeyboardInterrupt
+                return super().flush()
+
+        for stage in ("generation", "write", "flush", "recovery"):
             with self.subTest(stage=stage):
                 terminal = (Terminal() if stage == "generation"
-                            else InterruptingQRTerminal())
+                            else InterruptingQRTerminal(stage))
                 patches = [
                     mock.patch.object(
                         cli, "_supports_terminal_qr", return_value=True),
@@ -1418,6 +1558,25 @@ class PairingCLIProbe(unittest.TestCase):
                     conn.close()
                 self.assertIsNotNone(row)
                 self.assertEqual(row[1], pairing.STATE_REJECTED)
+                if stage != "generation":
+                    chunks = terminal.chunks()
+                    qr_index = next(
+                        (index for index, chunk in enumerate(chunks)
+                         if chunk.startswith(cli.QR_PROMPT)), -1)
+                    reset_index = next(
+                        (index for index, chunk in enumerate(chunks)
+                         if chunk == cli._QR_RESET + "\n"), -1)
+                    closed_index = next(
+                        (index for index, chunk in enumerate(chunks)
+                         if "Pairing canceled. The request was closed."
+                         in chunk), -1)
+                    self.assertTrue(
+                        terminal.partial_qr_written,
+                        "The interrupted QR did not emit partial image data.")
+                    self.assertTrue(
+                        qr_index >= 0 and reset_index > qr_index
+                        and closed_index > reset_index,
+                        "Display reset did not precede confirmed cancellation.")
                 self.assertTrue(
                     "Pairing canceled. The request was closed."
                     in terminal.text(),
@@ -1454,13 +1613,17 @@ class PairingCLIProbe(unittest.TestCase):
             "Last seen:",
             "State: Connected",
         ):
-            self.assertIn(expected, text)
+            self.assertTrue(
+                expected in text,
+                "The device list omitted an expected safe field.")
         for forbidden in ("credential", "hash", "scope", "token", "handshake",
                           offer.code.reveal(),
                           claim.claim_secret.reveal(),
                           collected.credential.reveal(), stored_hash,
                           pairing._hash("credential", collected.credential.reveal())):
-            self.assertNotIn(forbidden.lower(), text.lower())
+            self.assertFalse(
+                forbidden.lower() in text.lower(),
+                "The device list exposed pairing material.")
 
         before = self.store.device(collected.device_id)
         prompts = []
@@ -1469,9 +1632,13 @@ class PairingCLIProbe(unittest.TestCase):
             self.store, "0" * pairing.ID_CHARS,
             lambda prompt: prompts.append(prompt), unknown_output)
         self.assertEqual(unknown_status, 1)
-        self.assertIn("No phone matches", unknown_output.text())
+        self.assertTrue(
+            "No phone matches" in unknown_output.text(),
+            "Unknown-device feedback was missing.")
         self.assertEqual(prompts, [])
-        self.assertEqual(self.store.device(collected.device_id), before)
+        self.assertTrue(
+            self.store.device(collected.device_id) == before,
+            "Unknown-device handling changed the stored device.")
 
         cancel_output = Terminal()
         with mock.patch.object(sys, "stdin", Terminal()):
@@ -1482,8 +1649,12 @@ class PairingCLIProbe(unittest.TestCase):
                 environ={"BRIDGE_PAIRING_DB": self.store_path},
             )
         self.assertEqual(cancel_result, 0)
-        self.assertIn("No change made.", cancel_output.text())
-        self.assertEqual(self.store.device(collected.device_id), before)
+        self.assertTrue(
+            "No change made." in cancel_output.text(),
+            "Cancellation feedback was missing.")
+        self.assertTrue(
+            self.store.device(collected.device_id) == before,
+            "Canceled revocation changed the stored device.")
 
         revoke_output = Terminal()
         with mock.patch.object(sys, "stdin", Terminal()):
@@ -1494,8 +1665,12 @@ class PairingCLIProbe(unittest.TestCase):
                 environ={"BRIDGE_PAIRING_DB": self.store_path},
             )
         self.assertEqual(result, 0)
-        self.assertIn("Phone: Desk phone", revoke_output.text())
-        self.assertIn("Desk phone is now turned off.", revoke_output.text())
+        self.assertTrue(
+            "Phone: Desk phone" in revoke_output.text(),
+            "Revocation did not identify the selected phone.")
+        self.assertTrue(
+            "Desk phone is now turned off." in revoke_output.text(),
+            "Revocation confirmation was missing.")
         self.assertEqual(self.store.device_status(collected.device_id),
                          pairing.DEVICE_REVOKED)
         headers = [("X-Device-Credential", collected.credential.reveal())]
