@@ -50,7 +50,7 @@ describe('Outputs views', () => {
 
   it('renders unavailable outputs as recorded metadata without a preview affordance', async () => {
     const adapter = new MockAdapter();
-    const [outputs, requests, capabilities] = await Promise.all([
+    const [outputs, requests] = await Promise.all([
       adapter.listOutputs(),
       adapter.listRequests(),
       adapter.getCapabilities(),

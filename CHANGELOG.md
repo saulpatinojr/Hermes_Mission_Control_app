@@ -14,6 +14,7 @@ once, merge one before rebasing the next.
 ### Added
 
 - Bridge: `/api/health` reports `protocol_version` (1) so clients can detect a bridge older or newer than the contract they were built for. Clients do not enforce it yet.
+- `LICENSE` (MIT, matching `package.json`). ESLint for the app (`pnpm lint`), run in CI.
 
 - Repository created from the template.
 - Mission Control seed: universal architecture (v0.3), technical discovery checklist, and Phase -1 discovery report in `docs/`; monorepo structure (`app/`, `bridge/`, `shared/contracts/`).
@@ -21,6 +22,7 @@ once, merge one before rebasing the next.
 
 ### Changed
 
+- `.github/SECURITY.md` names GitHub private vulnerability reporting as the contact channel and states supported versions; README, `replit.md` and the delivery status page describe the native apps, the checks and the release flow as they are now.
 - iOS release flow: a TestFlight release now starts only from an `ios-v<version>` tag on a commit that is on `main`, checked by `ios/scripts/release-guard.sh`; the `release-testflight` branch no longer triggers anything. The upload job runs in the `testflight` environment, one at a time, and a new job records each release as a GitHub pre-release with version, build number and commit.
 - iOS CI determinism: `ios.yml` runs iPhone tests, iPad tests and the simulator builds as separate jobs; each test job waits for its simulator to finish booting and uploads the xcodebuild log and result bundle; XcodeGen is a pinned, checksum-verified release instead of the current Homebrew version; the failure-summary logic lives once in `ios/scripts/`. Unit tests use an in-memory `UserDefaults` instead of throwaway suites backed by the simulator's preferences service, which had stalled tests past their time allowance.
 - CI pipeline trust: actions in `ci.yml` and `ios.yml` pinned to commit SHAs; `ios.yml` gains read-only permissions, job timeouts and concurrency; CodeQL now analyses Python and JavaScript/TypeScript as well as workflow files; Dependabot npm updates run from the workspace root only; Node and pnpm versions pinned in `.node-version` and `packageManager`.

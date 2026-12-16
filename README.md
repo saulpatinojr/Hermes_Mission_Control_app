@@ -14,9 +14,28 @@ source of truth.
   the governing design, including the adapter contracts and the phase roadmap.
 - `docs/discovery-report.md` records what Phase -1 discovery verified against
   the live Hermes deployment.
-- Layout: `app/` (the PWA), `bridge/` (the independently deployable bridge
-  service), `shared/contracts/` (the adapter contracts every deployment
-  implements), `docs/` (architecture, discovery, decision records).
+- Layout: `app/` (the PWA), `ios/` (the native iPhone, iPad and Vision Pro
+  apps), `bridge/` (the independently deployable bridge service),
+  `shared/contracts/` (the adapter contracts every deployment implements),
+  `docs/` (architecture, discovery, decision records).
+- Current delivery status: `docs/delivery/status.md`.
+
+## Checks and releases
+
+- Changes reach `main` through a pull request. CI
+  (`.github/workflows/ci.yml`) lints, tests, typechecks and builds the app
+  and runs the bridge probes; CodeQL scans the workflows, the Python bridge
+  and the TypeScript; `.github/workflows/ios.yml` builds and tests the native
+  apps for changes under `ios/`.
+- To run the same checks locally: `pnpm install --frozen-lockfile`, then
+  `pnpm lint`, `pnpm test`, `pnpm typecheck`; for the bridge,
+  `python3 bridge/run_fixture_probe.py`. Node and pnpm versions are pinned in
+  `.node-version` and the `packageManager` field of `package.json`.
+- A TestFlight release is a version tag (`ios-v<version>`) on a commit that
+  is on `main`; see `ios/README.md`.
+- The web app is published from Replit and the bridge is copied to its host
+  by hand; neither is deployed by a workflow in this repository.
+- Licence: MIT (`LICENSE`). Security reports: `.github/SECURITY.md`.
 
 ## Repository standards
 
