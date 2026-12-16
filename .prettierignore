@@ -22,15 +22,3 @@ scripts/
 # Not JavaScript.
 bridge/
 ios/
-
-# Written with long, dense lines and not yet reformatted: doing so rewrites
-# about 7,500 lines across these eight files. Remove a file from this list in
-# the same change that formats it.
-app/index.html
-app/public/sw.js
-app/src/App.tsx
-app/src/index.css
-app/src/components/desktop-phase-two-controls.tsx
-app/src/components/desktop-phase-two-controls.test.tsx
-app/src/components/output-views.tsx
-app/src/components/output-views.test.tsx
