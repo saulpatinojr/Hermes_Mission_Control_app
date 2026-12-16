@@ -183,7 +183,7 @@ final class NativePerformanceTests: XCTestCase {
     func testEventStreamStateDoesNotAssignAnUnchangedValue() async {
         await MainActor.run {
             let suiteName = "NativePerformanceTests-\(UUID().uuidString)"
-            let defaults = UserDefaults(suiteName: suiteName)!
+            let defaults = InMemoryDefaults.isolated()
             defer { defaults.removePersistentDomain(forName: suiteName) }
             let state = AppState(localFeatureStore: NativeLocalFeatureStore(defaults: defaults))
 

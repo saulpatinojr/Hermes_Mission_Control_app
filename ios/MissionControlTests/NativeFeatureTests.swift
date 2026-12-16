@@ -4,7 +4,7 @@ import XCTest
 final class NativeFeatureTests: XCTestCase {
     func testAppearancePreferencePersistsAndDefaultsToSystem() throws {
         let suite = "MissionControlTests.Appearance.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
+        let defaults = InMemoryDefaults.isolated()
         defer { defaults.removePersistentDomain(forName: suite) }
         let store = AppearancePreferenceStore(defaults: defaults)
 

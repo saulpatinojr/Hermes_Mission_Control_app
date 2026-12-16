@@ -21,7 +21,14 @@ once, merge one before rebasing the next.
 
 ### Changed
 
+- iOS release flow: a TestFlight release now starts only from an `ios-v<version>` tag on a commit that is on `main`, checked by `ios/scripts/release-guard.sh`; the `release-testflight` branch no longer triggers anything. The upload job runs in the `testflight` environment, one at a time, and a new job records each release as a GitHub pre-release with version, build number and commit.
+- iOS CI determinism: `ios.yml` runs iPhone tests, iPad tests and the simulator builds as separate jobs; each test job waits for its simulator to finish booting and uploads the xcodebuild log and result bundle; XcodeGen is a pinned, checksum-verified release instead of the current Homebrew version; the failure-summary logic lives once in `ios/scripts/`. Unit tests use an in-memory `UserDefaults` instead of throwaway suites backed by the simulator's preferences service, which had stalled tests past their time allowance.
+- CI pipeline trust: actions in `ci.yml` and `ios.yml` pinned to commit SHAs; `ios.yml` gains read-only permissions, job timeouts and concurrency; CodeQL now analyses Python and JavaScript/TypeScript as well as workflow files; Dependabot npm updates run from the workspace root only; Node and pnpm versions pinned in `.node-version` and `packageManager`.
+
 ### Fixed
+
+- Bridge pairing probe no longer fails at random: the test-only QR decoder adapter required exactly one detected candidate, and about 1 in 600 pairing codes makes the detector report a phantom candidate beside the real one. It now requires exactly one candidate that decodes.
+- `bridge/run-bridge.ps1` no longer shows as modified on a fresh clone (line endings normalized in the index).
 
 ### Security
 
