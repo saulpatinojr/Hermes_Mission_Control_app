@@ -1,6 +1,6 @@
 # Project Hermes — Status
 
-**Updated: December 16, 2026 · Health: AMBER**
+Updated: December 16, 2026 · Health: AMBER
 
 This is the living status page proposed as P-05 in deliverable 07. It
 summarizes the two products at product level; the recovery backlog
