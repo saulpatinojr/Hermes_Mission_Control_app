@@ -522,7 +522,7 @@ final class BridgeContractTests: XCTestCase {
 
     func testNotificationCursorIsScopedPerEnvironmentAndDemo() {
         let suite = "MissionControlTests.Notifications.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
+        let defaults = InMemoryDefaults.isolated()
         defer { defaults.removePersistentDomain(forName: suite) }
         let store = NotificationCursorStore(defaults: defaults)
 

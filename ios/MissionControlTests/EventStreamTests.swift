@@ -195,7 +195,7 @@ final class EventStreamTests: XCTestCase {
 
     func testCursorStoreIsPerEnvironmentAndRoundTrips() throws {
         let suite = "EventStreamTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let defaults = InMemoryDefaults.isolated()
         defer { defaults.removePersistentDomain(forName: suite) }
         let store = EventStreamCursorStore(defaults: defaults)
         let first = EventStreamCursor(
@@ -220,7 +220,7 @@ final class EventStreamTests: XCTestCase {
 
     func testCursorStoreDiscardsIdentityMismatchCorruptionAndNegativeSequence() throws {
         let suite = "EventStreamTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let defaults = InMemoryDefaults.isolated()
         defer { defaults.removePersistentDomain(forName: suite) }
         let store = EventStreamCursorStore(defaults: defaults)
         let key = "\(EventStreamCursorStore.keyPrefix):environment-a"
