@@ -2,7 +2,10 @@ name: iOS
 
 on:
   push:
-    branches: [main, release-testflight]
+    branches: [main]
+    # A release tag starts the TestFlight release (see the release-guard job).
+    # Path filters are not applied to tag pushes.
+    tags: ["ios-v*"]
     paths:
       - "ios/**"
       - ".github/workflows/ios.yml"
@@ -10,10 +13,12 @@ on:
     paths:
       - "ios/**"
       - ".github/workflows/ios.yml"
+  # Manual run. To release, choose a release tag (ios-v...) under "Use
+  # workflow from"; a run started from a branch only builds and tests.
   workflow_dispatch:
     inputs:
       targets:
-        description: "Apps to archive and upload to TestFlight"
+        description: "Apps to upload to TestFlight (applies only when run from an ios-v release tag)"
         type: choice
         options:
           - all
@@ -177,10 +182,36 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+  # A release is a tag on main, nothing else. This job is the only place that
+  # decides; the signing job below runs only after it passes.
+  release-guard:
+    name: Check the release tag
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.guard.outputs.version }}
+    steps:
+      - name: Check out the repository with full history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Require a version tag on a commit that is on main
+        id: guard
+        run: ios/scripts/release-guard.sh ios/project.yml origin/main
+
   testflight:
     name: Archive and upload to TestFlight (manual signing)
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/release-testflight')
-    needs: [unit-tests, simulator-builds]
+    needs: [release-guard, unit-tests, simulator-builds]
+    # The environment is where a required approval and tag restriction are
+    # configured (Settings > Environments > testflight).
+    environment: testflight
+    # One upload at a time across all tags; a queued release is never cancelled.
+    concurrency:
+      group: testflight-upload
+      cancel-in-progress: false
     runs-on: xcode-27
     timeout-minutes: 60
     defaults:
@@ -389,3 +420,48 @@ jobs:
           [ -n "$PROFILE_UUID_NOTIFICATION_SERVICE_VISIONOS" ] && rm -f "$PP_DIR/$PROFILE_UUID_NOTIFICATION_SERVICE_VISIONOS.mobileprovision" || true
           [ -n "$ASC_KEY_PATH" ] && rm -f "$ASC_KEY_PATH" || true
           rm -f "$RUNNER_TEMP/distribution.p12" || true
+
+  # Ties the uploaded build to its commit: a GitHub release on the tag with
+  # the version, build number, commit and run. Kept out of the signing job so
+  # that job's token stays read-only.
+  release-record:
+    name: Record the release
+    needs: [release-guard, testflight]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+      VERSION: ${{ needs.release-guard.outputs.version }}
+      BUILD_NUMBER: ${{ github.run_number }}
+      TARGETS: ${{ inputs.targets || 'all' }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Create or update the GitHub release for the tag
+        run: |
+          set -euo pipefail
+          notes="$RUNNER_TEMP/release-notes.md"
+          {
+            echo "## TestFlight build"
+            echo
+            echo "| | |"
+            echo "| --- | --- |"
+            echo "| Version | $VERSION |"
+            echo "| Build number | $BUILD_NUMBER |"
+            echo "| Apps uploaded | $TARGETS |"
+            echo "| Commit | $GITHUB_SHA |"
+            echo "| Workflow run | $RUN_URL |"
+            echo
+            echo "The upload was accepted by App Store Connect. This record does"
+            echo "not show that processing finished or that the build is available"
+            echo "to testers."
+          } > "$notes"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file "$notes"
+          else
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
+              --title "iOS $VERSION ($BUILD_NUMBER)" --prerelease \
+              --generate-notes --notes-file "$notes"
+          fi
