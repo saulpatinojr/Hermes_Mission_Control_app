@@ -19,6 +19,10 @@ once, merge one before rebasing the next.
 
 ### Changed
 
+- CI pipeline trust: actions in `ci.yml` and `ios.yml` pinned to commit SHAs; `ios.yml` gains read-only permissions, job timeouts and concurrency; CodeQL now analyses Python and JavaScript/TypeScript as well as workflow files; Dependabot npm updates run from the workspace root only; Node and pnpm versions pinned in `.node-version` and `packageManager`.
+
 ### Fixed
+
+- `bridge/run-bridge.ps1` no longer shows as modified on a fresh clone (line endings normalized in the index).
 
 ### Security
