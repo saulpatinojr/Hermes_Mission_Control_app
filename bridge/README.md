@@ -20,8 +20,7 @@ database.
 
 | Method | Path | Auth | Behavior |
 |---|---|---|---|
-| GET | `/api/health` | **Public** (no token) | `200 {"ok": true, "service": "mission-control-bridge", "counts": {<status>: n, ...}}`. Counts are computed live from the board. This public contract is deliberate (ADR 0002). |
-| GET | `/` | Token | The Phase 0 spike page: a self-contained HTML board that polls `/api/board` every 5 s and offers a "Nudge dispatcher" button. Its fate (keep behind auth vs remove after Phase 1 acceptance) is decision D-02. |
+| GET | `/api/health` | **Public** (no token) | `200 {"ok": true, "service": "mission-control-bridge", "protocol_version": 1, "counts": {<status>: n, ...}}`. Counts are computed live from the board. `protocol_version` is the contract version (see **Protocol version**). This public contract is deliberate (ADR 0002). |
 | GET | `/api/board` | Token | `200 {"ok": true, "tasks": [...], "counts": {...}, "status_order": [...]}`. Tasks carry `id, title, status, assignee, tenant, created_at`, ordered by `created_at`. Statuses in order: `triage, todo, ready, running, blocked, review, done, archived`. |
 | POST | `/api/dispatch` | Token | Runs the dispatcher (90 s timeout). An optional `Idempotency-Key` makes repeats safe for 10 minutes; the first keyed response says `"idempotent_replay": false`, a replay says `true`. A replay whose result is not yet available returns `409`. Missing keys keep the existing response and behavior. |
 | POST | `/api/tasks` | Token | Phase 2 create (deliverable 15): body `{"title", "assignee", "tenant"?, "idempotency_key"}`. The idempotency key is **mandatory** — a create without one is `400`. Runs `hermes kanban create` with `--idempotency-key`; `201 {"ok": true, "task_id": ...}`. Replaying the same key returns `200` with the original task id and `"idempotent_replay": true` instead of creating a duplicate. |
@@ -291,11 +290,51 @@ replay state to the kanban database.
 - The bridge requires a non-empty `BRIDGE_TOKEN` from its environment. If it
   is unset or empty, every protected route refuses the request, even when the
   caller also sends an empty token.
-- Existing protected routes accept `?token=` or the `X-Bridge-Token` header,
-  with the query value taking precedence. The native push, spine, and Argon
-  routes stay header-only and reject URL tokens.
+- The shared token is accepted in the `X-Bridge-Token` header only, on every
+  route. The query string is never consulted for it: a request whose only
+  credential is `?token=` gets the same `401` as any other failure, and no
+  handler work runs. The native push, spine, and Argon routes additionally
+  answer `400` when a URL token is present, as before.
+- There is no HTML page. `GET /` is not a route: `401` without a token, `404`
+  with the shared token, `403` with a device credential. The Phase 0 spike
+  page that used to live there was the only reason a token could travel in a
+  URL, and both were removed together.
 - A bad token keeps the existing `401 {"ok": false, "error": "unauthorized"}`
-  response. Logs may show only token lengths, never token values.
+  response. The log records that an authentication failed and nothing about
+  either token: no value and no length. Startup logs whether a token is
+  configured, not how long it is.
+
+### Retiring the shared token
+
+The shared token is still the only credential for the push routes and
+remains valid beside per-device credentials, so a leaked shared token
+bypasses device revocation. It can be retired once nothing depends on it:
+
+1. Every client pairs and uses a device credential (the native pairing
+   scanner and the web app's pairing flow both need to ship).
+2. The push routes accept a device credential; they are the last
+   legacy-only routes.
+3. The bridge gains a setting that refuses the shared token, the host turns
+   it on, and the probe confirms the old token returns `401`.
+
+Until then, if the shared token was ever opened in a URL (the removed spike
+page required it), treat it as exposed and rotate it on the host.
+
+## Protocol version
+
+`GET /api/health` carries `protocol_version`, one integer. It lets a client
+tell, before it authenticates, whether the bridge it reached speaks the
+contract the client was built for; the bridge is copied to its host by hand,
+so the app and the bridge can otherwise drift apart silently.
+
+- The number rises by one whenever a change would break a client written for
+  the previous value: a route or field removed, an accepted auth form
+  dropped, a meaning changed. Additive changes leave it alone.
+- Version `1` is the header-only contract described in this document.
+- A bridge older than this change sends no `protocol_version`; a client
+  should read that as "older than 1".
+- Clients do not act on the number yet. Enforcement (refusing or warning on
+  a mismatch) is a client change still to be made in the web and native apps.
 - **Device credentials (`X-Device-Credential`):** when `X-Device-Credential`
   is sent, it governs the request with no fallback to the legacy token, and
   any `token`, `credential`, or `device_credential` query parameter
@@ -345,15 +384,31 @@ its usual field checks.
 
 Every response carries:
 
-- `Access-Control-Allow-Origin: *`
+- `Access-Control-Allow-Origin: *`, unless an origin allowlist is configured
+  (below)
 - `Access-Control-Allow-Headers: X-Bridge-Token, X-Device-Credential, Content-Type, Last-Event-ID, Idempotency-Key`
 - `Access-Control-Allow-Methods: GET, POST, OPTIONS`
 - `Access-Control-Max-Age: 86400`
 
-`OPTIONS` preflight returns `204` with an empty body. The wildcard origin is
-acceptable only because the service binds loopback + tailnet and every
-non-health route requires the token; it is revisited in the S1-04 hardening
-design.
+`OPTIONS` preflight returns `204` with an empty body.
+
+Set `BRIDGE_ALLOWED_ORIGINS` to a comma-separated list of browser origins
+(for example `https://app.example.com`) to replace the wildcard. The bridge
+then sends `Vary: Origin` and names the caller's origin only when it is on
+the list; a page from any other origin gets no allow header and its browser
+will not let it read the response. Native apps are not browsers and are
+unaffected.
+
+Each entry must be a plain origin: scheme, host and optional port, with no
+path. Anything else is ignored, and a list with no usable entry allows no
+browser origin at all; it does not fall back to the wildcard. The header is
+always written from the configured list, never copied from the request.
+
+The wildcard is still the default, so existing deployments keep working.
+With it, any web page that has learned a token can call a reachable bridge.
+That is tolerable only while the service binds loopback + tailnet; a bridge
+reachable more widely should set the allowlist to the origin the web app is
+served from.
 
 ## Data contract
 
@@ -361,8 +416,12 @@ design.
   SQLite read-only URI (`mode=ro`). The bridge never writes to the database.
 - Writes happen only through the supported Hermes CLI: `POST /api/dispatch`
   → `hermes kanban dispatch`, and the Phase 2 endpoints → the `create`,
-  `comment`, `block`, `unblock`, `assign`, and `archive` verbs (argv form,
-  never a shell string). The one read the write path performs is resolving
+  `comment`, `block`, `unblock`, `assign`, and `archive` verbs. Every one of
+  them, dispatch included, starts the Hermes executable directly with an
+  argument list; no command line is ever handed to a shell. The executable
+  is `BRIDGE_HERMES_BIN` when set, otherwise the first `hermes` on `PATH`,
+  resolved to an absolute path. On Windows a `.cmd` or `.bat` file is
+  refused, because Windows would run it through the command interpreter. The one read the write path performs is resolving
   an idempotency key to its task id, through the same read-only connection.
 - Stop is the single exception to "CLI only", by design and only as a
   fallback: if `reclaim` does not confirm termination, the bridge
@@ -383,6 +442,8 @@ design.
 | `BRIDGE_TAILNET_IP` | The host's tailnet address to bind in addition to loopback. When unset, the bridge binds loopback only. |
 | `BRIDGE_DB` | Full path to the kanban database. Defaults to `%LOCALAPPDATA%\hermes\kanban.db`; the override exists for testing against fixture databases. |
 | `BRIDGE_PAIRING_DB` | Optional path to an existing pairing store for `X-Device-Credential` auth and `/api/pairing/{claim,collect}`. Unset, absent, unreadable, or corrupt stores fail closed (`401`) without creating a file. |
+| `BRIDGE_HERMES_BIN` | Optional full path to the Hermes executable. Unset, the bridge uses the first `hermes` on `PATH`. A missing file, or a batch file on Windows, makes write routes answer with an error instead of running anything. |
+| `BRIDGE_ALLOWED_ORIGINS` | Optional comma-separated list of browser origins allowed to call the bridge. Unset, any origin is allowed (see **CORS**). |
 | `BRIDGE_EXTRA_ROOTS` | Extra allowed roots for the outputs content route (path-separator separated), beyond the kanban store's own workspace/log/attachment roots and each task's recorded workspace. Defaults to the agent work areas (the team tree under the user profile) when unset. The profile root itself is never a root, and the never-served set is still refused inside every root. |
 
 The bridge reads its port from `BRIDGE_PORT`. Non-numeric text silently
