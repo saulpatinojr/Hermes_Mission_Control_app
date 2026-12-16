@@ -1946,26 +1946,42 @@ def addons():
 # (comma-separated, e.g. "https://app.example.com,https://other.example").
 # Unset keeps the earlier behaviour of allowing any origin. Native apps are
 # not browsers and are unaffected either way.
-ALLOWED_ORIGINS = frozenset(
-    origin.strip().rstrip("/")
-    for origin in os.environ.get("BRIDGE_ALLOWED_ORIGINS", "").split(",")
-    if origin.strip())
+#
+# Only entries shaped like an origin (scheme://host[:port], nothing else)
+# are kept, so no configured value can carry a line break or other header
+# syntax. The response header is always written from this table, never from
+# the request: the caller's Origin is used only to look an entry up.
+_ORIGIN_RE = re.compile(r"\Ahttps?://[A-Za-z0-9.\-\[\]:]{1,253}\Z")
+
+def _allowed_origins(raw):
+    table = {}
+    for entry in raw.split(","):
+        origin = entry.strip().rstrip("/")
+        if origin and _ORIGIN_RE.match(origin):
+            table[origin] = origin
+    return table
+
+ALLOWED_ORIGINS = _allowed_origins(os.environ.get("BRIDGE_ALLOWED_ORIGINS", ""))
+ORIGIN_ALLOWLIST_SET = bool(os.environ.get("BRIDGE_ALLOWED_ORIGINS", "").strip())
 
 
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def _cors(self):
-        if not ALLOWED_ORIGINS:
+        if not ORIGIN_ALLOWLIST_SET:
             self.send_header("Access-Control-Allow-Origin", "*")
         else:
             # An allowlist is configured: name the caller's origin only when
             # it is on the list. Any other page gets no allow header, so its
-            # browser refuses to let it read the response.
+            # browser refuses to let it read the response. A list with no
+            # usable entry allows no browser origin at all, rather than
+            # falling back to the wildcard.
             self.send_header("Vary", "Origin")
             headers = getattr(self, "headers", None)
-            origin = (headers.get("Origin") if headers is not None else "") or ""
-            if origin in ALLOWED_ORIGINS:
-                self.send_header("Access-Control-Allow-Origin", origin)
+            requested = (headers.get("Origin") if headers is not None else "") or ""
+            allowed = ALLOWED_ORIGINS.get(requested)
+            if allowed is not None:
+                self.send_header("Access-Control-Allow-Origin", allowed)
         self.send_header(
             "Access-Control-Allow-Headers",
             "X-Bridge-Token, X-Device-Credential, Content-Type, Last-Event-ID, Idempotency-Key")

@@ -399,6 +399,11 @@ the list; a page from any other origin gets no allow header and its browser
 will not let it read the response. Native apps are not browsers and are
 unaffected.
 
+Each entry must be a plain origin: scheme, host and optional port, with no
+path. Anything else is ignored, and a list with no usable entry allows no
+browser origin at all; it does not fall back to the wildcard. The header is
+always written from the configured list, never copied from the request.
+
 The wildcard is still the default, so existing deployments keep working.
 With it, any web page that has learned a token can call a reachable bridge.
 That is tolerable only while the service binds loopback + tailnet; a bridge

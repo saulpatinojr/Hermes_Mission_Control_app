@@ -503,6 +503,30 @@ class DeviceAuthProbe(unittest.TestCase):
             finally:
                 self._stop_and_check_logs(br)
 
+    def test_malformed_allowlist_entries_allow_nothing(self):
+        # Entries that are not plain origins are dropped. A list left with
+        # no usable entry must not fall back to the wildcard.
+        with tempfile.TemporaryDirectory(prefix="dev-auth-origin-bad-") as d:
+            br = _FixtureBridge(
+                d, pairing_db=self.pairing_db,
+                extra_env={"BRIDGE_ALLOWED_ORIGINS":
+                           "*, https://a.example.test/path, javascript:alert(1),"
+                           " https://a.example.test x-injected: 1"})
+            br.start()
+            try:
+                for origin in ("*", "https://a.example.test/path",
+                               "https://a.example.test", "javascript:alert(1)",
+                               "https://a.example.test x-injected: 1", None):
+                    with self.subTest(origin=origin):
+                        hdrs = [("Origin", origin)] if origin is not None else None
+                        _, resp_headers, _ = br.request(
+                            "GET", "/api/health", headers=hdrs)
+                        self.assertIsNone(
+                            resp_headers.get("Access-Control-Allow-Origin"))
+                        self.assertIsNone(resp_headers.get("x-injected"))
+            finally:
+                self._stop_and_check_logs(br)
+
     def test_unset_allowlist_keeps_any_origin(self):
         _, resp_headers, _ = self.bridge.request(
             "GET", "/api/health", headers=[("Origin", "https://any.example.test")])
