@@ -13,6 +13,8 @@ once, merge one before rebasing the next.
 
 ### Added
 
+- Prettier configuration (`.prettierrc.json`: single quotes, matching the existing code) with `pnpm format` and `pnpm format:check`; CI checks formatting. Eight densely written app files, the Replit scaffold, generated code, Markdown and YAML are excluded in `.prettierignore`.
+
 - Bridge: `/api/health` reports `protocol_version` (1) so clients can detect a bridge older or newer than the contract they were built for. Clients do not enforce it yet.
 - `LICENSE` (MIT, matching `package.json`). ESLint for the app (`pnpm lint`), run in CI.
 

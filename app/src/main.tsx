@@ -19,7 +19,12 @@ createRoot(document.getElementById('root')!, {
 
 if ('serviceWorker' in navigator && import.meta.env.PROD) {
   const basePath = import.meta.env.BASE_URL;
-  void navigator.serviceWorker.register(`${basePath}sw.js`, { scope: basePath }).catch((error: unknown) => {
-    console.info('Hermes Mission Control offline shell is unavailable.', error);
-  });
+  void navigator.serviceWorker
+    .register(`${basePath}sw.js`, { scope: basePath })
+    .catch((error: unknown) => {
+      console.info(
+        'Hermes Mission Control offline shell is unavailable.',
+        error,
+      );
+    });
 }
