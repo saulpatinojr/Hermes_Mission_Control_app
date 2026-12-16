@@ -24,6 +24,7 @@ once, merge one before rebasing the next.
 
 ### Fixed
 
+- Bridge pairing probe no longer fails at random: the test-only QR decoder adapter required exactly one detected candidate, and about 1 in 600 pairing codes makes the detector report a phantom candidate beside the real one. It now requires exactly one candidate that decodes.
 - `bridge/run-bridge.ps1` no longer shows as modified on a fresh clone (line endings normalized in the index).
 
 ### Security
