@@ -77,11 +77,15 @@ mode = "comment"
 # keeps the install to what the config imports; a flat config that imports a
 # package missing from the filter fails every run.
 
+# The only ESLint config is the app's (app/eslint.config.js), so ESLint is
+# installed from, and run inside, app/. The filters match every package that
+# config imports: eslint, @eslint/js, typescript-eslint,
+# eslint-plugin-react-hooks and globals.
 [[plugin]]
 name = "eslint"
-package_file = "package.json"
-package_filters = ["eslint", "globals", "react", "prettier"]
-# prefix = "frontend"   # set when the package lives in a subdirectory
+package_file = "app/package.json"
+package_filters = ["eslint", "globals", "react"]
+prefix = "app"
 
 [[plugin]]
 name = "prettier"
