@@ -39,6 +39,9 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Lint the app
+        run: pnpm lint
+
       - name: Run app tests
         run: pnpm test
 

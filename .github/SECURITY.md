@@ -2,9 +2,11 @@
 
 ## Reporting a vulnerability
 
-Use GitHub private vulnerability reporting or the private security contact documented in this repository's Security page or README. Do not open a public issue containing exploit details, credentials, tokens, private endpoints, tenant identifiers, personal data, or customer data.
+Report privately through GitHub: open this repository's **Security** tab and
+choose **Report a vulnerability**. Private vulnerability reporting is enabled
+here, and a report made that way is visible only to the maintainers.
 
-If no private reporting channel is available, open a minimal public issue asking maintainers for a secure contact method without describing the vulnerability. Do not test systems or data you do not own or have explicit authorization to assess.
+Do not open a public issue containing exploit details, credentials, tokens, private endpoints, tenant identifiers, personal data, or customer data. Do not test systems or data you do not own or have explicit authorization to assess.
 
 Include the following in a private report when safe:
 
@@ -44,9 +46,12 @@ release branches and no backports.
 
 | Version or branch | Supported |
 | --- | --- |
-| [Current release or default branch] | [Yes/No] |
-| [Older release] | [Yes/No] |
+| `main` and the builds made from it | Yes |
+| Any earlier commit, tag or TestFlight build | No |
 
 ## Maintainer contact and response target
 
-Replace this section with a verified private contact, ownership group, and response target. Do not invent an email address or promise an SLA that the repository cannot meet.
+The private report described under **Reporting a vulnerability** is the only
+contact channel; no email address is published. The repository is maintained
+by its owner, [@saulpatinojr](https://github.com/saulpatinojr), alone, so no
+response time is promised. Reports are read and triaged as soon as practical.
