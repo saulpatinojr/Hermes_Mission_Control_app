@@ -55,10 +55,20 @@ xcodebuild build -project MissionControl.xcodeproj \
 ```
 
 CI (`.github/workflows/ios.yml`) runs on the `xcode-27` runner image
-with Xcode 27.2 selected: it generates the project, builds the iOS
-app for the simulator, runs the unit tests on an iPhone simulator
-and an iPad simulator, and builds the visionOS app for the visionOS
-simulator — all unsigned — for every change under `ios/`.
+with Xcode 27.2 selected, unsigned, for every change under `ios/`. It
+runs three independent jobs, so one failure does not hide the others:
+
+- **Unit tests (iPhone simulator)** and **Unit tests (iPad simulator)** —
+  each generates the project, waits for its simulator to finish booting,
+  runs the unit tests, and uploads the xcodebuild log and the `.xcresult`
+  bundle as an artifact (kept 14 days).
+- **Build (iOS and visionOS simulators, unsigned)** — builds both apps.
+
+CI installs a pinned XcodeGen release with a verified checksum
+(`ios/scripts/install-xcodegen.sh`); change the version and checksum
+there together. Unit tests that need preferences use `InMemoryDefaults`
+(`MissionControlTests/InMemoryDefaults.swift`) rather than a real
+`UserDefaults` suite, so they do not depend on simulator services.
 
 ## Release — signing and TestFlight
 
