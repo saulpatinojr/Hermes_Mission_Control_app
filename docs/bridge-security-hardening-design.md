@@ -7,16 +7,6 @@ in effect until the project owner approves it. Requirement refs: R-11 (bridge au
 (credential handling), R-36 (repo hygiene). Source contract: `bridge/README.md`
 (S1-01, verified live by the S1-05a contract probe).
 
-> **Update, December 16, 2026.** Parts of this design are now implemented in
-> the repository's bridge (not yet deployed to the host): header-only auth on
-> every route (§3.2), removal of the spike page and of `?token=` (§3.3),
-> failure logs with no token lengths, the Hermes command started without a
-> shell, an optional origin allowlist (`BRIDGE_ALLOWED_ORIGINS`, revisiting
-> §3.6), and a `protocol_version` in `/api/health`. Per-device credentials
-> arrived separately through the pairing work rather than the token table in
-> §3.1. `bridge/README.md` is the current contract; §1 below describes the
-> state before these changes.
-
 ## 1. Current state (VERIFIED, Dec 8 2026)
 
 - One shared token for all clients, supplied to the bridge process as the
