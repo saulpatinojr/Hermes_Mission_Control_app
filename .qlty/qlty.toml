@@ -77,15 +77,11 @@ mode = "comment"
 # keeps the install to what the config imports; a flat config that imports a
 # package missing from the filter fails every run.
 
-# The only ESLint config is the app's (app/eslint.config.js), so ESLint is
-# installed from, and run inside, app/. The filters match every package that
-# config imports: eslint, @eslint/js, typescript-eslint,
-# eslint-plugin-react-hooks and globals.
-[[plugin]]
-name = "eslint"
-package_file = "app/package.json"
-package_filters = ["eslint", "globals", "react"]
-prefix = "app"
+# ESLint is not run by Qlty. The app's ESLint config (app/eslint.config.js)
+# is enforced by the CI workflow's "Lint the app" step, which installs the
+# workspace with pnpm. Qlty installs plugin packages on its own, outside the
+# pnpm workspace, and its build errored on that config both from the root
+# package.json and from app/package.json. One runner is enough.
 
 [[plugin]]
 name = "prettier"
