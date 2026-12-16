@@ -12,6 +12,8 @@
     "typecheck:libs": "tsc --build",
     "typecheck": "pnpm run typecheck:libs && pnpm -r --filter \"./artifacts/**\" --filter \"./app\" --filter \"./scripts\" --if-present run typecheck",
     "lint": "pnpm --filter @workspace/hermes-mission-control run lint",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
     "test": "pnpm --filter @workspace/hermes-mission-control test"
   },
   "private": true,

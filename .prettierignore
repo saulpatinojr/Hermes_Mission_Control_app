@@ -1,0 +1,36 @@
+# Dependency lockfile and build output.
+pnpm-lock.yaml
+dist/
+coverage/
+
+# Generated from the OpenAPI spec; regenerate, do not hand-format.
+lib/api-client-react/src/generated/
+lib/api-zod/src/generated/
+
+# Replit scaffold kept as it was generated (double quotes, its own layout).
+# It is not the product code; see replit.md.
+artifacts/
+lib/
+scripts/
+
+# Prose and configuration have their own linters (markdownlint, yamllint)
+# with settings in this repository. Prettier would re-wrap tables and lists.
+*.md
+*.yml
+*.yaml
+
+# Not JavaScript.
+bridge/
+ios/
+
+# Written with long, dense lines and not yet reformatted: doing so rewrites
+# about 7,500 lines across these eight files. Remove a file from this list in
+# the same change that formats it.
+app/index.html
+app/public/sw.js
+app/src/App.tsx
+app/src/index.css
+app/src/components/desktop-phase-two-controls.tsx
+app/src/components/desktop-phase-two-controls.test.tsx
+app/src/components/output-views.tsx
+app/src/components/output-views.test.tsx

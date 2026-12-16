@@ -21,11 +21,14 @@ export default tseslint.config(
       'react-hooks/exhaustive-deps': 'warn',
       // A leading underscore marks a parameter or variable that is unused
       // on purpose, usually to satisfy an interface.
-      '@typescript-eslint/no-unused-vars': ['error', {
-        argsIgnorePattern: '^_',
-        varsIgnorePattern: '^_',
-        caughtErrorsIgnorePattern: '^_',
-      }],
+      '@typescript-eslint/no-unused-vars': [
+        'error',
+        {
+          argsIgnorePattern: '^_',
+          varsIgnorePattern: '^_',
+          caughtErrorsIgnorePattern: '^_',
+        },
+      ],
       // The parsers start variables at a safe default before a try block
       // that always overwrites them. That is deliberate, not a mistake.
       'no-useless-assignment': 'off',
