@@ -1,9 +1,20 @@
-import base64, binascii, hashlib, json, os, re, sqlite3, subprocess, threading, time
+import base64, binascii, hashlib, json, os, re, sqlite3, subprocess, threading, time, sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, unquote
 
-HOME = os.path.expandvars(r"%LOCALAPPDATA%\hermes")
-DB = os.environ.get("BRIDGE_DB", "").strip() or os.path.join(HOME, "kanban.db")
+try:
+    from settings import SettingsError, resolve_settings
+except ImportError:
+    from .settings import SettingsError, resolve_settings
+
+try:
+    SETTINGS = resolve_settings()
+except SettingsError as exc:
+    print("Configuration error: {}".format(exc), file=sys.stderr, flush=True)
+    raise SystemExit(2)
+
+HOME = SETTINGS["home"]
+DB = SETTINGS["database_path"]
 TOKEN = os.environ.get("BRIDGE_TOKEN", "")
 PAIRING_DB = os.environ.get("BRIDGE_PAIRING_DB", "").strip()
 try:
@@ -16,15 +27,12 @@ except ImportError:
 # 1 MiB leaves ample room for long task/comment text and JSON overhead while
 # keeping ordinary write requests far below an unbounded read.
 MAX_JSON_BODY_BYTES = 1_048_576
-try:
-    PORT = int(os.environ.get("BRIDGE_PORT", "").strip() or 8791)
-except ValueError:
-    PORT = 8791
+PORT = SETTINGS["port"]
 STATUS_ORDER = ["triage", "todo", "ready", "running", "blocked", "review", "done", "archived"]
 
 # ---------------------------------------------------------------- Phase 4
 # Environment identity (deliverable 19 SS3.6): operator-set labels from
-# the bridge host's environment, served additively in /api/health and
+# the environment or settings file, served additively in /api/health and
 # shown on the built-in board page so the app can verify it is talking
 # to the environment the user selected. All three variables are
 # optional; when none is set the bridge reports NO identity — absence
@@ -33,9 +41,9 @@ STATUS_ORDER = ["triage", "todo", "ready", "running", "blocked", "review", "done
 # configuration is exposed.
 from html import escape as _html_escape
 
-ENV_ID = os.environ.get("BRIDGE_ENV_ID", "").strip()
-ENV_NAME = os.environ.get("BRIDGE_ENV_NAME", "").strip()
-ENV_ROLE = os.environ.get("BRIDGE_ENV_ROLE", "").strip()
+ENV_ID = SETTINGS["identity"]["id"]
+ENV_NAME = SETTINGS["identity"]["name"]
+ENV_ROLE = SETTINGS["identity"]["role"]
 
 def environment_identity():
     if not (ENV_ID or ENV_NAME or ENV_ROLE):
@@ -136,34 +144,16 @@ def task_comments(task_id):
 # File access is driven entirely by store records: a request names an
 # output id, never a filesystem location, and the id resolves
 # server-side to the path the store recorded for that task (design
-# SS2 rule 1). Roots are env-overridable for fixture testing; the
-# defaults are the kanban store's own directories plus the agent
-# work areas in AGENT_ROOTS (deliverable 18 SS2, as widened Dec 9,
-# 2026).
+# SS2 rule 1). The default roots are the kanban store's own directories;
+# optional agent work areas are resolved from the environment or the
+# settings file.
 
-LOG_ROOT = os.environ.get("BRIDGE_LOG_ROOT", "").strip() or os.path.join(HOME, "kanban", "logs")
-WORKSPACES_ROOT = os.environ.get("BRIDGE_WORKSPACES_ROOT", "").strip() or os.path.join(HOME, "kanban", "workspaces")
-ATTACH_ROOT = os.environ.get("BRIDGE_ATTACH_ROOT", "").strip() or os.path.join(HOME, "kanban", "attachments")
-
-USER_HOME = os.path.expandvars(r"%USERPROFILE%")
-
-def _default_agent_roots():
-    """Agent work areas outside the kanban store's own directories:
-    the team tree that holds agent workspaces and the evidence
-    folders agents record outputs into (deliverable 18 SS2, root set
-    widened by the project owner's Dec 9, 2026 decision after the
-    first live census showed recorded artifacts concentrated there).
-    Deliberately NOT the profile root itself — files recorded
-    directly in the profile root stay list-only — and NOT any
-    credential/config/vault tree: confinement stays a real boundary,
-    and the never-served set is still checked after it."""
-    cands = [os.path.join(USER_HOME, "Hermes-Team")]
-    return [c for c in cands if os.path.isdir(c)]
-
-AGENT_ROOTS = [r for r in
-               os.environ.get("BRIDGE_EXTRA_ROOTS", "").split(os.pathsep)
-               if r.strip()] or _default_agent_roots()
-CONTENT_ROOTS = [WORKSPACES_ROOT, LOG_ROOT, ATTACH_ROOT] + AGENT_ROOTS
+LOG_ROOT = SETTINGS["log_root"]
+WORKSPACES_ROOT = SETTINGS["workspaces_root"]
+ATTACH_ROOT = SETTINGS["attachment_root"]
+USER_HOME = SETTINGS["profile_home"]
+AGENT_ROOTS = SETTINGS["extra_roots"]
+CONTENT_ROOTS = SETTINGS["content_roots"]
 PREVIEW_CAP = 64 * 1024
 CONTENT_CAP = 1024 * 1024
 

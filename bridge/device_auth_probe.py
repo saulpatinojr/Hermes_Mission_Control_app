@@ -633,6 +633,10 @@ class DeviceAuthProbe(unittest.TestCase):
             os.mkdir(alone_dir)
             alone_bridge = os.path.join(alone_dir, "bridge.py")
             shutil.copy2(os.path.join(HERE, "bridge.py"), alone_bridge)
+            shutil.copy2(
+                os.path.join(HERE, "settings.py"),
+                os.path.join(alone_dir, "settings.py"),
+            )
             for pairing_setting in (None, self.pairing_db):
                 run_dir = os.path.join(
                     d, "run-" + ("unset" if pairing_setting is None else "set"))

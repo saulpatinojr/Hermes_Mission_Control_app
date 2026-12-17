@@ -530,6 +530,9 @@ def main():
     tmp = tempfile.mkdtemp(prefix="bridge-fixture-")
     db, bin_dir, roots = make_fixture(tmp)
     env = dict(os.environ)
+    env["HOME"] = tmp
+    env["USERPROFILE"] = tmp
+    env.pop("BRIDGE_CONFIG_FILE", None)
     env["BRIDGE_TOKEN"] = TOKEN
     env["BRIDGE_DB"] = db
     env["BRIDGE_PUSH_DB"] = os.path.join(tmp, "bridge-push.db")
@@ -584,6 +587,12 @@ def main():
         )
         if doctor_probe.returncode != 0:
             return doctor_probe.returncode
+        settings_probe = subprocess.run(
+            [sys.executable, "-B", os.path.join(HERE, "settings_probe.py")],
+            timeout=120,
+        )
+        if settings_probe.returncode != 0:
+            return settings_probe.returncode
         # Pairing core and device-credential auth fixture tests.
         pairing_probe = subprocess.run(
             [sys.executable, "-B", os.path.join(HERE, "pairing_probe.py")],
