@@ -338,7 +338,8 @@ enum EventStreamRequestBuilder {
     static func makeStreamRequest(
         baseURLString: String,
         token: String,
-        cursor: EventStreamCursor?
+        cursor: EventStreamCursor?,
+        authKind: BridgeAuthKind = .legacy
     ) throws -> URLRequest {
         let normalized = try normalizeBridgeURL(baseURLString)
         let cleanToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -362,7 +363,7 @@ enum EventStreamRequestBuilder {
         request.httpMethod = "GET"
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
-        request.setValue(cleanToken, forHTTPHeaderField: "X-Bridge-Token")
+        request.setValue(cleanToken, forHTTPHeaderField: authKind.headerField)
         request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         request.timeoutInterval = 45
         if let cursor {
@@ -460,7 +461,23 @@ final class URLSessionEventStreamTransport: EventStreamTransport {
     }
 
     func open(_ request: URLRequest) async throws -> EventStreamTransportResponse {
-        let (bytes, response) = try await session.bytes(for: request)
+        // An approved device's stream never follows a redirect and
+        // must be answered by exactly the address that was asked, so
+        // its issued secret cannot be carried elsewhere. Original
+        // connections are opened as before.
+        let bytes: URLSession.AsyncBytes
+        let response: URLResponse
+        if RedirectGuard.refusesRedirects(for: request) {
+            (bytes, response) = try await session.bytes(
+                for: request, delegate: RedirectGuard.delegate)
+            guard RedirectGuard.finalURLMatches(
+                requested: request.url, final: response.url) else {
+                throw BridgeError.malformed(
+                    "The connection answered from a different address, so its answer was not used.")
+            }
+        } else {
+            (bytes, response) = try await session.bytes(for: request)
+        }
         guard let http = response as? HTTPURLResponse else {
             throw BridgeError.malformed("Live update response was not an HTTP response.")
         }
