@@ -3,11 +3,6 @@ pnpm-lock.yaml
 dist/
 coverage/
 
-# Generated from the OpenAPI spec. Kept out of the check until the codegen
-# script formats its own output (next commit).
-/lib/api-client-react/src/generated/
-/lib/api-zod/src/generated/
-
 # Replit scaffold kept as it was generated (double quotes, its own layout).
 # It is not the product code; see replit.md. The leading slash matters: a
 # bare "lib/" also matches app/src/lib/, which is product code.
