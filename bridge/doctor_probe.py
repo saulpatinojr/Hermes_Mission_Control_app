@@ -76,6 +76,8 @@ def base_environment(root, database, windows=None):
         "BRIDGE_PORT": "18791",
         "BRIDGE_EXTRA_ROOTS": "",
         "PATH": bin_dir,
+        "HOME": root,
+        "USERPROFILE": root,
     }
     if windows:
         env["PATHEXT"] = ".COM;.EXE;.BAT;.CMD"
@@ -293,7 +295,7 @@ def main():
         missing_database,
         1,
         (
-            "Board database: needs attention — the configured board database file was not found; set BRIDGE_DB to an existing board database.",
+            "Board database: needs attention — the board database was not found; check its configured location.",
             "Required checks: needs attention — fix the required items before relying on protected routes and controls.",
         ),
     )
@@ -307,7 +309,7 @@ def main():
         lambda _root, _env: None,
         1,
         (
-            "Board database: needs attention — a table the bridge needs is missing; point BRIDGE_DB to the correct board database.",
+            "Board database: needs attention — a table the bridge needs is missing; choose the correct board database.",
             "Required checks: needs attention — fix the required items before relying on protected routes and controls.",
         ),
     )
@@ -321,7 +323,7 @@ def main():
         lambda _root, _env: None,
         1,
         (
-            "Board database: needs attention — the board database is missing columns the bridge reads; point BRIDGE_DB to the correct board database.",
+            "Board database: needs attention — the board database is missing columns the bridge reads; choose the correct board database.",
             "Required checks: needs attention — fix the required items before relying on protected routes and controls.",
         ),
     )
@@ -407,7 +409,7 @@ def main():
         extra_root_missing,
         0,
         (
-            "Optional folders: needs attention (advisory) — one or more optional folders are missing; create them or remove their entries from BRIDGE_EXTRA_ROOTS.",
+            "Optional folders: needs attention (advisory) — one or more optional folders are missing; create them or remove their entries from the configured extra folders.",
             "Required checks: OK — all required setup checks passed.",
         ),
     )

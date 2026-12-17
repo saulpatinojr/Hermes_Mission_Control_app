@@ -788,6 +788,24 @@ class DeviceAuthProbe(unittest.TestCase):
             self._assert_no_secret_in_body(data)
             self.assertEqual(self.store.device(self.read_dev.device_id).last_seen_at, before)
 
+    # -- bridge.py copied without settings.py ----------------------------
+
+    def test_bridge_without_settings_module_exits_with_a_plain_error(self):
+        with tempfile.TemporaryDirectory(prefix="dev-auth-nosettings-") as d:
+            shutil.copy2(os.path.join(HERE, "bridge.py"),
+                         os.path.join(d, "bridge.py"))
+            env = dict(os.environ)
+            env["BRIDGE_TOKEN"] = LEGACY_TOKEN
+            env["BRIDGE_PORT"] = str(_free_port())
+            done = subprocess.run(
+                [sys.executable, "-B", os.path.join(d, "bridge.py")],
+                env=env, cwd=d, capture_output=True, text=True, timeout=20)
+            self.assertEqual(done.returncode, 2)
+            self.assertIn(
+                "settings.py must be deployed beside bridge.py", done.stderr)
+            self.assertNotIn("Traceback", done.stderr)
+            self.assertNotIn(LEGACY_TOKEN, done.stdout + done.stderr)
+
     # -- standalone bridge.py without pairing.py -------------------------
 
     def test_standalone_bridge_without_pairing_module_fails_closed(self):
@@ -796,6 +814,10 @@ class DeviceAuthProbe(unittest.TestCase):
             os.mkdir(alone_dir)
             alone_bridge = os.path.join(alone_dir, "bridge.py")
             shutil.copy2(os.path.join(HERE, "bridge.py"), alone_bridge)
+            shutil.copy2(
+                os.path.join(HERE, "settings.py"),
+                os.path.join(alone_dir, "settings.py"),
+            )
             for pairing_setting in (None, self.pairing_db):
                 run_dir = os.path.join(
                     d, "run-" + ("unset" if pairing_setting is None else "set"))

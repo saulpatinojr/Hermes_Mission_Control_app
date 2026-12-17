@@ -13,6 +13,8 @@ once, merge one before rebasing the next.
 
 ### Added
 
+- Bridge settings file (B1): the bridge and its doctor resolve the database path, port, identity labels and extra output folders from an optional JSON file (`~/.config/mission-control-bridge/bridge.json`, or `BRIDGE_CONFIG_FILE`), with environment variables taking precedence. The token, pairing store, bind address and push settings stay environment-only, and a malformed or unknown setting stops startup. `settings.py` must now be deployed beside `bridge.py`.
+
 - Web and native apps compare the bridge's `protocol_version` with the version they were built for on every health check, and show a plain-language notice when the bridge is older (or reports no version) or newer. They warn and keep working; nothing is blocked.
 
 - Prettier configuration (`.prettierrc.json`: single quotes, matching the existing code) with `pnpm format` and `pnpm format:check`; CI checks formatting. The Replit-generated packages, Markdown and YAML are excluded in `.prettierignore`. The eight densely written app files (including `App.tsx`) were formatted in a follow-up, formatting only, and that commit is listed in `.git-blame-ignore-revs`.
