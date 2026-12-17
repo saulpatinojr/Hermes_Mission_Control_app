@@ -24,6 +24,7 @@ once, merge one before rebasing the next.
 
 ### Changed
 
+- `orval` (API client generator) updated from 8.41 to 8.53. The generated clients were not regenerated; they were last generated with orval 8.5.3 and regenerating them is a separate change.
 - Dependency updates that Dependabot proposed but could not land: `@radix-ui/react-context-menu`, `react-progress`, `react-scroll-area`, `react-slider`, `react-hook-form`, `framer-motion` 15, `date-fns` 4 (mockup sandbox), and `pino-http` 11 with `pino` 10 (API server scaffold). `react-resizable-panels` 4 is deliberately not taken and is ignored in `dependabot.yml`.
 - `.github/SECURITY.md` names GitHub private vulnerability reporting as the contact channel and states supported versions; README, `replit.md` and the delivery status page describe the native apps, the checks and the release flow as they are now.
 - iOS release flow: a TestFlight release now starts only from an `ios-v<version>` tag on a commit that is on `main`, checked by `ios/scripts/release-guard.sh`; the `release-testflight` branch no longer triggers anything. The upload job runs in the `testflight` environment, one at a time, and a new job records each release as a GitHub pre-release with version, build number and commit.
