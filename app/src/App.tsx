@@ -1053,6 +1053,14 @@ function Shell({
                   Connection hasn’t been checked
                 </span>
               )}
+              {data.health.protocol?.notice && (
+                <span
+                  className="identity-qualifier"
+                  data-testid="status-protocol-notice"
+                >
+                  {data.health.protocol.notice}
+                </span>
+              )}
               <details>
                 <summary>Details</summary>
                 <span>Connection name: {desktopLabel}</span>
@@ -3180,6 +3188,18 @@ export function SettingsPage({
                   Identity state: {environment.identityState ?? 'unverified'}
                 </span>
                 <span>Connection state: {environment.connection}</span>
+                {health.protocol && (
+                  <span data-testid="settings-protocol-version">
+                    Connection software version:{' '}
+                    {health.protocol.reported ?? 'not reported'} (this app
+                    expects {health.protocol.supported})
+                  </span>
+                )}
+                {health.protocol?.notice && (
+                  <span data-testid="settings-protocol-notice">
+                    {health.protocol.notice}
+                  </span>
+                )}
               </details>
             )}
             {source !== 'demo' && (

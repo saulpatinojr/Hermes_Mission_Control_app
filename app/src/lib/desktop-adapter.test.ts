@@ -1682,3 +1682,55 @@ describe('DesktopAdapter Phase 2 write methods', () => {
     },
   );
 });
+
+describe('DesktopAdapter protocol version check', () => {
+  it('reports a matching version as compatible with nothing to say', async () => {
+    stubFetch(async () =>
+      jsonResponse({ ok: true, protocol_version: 1, counts: {} }),
+    );
+    const health = await createAdapter().getHealth();
+    expect(health.state).toBe('healthy');
+    expect(health.protocol).toEqual({
+      state: 'compatible',
+      reported: 1,
+      supported: 1,
+      notice: null,
+    });
+  });
+
+  it('keeps an unversioned connection working and says it is older', async () => {
+    stubFetch(async () => jsonResponse({ ok: true, counts: {} }));
+    const health = await createAdapter().getHealth();
+    expect(health.state).toBe('healthy');
+    expect(health.protocol?.state).toBe('connection-older');
+    expect(health.protocol?.reported).toBeNull();
+    expect(health.protocol?.notice).toMatch(/older software/);
+  });
+
+  it('keeps a newer connection working and says to update the app', async () => {
+    stubFetch(async () =>
+      jsonResponse({ ok: true, protocol_version: 2, counts: {} }),
+    );
+    const health = await createAdapter().getHealth();
+    expect(health.state).toBe('healthy');
+    expect(health.protocol?.state).toBe('connection-newer');
+    expect(health.protocol?.reported).toBe(2);
+    expect(health.protocol?.notice).toMatch(/Update the app/);
+  });
+
+  it('says nothing about the version when the check gets no answer', async () => {
+    const adapter = createAdapter();
+    stubFetch(async () =>
+      jsonResponse({ ok: true, protocol_version: 2, counts: {} }),
+    );
+    expect((await adapter.getHealth()).protocol?.state).toBe(
+      'connection-newer',
+    );
+    stubFetch(async () => {
+      throw new TypeError('network down');
+    });
+    const failed = await adapter.getHealth();
+    expect(failed.state).not.toBe('healthy');
+    expect(failed.protocol).toBeUndefined();
+  });
+});

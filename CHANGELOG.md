@@ -13,6 +13,8 @@ once, merge one before rebasing the next.
 
 ### Added
 
+- Web and native apps compare the bridge's `protocol_version` with the version they were built for on every health check, and show a plain-language notice when the bridge is older (or reports no version) or newer. They warn and keep working; nothing is blocked.
+
 - Prettier configuration (`.prettierrc.json`: single quotes, matching the existing code) with `pnpm format` and `pnpm format:check`; CI checks formatting. The Replit scaffold, generated code, Markdown and YAML are excluded in `.prettierignore`. The eight densely written app files (including `App.tsx`) were formatted in a follow-up, formatting only, and that commit is listed in `.git-blame-ignore-revs`.
 
 - Bridge: `/api/health` reports `protocol_version` (1) so clients can detect a bridge older or newer than the contract they were built for. Clients do not enforce it yet.

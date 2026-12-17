@@ -333,8 +333,17 @@ so the app and the bridge can otherwise drift apart silently.
 - Version `1` is the header-only contract described in this document.
 - A bridge older than this change sends no `protocol_version`; a client
   should read that as "older than 1".
-- Clients do not act on the number yet. Enforcement (refusing or warning on
-  a mismatch) is a client change still to be made in the web and native apps.
+- The web and native apps read the number on every health check and compare
+  it with the version they were built for (`SUPPORTED_BRIDGE_PROTOCOL` in
+  `app/src/lib/bridge-protocol.ts`, `BridgeProtocolStatus.supportedVersion`
+  in `ios/MissionControl/Models/BridgeProtocol.swift`). They warn and keep
+  working; they do not refuse the connection:
+  - same number: nothing is shown;
+  - no number, or a lower one: "older software" notice, advising an update
+    of the bridge;
+  - a higher one: "newer software" notice, advising an update of the app.
+- When this number is raised, raise the two client constants in the same
+  change, or every client will show the "newer software" notice.
 - **Device credentials (`X-Device-Credential`):** when `X-Device-Credential`
   is sent, it governs the request with no fallback to the legacy token, and
   any `token`, `credential`, or `device_credential` query parameter
