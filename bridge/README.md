@@ -551,9 +551,29 @@ contents, or identity values.
 - Files to copy to the host together: `bridge.py` and `settings.py` (both
   required), `pairing.py` (needed for device-credential auth and pairing),
   and `doctor.py` (the read-only setup check).
+- `deploy-bridge.ps1` does the copy. Run it on the host from a checkout of
+  this repository:
+
+  ```text
+  powershell -ExecutionPolicy Bypass -File bridge\deploy-bridge.ps1 -Restart
+  ```
+
+  It stops before copying anything if a file is missing or does not compile,
+  or if `hermes` is missing or is a `.cmd`/`.bat` file. Otherwise it backs up
+  the current files under `backup\<date-time>` in the bridge folder, copies
+  the four files, confirms each by checksum, runs `doctor.py`, restarts the
+  scheduled task that runs `run-bridge.ps1`, and confirms that
+  `/api/health` reports the expected `protocol_version`. Add `-RotateToken`
+  to replace the shared token: the new token goes to the `BRIDGE_TOKEN` user
+  variable and the clipboard (it is never printed), and the launcher is
+  replaced with the repository copy, which reads the token from that
+  variable. Every client that used the old token needs the new one.
+  The copy, backup, checks and result steps are tested with PowerShell on
+  Linux; the Windows-only steps (`-Restart`, `-RotateToken`) have not been
+  run on the host yet.
 - Started on the host machine by a launcher script (`run-bridge.ps1`),
-  which logs start and exit to `bridge-run.log` beside it. It logs nothing
-  about the token.
+  which runs the `bridge.py` beside it and logs start and exit to
+  `bridge-run.log` in the same folder. It logs nothing about the token.
 - Remote access from the mobile client is via **Tailscale Serve**, which
   publishes an HTTPS endpoint on the host's tailnet forwarding to
   `127.0.0.1:8791`.

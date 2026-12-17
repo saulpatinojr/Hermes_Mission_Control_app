@@ -591,6 +591,12 @@ button:disabled {
   color: #f7b55b;
   background: rgba(247, 181, 91, 0.1);
 }
+.brand-name,
+.brand-kicker {
+  /* Stack the name over the kicker; as inline text the kicker wrapped
+     mid-phrase beside the name. */
+  display: block;
+}
 .brand-name {
   font-weight: 800;
   letter-spacing: -0.04em;
@@ -1112,7 +1118,8 @@ button:disabled {
   min-height: 38px;
   padding-top: 7px;
   padding-bottom: 7px;
-  background: rgba(91, 57, 32, 0.96);
+  /* Opaque: the banner stays on screen while content scrolls under it. */
+  background: #58371f;
   border-color: #4b3a2c;
   color: #f0d3a6;
   box-shadow: 0 5px 16px rgba(0, 0, 0, 0.22);
@@ -1602,6 +1609,9 @@ button:disabled {
   gap: 8px;
 }
 .board-card {
+  /* The card is a link. Inside an agent group it is not a grid item, so it
+     needs its own block box for the padding and border to wrap the text. */
+  display: block;
   padding: 12px;
   background: #1c2229;
   border: 1px solid #303943;

@@ -848,6 +848,23 @@ function Shell({
   onDismissReconnectDelta: () => void;
 }) {
   const [location] = useLocation();
+  // A screen opened by a link starts at its top. Back and Forward are left
+  // alone so the browser can return to where the reader was.
+  const arrivedByHistory = useRef(false);
+  useEffect(() => {
+    const markHistoryMove = () => {
+      arrivedByHistory.current = true;
+    };
+    window.addEventListener('popstate', markHistoryMove);
+    return () => window.removeEventListener('popstate', markHistoryMove);
+  }, []);
+  useEffect(() => {
+    if (arrivedByHistory.current) {
+      arrivedByHistory.current = false;
+      return;
+    }
+    window.scrollTo(0, 0);
+  }, [location]);
   const requestCount =
     data?.requests.filter(
       (request) => !['done', 'archived'].includes(request.status),
