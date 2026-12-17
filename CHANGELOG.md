@@ -24,6 +24,7 @@ once, merge one before rebasing the next.
 
 ### Changed
 
+- Dependency updates that Dependabot proposed but could not land: `@radix-ui/react-context-menu`, `react-progress`, `react-scroll-area`, `react-slider`, `react-hook-form`, `framer-motion` 15, `date-fns` 4 (mockup sandbox), and `pino-http` 11 with `pino` 10 (API server scaffold). `react-resizable-panels` 4 is deliberately not taken and is ignored in `dependabot.yml`.
 - `.github/SECURITY.md` names GitHub private vulnerability reporting as the contact channel and states supported versions; README, `replit.md` and the delivery status page describe the native apps, the checks and the release flow as they are now.
 - iOS release flow: a TestFlight release now starts only from an `ios-v<version>` tag on a commit that is on `main`, checked by `ios/scripts/release-guard.sh`; the `release-testflight` branch no longer triggers anything. The upload job runs in the `testflight` environment, one at a time, and a new job records each release as a GitHub pre-release with version, build number and commit.
 - iOS CI determinism: `ios.yml` runs iPhone tests, iPad tests and the simulator builds as separate jobs; each test job waits for its simulator to finish booting and uploads the xcodebuild log and result bundle; XcodeGen is a pinned, checksum-verified release instead of the current Homebrew version; the failure-summary logic lives once in `ios/scripts/`. Unit tests use an in-memory `UserDefaults` instead of throwaway suites backed by the simulator's preferences service, which had stalled tests past their time allowance.
@@ -35,6 +36,8 @@ once, merge one before rebasing the next.
 - `bridge/run-bridge.ps1` no longer shows as modified on a fresh clone (line endings normalized in the index).
 
 ### Security
+
+- Vite updated to 7.3.8, which fixes a critical advisory on a network-exposed development server; `postcss-selector-parser` and `semver` raised to fixed releases through workspace overrides. `pnpm audit` reports no known vulnerabilities.
 
 - Bridge: the shared token is accepted in the `X-Bridge-Token` header only; a token in a URL no longer authenticates on any route. The Phase 0 HTML page at `GET /` is removed. If the shared token was ever opened in a URL, rotate it.
 - Bridge: `hermes kanban dispatch` is started directly, like the other verbs, with the executable resolved to an absolute path (`BRIDGE_HERMES_BIN` or `PATH`); nothing goes through a shell.

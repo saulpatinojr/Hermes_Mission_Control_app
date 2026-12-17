@@ -37,3 +37,11 @@ updates:
     open-pull-requests-limit: 5
     labels:
       - "dependencies"
+    ignore:
+      # Version 4 renamed the components this package exports (PanelGroup,
+      # PanelResizeHandle). The only code using them is the stock
+      # ui/resizable.tsx, which nothing in the app imports, so the migration
+      # cannot be checked visually. Take it by hand when that component is
+      # either used or removed.
+      - dependency-name: "react-resizable-panels"
+        update-types: ["version-update:semver-major"]
