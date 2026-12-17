@@ -33,6 +33,8 @@ once, merge one before rebasing the next.
 
 ### Fixed
 
+- The four React hook dependency warnings in `app/src/App.tsx` are resolved without changing behaviour, and the lint step now allows no warnings.
+
 - The Prettier ignore pattern `lib/` also matched `app/src/lib/`, leaving 21 product files out of the format check. Patterns are now anchored to the repository root and those files are formatted (formatting only; listed in `.git-blame-ignore-revs`).
 
 - Bridge pairing probe no longer fails at random: the test-only QR decoder adapter required exactly one detected candidate, and about 1 in 600 pairing codes makes the detector report a phantom candidate beside the real one. It now requires exactly one candidate that decodes.
