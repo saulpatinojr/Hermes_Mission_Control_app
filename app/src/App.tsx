@@ -389,7 +389,7 @@ function useWorkspace(adapter: WorkspaceAdapter, source: DataSource) {
     } finally {
       if (generation.current === currentGeneration) setLoading(false);
     }
-  }, [adapter, cursorScope, source]);
+  }, [adapter, cursorScope, source, updateSeenEventCursor]);
   useEffect(() => {
     const cursor = readSeenEventCursor(cursorScope);
     seenEventCursorRef.current = cursor;
@@ -481,33 +481,61 @@ function App() {
     },
     [],
   );
-  const adapter = useMemo<WorkspaceAdapter>(
-    () =>
-      source === 'demo'
-        ? mockAdapter
-        : sourceEnvironment
-          ? createEnvironmentAdapter(sourceEnvironment, {
-              onIdentityRecorded: (identity) =>
-                recordIdentityForEntry(
-                  sourceEnvironment.id,
-                  sourceEnvironment.bridgeUrl,
-                  sourceEnvironment.token,
-                  identity,
-                ),
-            })
-          : mockAdapter,
-    [
-      source,
-      sourceEnvironment?.id,
-      sourceEnvironment?.bridgeUrl,
-      sourceEnvironment?.token,
-      sourceEnvironment?.verifiedCapabilities,
-      sourceEnvironment?.identity,
-      sourceEnvironment?.name,
-      recordIdentityForEntry,
-    ],
-  );
+  // The adapter is rebuilt only when one of the fields it is built from
+  // changes, not whenever the registry hands back a new entry object. The
+  // fields are read into locals so the memo below uses, and depends on,
+  // exactly these values.
+  const environmentId = sourceEnvironment?.id;
+  const environmentName = sourceEnvironment?.name;
+  const environmentBridgeUrl = sourceEnvironment?.bridgeUrl;
+  const environmentToken = sourceEnvironment?.token;
+  const environmentVerifiedCapabilities =
+    sourceEnvironment?.verifiedCapabilities;
+  const environmentIdentity = sourceEnvironment?.identity;
+  const adapter = useMemo<WorkspaceAdapter>(() => {
+    if (
+      source === 'demo' ||
+      environmentId === undefined ||
+      environmentName === undefined ||
+      environmentBridgeUrl === undefined ||
+      environmentToken === undefined
+    )
+      return mockAdapter;
+    return createEnvironmentAdapter(
+      {
+        id: environmentId,
+        name: environmentName,
+        kind: 'bridge',
+        bridgeUrl: environmentBridgeUrl,
+        token: environmentToken,
+        verifiedCapabilities: environmentVerifiedCapabilities,
+        identity: environmentIdentity,
+      },
+      {
+        onIdentityRecorded: (identity) =>
+          recordIdentityForEntry(
+            environmentId,
+            environmentBridgeUrl,
+            environmentToken,
+            identity,
+          ),
+      },
+    );
+  }, [
+    source,
+    environmentId,
+    environmentName,
+    environmentBridgeUrl,
+    environmentToken,
+    environmentVerifiedCapabilities,
+    environmentIdentity,
+    recordIdentityForEntry,
+  ]);
   const workspace = useWorkspace(adapter, source);
+  // refresh is a stable callback that does not use `this`; calling it through
+  // a local keeps the hooks below dependent on it alone, not on the whole
+  // workspace object, which is new on every render.
+  const refreshWorkspace = workspace.refresh;
   const unreadCount = countUnread(
     workspace.data?.notifications ?? [],
     workspace.seenEventCursor,
@@ -599,9 +627,9 @@ function App() {
 
   useEffect(() => {
     if (source === 'demo') return undefined;
-    const timer = window.setInterval(workspace.refresh, 30_000);
+    const timer = window.setInterval(refreshWorkspace, 30_000);
     return () => window.clearInterval(timer);
-  }, [source, workspace.refresh]);
+  }, [source, refreshWorkspace]);
 
   const runAction = useCallback(
     async (action: () => Promise<unknown>, message: string) => {
@@ -611,7 +639,7 @@ function App() {
       }
       try {
         await action();
-        workspace.refresh();
+        refreshWorkspace();
         showToast(message);
       } catch (reason) {
         showToast(
@@ -621,7 +649,7 @@ function App() {
         );
       }
     },
-    [source, workspace.refresh, showToast],
+    [source, refreshWorkspace, showToast],
   );
 
   const performDesktopAction = useCallback<DesktopActionPerformer>(
@@ -636,7 +664,7 @@ function App() {
         const actionResult = await action();
         const formatMessage = (message: DesktopActionSuccessMessage) =>
           typeof message === 'function' ? message(actionResult) : message;
-        const refreshed = await workspace.refresh();
+        const refreshed = await refreshWorkspace();
         if (refreshed) {
           showToast(formatMessage(successMessage));
           return 'success';
@@ -656,7 +684,7 @@ function App() {
         return 'failed';
       }
     },
-    [source, workspace.refresh, showToast],
+    [source, refreshWorkspace, showToast],
   );
 
   return (
