@@ -25,7 +25,8 @@ export type HermesAttachment = {
 export type HermesRun = {
   id: string;
   requestId: string;
-  status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'unknown';
+  status:
+    'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'unknown';
   profile?: string;
   startedAt: string;
   finishedAt: string | null;
@@ -163,8 +164,13 @@ export type HermesCapabilities = {
   };
 };
 
-export type HermesEnvironmentIdentity = { id: string; name: string; role?: string };
-export type HermesEnvironmentIdentityState = 'verified' | 'mismatch' | 'unverified';
+export type HermesEnvironmentIdentity = {
+  id: string;
+  name: string;
+  role?: string;
+};
+export type HermesEnvironmentIdentityState =
+  'verified' | 'mismatch' | 'unverified';
 
 export type HermesEnvironment = {
   deployment: string;
@@ -197,11 +203,17 @@ export interface HermesAdapter {
   getTaskDetail(id: string): Promise<HermesTaskDetail | null>;
   listAgents(): Promise<HermesAgent[]>;
   listRuns(requestId: string): Promise<HermesRun[]>;
-  listTaskEvents(requestId: string, options?: HermesTaskEventOptions): Promise<HermesTaskEventPage>;
+  listTaskEvents(
+    requestId: string,
+    options?: HermesTaskEventOptions,
+  ): Promise<HermesTaskEventPage>;
   listTaskComments(requestId: string): Promise<HermesComment[]>;
   listOutputs(): Promise<HermesOutput[]>;
   getPushPublicKey(): Promise<string | null>;
-  subscribePush(subscription: { endpoint: string; keys: { p256dh: string; auth: string } }): Promise<void>;
+  subscribePush(subscription: {
+    endpoint: string;
+    keys: { p256dh: string; auth: string };
+  }): Promise<void>;
   unsubscribePush(endpoint: string): Promise<void>;
 }
 

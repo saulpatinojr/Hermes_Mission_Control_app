@@ -22,7 +22,13 @@ describe('MockAdapter', () => {
     ]);
 
     expect(requests).toHaveLength(8);
-    expect(agents.map(({ name }) => name)).toEqual(['strategist', 'writer', 'editor', 'social', 'default']);
+    expect(agents.map(({ name }) => name)).toEqual([
+      'strategist',
+      'writer',
+      'editor',
+      'social',
+      'default',
+    ]);
     expect(outputs).toHaveLength(4);
     expect(outputs.filter((output) => output.available)).toHaveLength(3);
     expect(outputs.find((output) => !output.available)).toMatchObject({
@@ -72,7 +78,10 @@ describe('MockAdapter', () => {
       adapter.listAgents(),
     ]);
     const firstPage = await adapter.listTaskEvents('req-editor', { limit: 1 });
-    const nextPage = await adapter.listTaskEvents('req-editor', { limit: 1, before: firstPage.nextBefore ?? undefined });
+    const nextPage = await adapter.listTaskEvents('req-editor', {
+      limit: 1,
+      before: firstPage.nextBefore ?? undefined,
+    });
 
     expect(detail).toMatchObject({
       request: { id: 'req-editor', status: 'running' },
@@ -104,11 +113,9 @@ describe('MockAdapter', () => {
     const notifications = deriveNotifications(events);
 
     expect(events).toHaveLength(6);
-    expect(notifications.map(({ class: notificationClass }) => notificationClass)).toEqual([
-      'completed',
-      'blocked',
-      'approval-required',
-    ]);
+    expect(
+      notifications.map(({ class: notificationClass }) => notificationClass),
+    ).toEqual(['completed', 'blocked', 'approval-required']);
     expect(notifications[0]).toMatchObject({
       taskTitle: expect.any(String),
       taskId: 'req-strategy',
@@ -116,6 +123,10 @@ describe('MockAdapter', () => {
     expect(events.map(({ type }) => type)).toContain('heartbeat');
     expect(events.map(({ type }) => type)).toContain('rate_limited');
     expect(events.map(({ type }) => type)).toContain('crashed');
-    expect(notifications.some(({ class: notificationClass }) => notificationClass === 'failed')).toBe(false);
+    expect(
+      notifications.some(
+        ({ class: notificationClass }) => notificationClass === 'failed',
+      ),
+    ).toBe(false);
   });
 });
