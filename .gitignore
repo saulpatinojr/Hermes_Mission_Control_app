@@ -60,3 +60,9 @@ crash.log
 # Tooling caches
 .qlty/cache/
 .qlty/logs/
+
+# Replit workspace: extra git worktrees kept beside the checkout. Each is a
+# nested repository; if git is allowed to add one it is recorded as a bare
+# submodule link, which the workspace's automatic commits then do.
+/*-worktree/
+/.worktrees/

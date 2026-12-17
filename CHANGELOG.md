@@ -35,6 +35,9 @@ once, merge one before rebasing the next.
 
 ### Fixed
 
+- Git now ignores worktree folders at the repository root (`/*-worktree/`, `/.worktrees/`). In the Replit workspace an untracked worktree was being committed as a bare submodule link by the workspace's automatic commits.
+- `pnpm format:check` no longer fails in the Replit workspace: Prettier now ignores the workspace's local agent folders and git worktrees, which hold older copies of the repository.
+
 - Documentation no longer calls `artifacts/api-server` unused: the Replit deployment builds and runs it in production. README, `replit.md`, the delivery status page and the `.prettierignore` comment are corrected.
 
 - The four React hook dependency warnings in `app/src/App.tsx` are resolved without changing behaviour, and the lint step now allows no warnings.
