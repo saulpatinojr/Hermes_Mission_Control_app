@@ -445,18 +445,73 @@ served from.
 
 ## Configuration
 
-| Variable | Meaning |
-|---|---|
-| `BRIDGE_TOKEN` | Shared bridge token. Supplied to the process through the environment (the launcher reads it from the user environment); never committed. |
-| `BRIDGE_TAILNET_IP` | The host's tailnet address to bind in addition to loopback. When unset, the bridge binds loopback only. |
-| `BRIDGE_DB` | Full path to the kanban database. Defaults to `%LOCALAPPDATA%\hermes\kanban.db`; the override exists for testing against fixture databases. |
-| `BRIDGE_PAIRING_DB` | Optional path to an existing pairing store for `X-Device-Credential` auth and `/api/pairing/{claim,collect}`. Unset, absent, unreadable, or corrupt stores fail closed (`401`) without creating a file. |
-| `BRIDGE_HERMES_BIN` | Optional full path to the Hermes executable. Unset, the bridge uses the first `hermes` on `PATH`. A missing file, or a batch file on Windows, makes write routes answer with an error instead of running anything. |
-| `BRIDGE_ALLOWED_ORIGINS` | Optional comma-separated list of browser origins allowed to call the bridge. Unset, any origin is allowed (see **CORS**). |
-| `BRIDGE_EXTRA_ROOTS` | Extra allowed roots for the outputs content route (path-separator separated), beyond the kanban store's own workspace/log/attachment roots and each task's recorded workspace. Defaults to the agent work areas (the team tree under the user profile) when unset. The profile root itself is never a root, and the never-served set is still refused inside every root. |
+`settings.py` must be deployed beside `bridge.py` and `doctor.py`; both
+import it to resolve their settings. A bridge copied without it prints
+"Configuration error: settings.py must be deployed beside bridge.py." and
+exits with code 2 instead of starting.
 
-The bridge reads its port from `BRIDGE_PORT`. Non-numeric text silently
-falls back to 8791; use a whole number from 1 to 65535.
+The bridge and its read-only doctor use one JSON settings file. By default,
+the file is in the per-user home folder under
+`.config/mission-control-bridge/bridge.json`. Set `BRIDGE_CONFIG_FILE` to
+select a different file. If that setting is supplied, a missing or unreadable
+file is an error; the bridge does not fall back to another file.
+
+The file accepts only these settings:
+
+| Setting | Meaning |
+|---|---|
+| `database_path` | Kanban database file. A relative value is resolved from the settings file's folder. |
+| `port` | Whole number from 1 to 65535. |
+| `identity` | Optional `id`, `name`, and `role` text labels. These labels describe an environment; they do not prove identity or grant access. |
+| `extra_output_roots` | Optional list of extra output folders. Relative values are resolved from the settings file's folder. |
+
+For each setting, its environment variable takes precedence over the file:
+`BRIDGE_DB`, `BRIDGE_PORT`, `BRIDGE_ENV_ID`, `BRIDGE_ENV_NAME`,
+`BRIDGE_ENV_ROLE`, and `BRIDGE_EXTRA_ROOTS`. Blank database, port, and
+identity values act as unset values. An empty extra-roots value also acts as
+unset: without a settings file, the existing default agent work areas remain;
+with a settings file, its listed roots are used, or no extra roots are added
+when the list is omitted.
+
+Without a settings file, existing defaults and environment parsing remain in
+place. The Windows database default keeps the bridge's existing Hermes data
+layout; the default layout on macOS and Linux is unknown. Database discovery
+checks that the selected item exists, is a file, and can be opened read-only.
+Without a settings file, a non-numeric `BRIDGE_PORT` keeps the existing
+fallback to 8791 and the doctor flags it. With a settings file, an invalid
+non-empty port override is an explicit error.
+
+The settings file cannot contain a token, pairing-store location, pairing
+limits, extra bind address, push setting, or any other unsupported setting.
+Malformed JSON, unknown settings, wrong types, and invalid configured values
+stop bridge startup. The doctor reports the same configuration error. The
+bridge still binds to loopback and only adds an extra address supplied through
+`BRIDGE_TAILNET_IP`.
+
+These values remain environment-only: `BRIDGE_TOKEN`, `BRIDGE_PAIRING_DB`,
+`BRIDGE_TAILNET_IP`, `BRIDGE_LOG_ROOT`, `BRIDGE_WORKSPACES_ROOT`,
+`BRIDGE_ATTACH_ROOT`, `BRIDGE_PUSH_DB`, `BRIDGE_VAPID_PUBLIC_KEY`,
+`BRIDGE_SPINE_BUFFER`, `BRIDGE_SPINE_POLL_SECONDS`,
+`BRIDGE_SPINE_HEARTBEAT_SECONDS`, `BRIDGE_SPINE_MAX_STREAMS`,
+`BRIDGE_DEVICE_STREAM_RECHECK_SECONDS`, `BRIDGE_PAIRING_RATE_WINDOW_SECONDS`,
+`BRIDGE_PAIRING_RATE_PER_SOURCE`, `BRIDGE_PAIRING_RATE_GLOBAL`,
+`BRIDGE_PLUGINS_ROOT`, `BRIDGE_HERMES_BIN`, and `BRIDGE_ALLOWED_ORIGINS`.
+`BRIDGE_CONFIG_FILE` selects the settings file;
+`LOCALAPPDATA`, `USERPROFILE`, `HOME`, `HOMEDRIVE`, and `HOMEPATH` support
+per-user defaults. `PATH`, `PATHEXT`, and
+`NoDefaultCurrentDirectoryInExePath` support command lookup. These remain
+environment-only too.
+
+`BRIDGE_HERMES_BIN` is an optional full path to the Hermes executable. Unset,
+the bridge uses the first `hermes` on `PATH`. A missing file, or a batch file
+on Windows, makes write routes answer with an error instead of running
+anything. `BRIDGE_ALLOWED_ORIGINS` is an optional comma-separated list of
+browser origins allowed to call the bridge; unset, any origin is allowed (see
+**CORS**).
+
+The doctor reports the settings file path it used, or that none was found,
+and whether a pairing store is configured. It does not print credentials,
+hashes, or their lengths.
 
 ## Read-only setup check
 
@@ -493,9 +548,12 @@ contents, or identity values.
 
 ## Deployment & recovery
 
+- Files to copy to the host together: `bridge.py` and `settings.py` (both
+  required), `pairing.py` (needed for device-credential auth and pairing),
+  and `doctor.py` (the read-only setup check).
 - Started on the host machine by a launcher script (`run-bridge.ps1`),
-  which logs start/exit and the token length (never the token) to
-  `bridge-run.log` beside it.
+  which logs start and exit to `bridge-run.log` beside it. It logs nothing
+  about the token.
 - Remote access from the mobile client is via **Tailscale Serve**, which
   publishes an HTTPS endpoint on the host's tailnet forwarding to
   `127.0.0.1:8791`.

@@ -8,11 +8,16 @@ import os
 from pathlib import Path
 import shutil
 import sqlite3
+import stat
 import sys
+
+try:
+    from settings import SettingsError, resolve_settings
+except ImportError:
+    from .settings import SettingsError, resolve_settings
 
 
 MIN_PYTHON = (3, 8)
-DEFAULT_HOME = os.path.expandvars(r"%LOCALAPPDATA%\hermes")
 # Minimum columns used by bridge.py's SQL filters, ordering, and direct
 # required lookups. Optional SELECT * fields stay optional.
 REQUIRED_COLUMNS = {
@@ -38,20 +43,36 @@ def emit(label, state, message):
     print(f"{label}: {state} — {message}")
 
 
-def configured_db_path():
-    configured = os.environ.get("BRIDGE_DB", "").strip()
-    return configured or os.path.join(DEFAULT_HOME, "kanban.db")
+def configured_db_path(settings=None):
+    resolved = resolve_settings() if settings is None else settings
+    return resolved["database_path"]
 
 
-def check_database():
-    db_path = configured_db_path()
-    if not os.path.isfile(db_path):
+def check_database(settings=None, open_fn=open):
+    db_path = configured_db_path(settings)
+    try:
+        file_info = os.stat(db_path)
+    except (FileNotFoundError, NotADirectoryError):
         return False, (
-            "the configured board database file was not found; set BRIDGE_DB "
-            "to an existing board database."
+            "the board database was not found; check its configured location."
+        )
+    except PermissionError:
+        return False, (
+            "the board database could not be read; check file access."
+        )
+    except OSError:
+        return False, (
+            "the board database could not be checked; check file access."
+        )
+    if not stat.S_ISREG(file_info.st_mode):
+        return False, (
+            "the configured board database location is not a file; choose an "
+            "existing board database file."
         )
 
     try:
+        with open_fn(db_path, "rb"):
+            pass
         # Immutable read-only mode avoids locks and prevents WAL sidecar writes.
         uri = Path(db_path).resolve().as_uri() + "?mode=ro&immutable=1"
         connection = sqlite3.connect(uri, uri=True)
@@ -82,19 +103,18 @@ def check_database():
             connection.close()
     except (OSError, sqlite3.Error, ValueError):
         return False, (
-            "the board database could not be opened read-only; check BRIDGE_DB "
-            "and file access."
+            "the board database could not be opened read-only; check file access."
         )
 
     if missing_tables:
         return False, (
-            "a table the bridge needs is missing; point BRIDGE_DB to the "
-            "correct board database."
+            "a table the bridge needs is missing; choose the correct board "
+            "database."
         )
     if missing_columns:
         return False, (
-            "the board database is missing columns the bridge reads; point "
-            "BRIDGE_DB to the correct board database."
+            "the board database is missing columns the bridge reads; choose "
+            "the correct board database."
         )
     return True, (
         "the board database opens read-only and has the tables and columns "
@@ -102,36 +122,23 @@ def check_database():
     )
 
 
-def check_port_setting():
-    raw = os.environ.get("BRIDGE_PORT", "").strip()
-    if not raw:
-        return True, 8791, "the default port setting is valid."
-    try:
-        port = int(raw)
-    except ValueError:
-        return False, None, (
-            "use a whole number from 1 to 65535; non-numeric text silently "
-            "falls back to 8791."
-        )
-    if not 1 <= port <= 65535:
-        return False, None, (
-            "choose a whole number from 1 to 65535; an out-of-range value "
-            "may stop the bridge from starting."
-        )
-    return True, port, "the configured port is valid."
+def check_port_setting(settings=None):
+    resolved = resolve_settings() if settings is None else settings
+    if resolved["port_error"]:
+        return False, resolved["port"], resolved["port_error"]
+    if resolved["port_source"] == "default":
+        return True, resolved["port"], "the default port setting is valid."
+    return True, resolved["port"], "the configured port is valid."
 
 
-def check_extra_roots():
-    roots = [
-        root.strip()
-        for root in os.environ.get("BRIDGE_EXTRA_ROOTS", "").split(os.pathsep)
-        if root.strip()
-    ]
+def check_extra_roots(settings=None):
+    resolved = resolve_settings() if settings is None else settings
+    roots = resolved["extra_roots"]
     missing = [root for root in roots if not os.path.isdir(root)]
     if missing:
         return False, (
             "one or more optional folders are missing; create them or remove "
-            "their entries from BRIDGE_EXTRA_ROOTS."
+            "their entries from the configured extra folders."
         )
     if not roots:
         return True, "no optional folders are configured."
@@ -158,8 +165,25 @@ def check_local_health(port):
     return False
 
 
-def run(skip_port_check=False):
+def run(skip_port_check=False, settings=None, environ=None):
     required_failures = []
+    try:
+        if settings is None:
+            settings = resolve_settings(environ)
+    except SettingsError as exc:
+        emit("Configuration", "needs attention", str(exc))
+        return 1
+
+    if settings["config_present"]:
+        emit("Settings file", "OK", settings["config_path"])
+    else:
+        emit("Settings file", "OK", "none found.")
+    emit(
+        "Pairing storage",
+        "OK",
+        "configured." if settings["pairing_store_configured"]
+        else "not configured.",
+    )
 
     python_ok = sys.version_info >= MIN_PYTHON
     emit(
@@ -172,7 +196,7 @@ def run(skip_port_check=False):
     if not python_ok:
         required_failures.append("Python version")
 
-    database_ok, database_message = check_database()
+    database_ok, database_message = check_database(settings)
     emit(
         "Board database",
         "OK" if database_ok else "needs attention",
@@ -203,10 +227,7 @@ def run(skip_port_check=False):
     if not token_set:
         required_failures.append("Bridge access")
 
-    labels_set = all(
-        os.environ.get(name, "").strip()
-        for name in ("BRIDGE_ENV_ID", "BRIDGE_ENV_NAME", "BRIDGE_ENV_ROLE")
-    )
+    labels_set = all(settings["identity"].values())
     emit(
         "Environment labels",
         "OK" if labels_set else "needs attention (advisory)",
@@ -215,12 +236,12 @@ def run(skip_port_check=False):
         else "add all three labels before enabling controls.",
     )
 
-    port_ok, port, port_message = check_port_setting()
+    port_ok, port, port_message = check_port_setting(settings)
     emit("Bridge port", "OK" if port_ok else "needs attention", port_message)
     if not port_ok:
         required_failures.append("Bridge port")
 
-    roots_ok, roots_message = check_extra_roots()
+    roots_ok, roots_message = check_extra_roots(settings)
     emit(
         "Optional folders",
         "OK" if roots_ok else "needs attention (advisory)",
@@ -233,7 +254,7 @@ def run(skip_port_check=False):
             "OK",
             "skipped by request; no connection was attempted.",
         )
-    elif port is None:
+    elif not port_ok:
         emit(
             "Local health check",
             "needs attention (advisory)",
