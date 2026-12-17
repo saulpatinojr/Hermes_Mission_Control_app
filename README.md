@@ -33,8 +33,12 @@ source of truth.
   `.node-version` and the `packageManager` field of `package.json`.
 - A TestFlight release is a version tag (`ios-v<version>`) on a commit that
   is on `main`; see `ios/README.md`.
-- The web app is published from Replit and the bridge is copied to its host
-  by hand; neither is deployed by a workflow in this repository.
+- The web app is published from Replit, together with a small API server
+  (`artifacts/api-server`, a health route only) that the Replit deployment
+  builds and runs; see `.replit` and `artifacts/*/.replit-artifact/`. The
+  bridge is copied to its host by hand. Neither is deployed by a workflow in
+  this repository, so a change to `artifacts/api-server` or its dependencies
+  reaches production when the Replit workspace next syncs and republishes.
 - Licence: MIT (`LICENSE`). Security reports: `.github/SECURITY.md`.
 
 ## Repository standards
