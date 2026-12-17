@@ -109,8 +109,17 @@ struct SettingsView: View {
                             Label("Checking the connection…", systemImage: "hourglass")
                         }
 
+                        if let notice = state.bridgeProtocol?.notice {
+                            Label(notice, systemImage: "arrow.triangle.2.circlepath")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+
                         DisclosureGroup("Details") {
                             LabeledContent("Connection address", value: entry.bridgeUrl)
+                            if let protocolStatus = state.bridgeProtocol {
+                                LabeledContent("Connection software version", value: protocolStatus.versionLabel)
+                            }
                             if let identity = state.bridgeIdentity {
                                 LabeledContent("Agent connection identity", value: identity.name)
                                 LabeledContent("Identity ID", value: identity.id)

@@ -1,3 +1,4 @@
+import type { BridgeProtocolStatus } from './bridge-protocol';
 export type HermesRequestStatus =
   | 'triage'
   | 'todo'
@@ -190,6 +191,11 @@ export type HermesHealth = {
   checkedAt: string;
   detail: string;
   simulated: boolean;
+  /**
+   * How the connection's contract version compares with the one this app was
+   * built for. Absent for sample data and when the last check got no answer.
+   */
+  protocol?: BridgeProtocolStatus;
 };
 
 export interface HermesAdapter {

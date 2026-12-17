@@ -46,6 +46,9 @@ final class AppState: ObservableObject {
         }
     }
     @Published private(set) var bridgeIdentity: BridgeIdentity?
+    /// How the connection's contract version compares with this app's, from the
+    /// last answered health check; nil until one is answered for this connection.
+    @Published private(set) var bridgeProtocol: BridgeProtocolStatus?
     @Published private(set) var fetchedAt: String?
     @Published private(set) var statusDetail: String = "No tasks have loaded yet."
     @Published private(set) var isRefreshing = false
@@ -386,6 +389,7 @@ final class AppState: ObservableObject {
         clearScopedContent()
         identityState = .unverified
         bridgeIdentity = nil
+        bridgeProtocol = nil
         if let cached = store.loadCachedBoard(environmentId: id) {
             if requests != cached.requests { requests = cached.requests }
             fetchedAt = cached.fetchedAt
@@ -495,6 +499,7 @@ final class AppState: ObservableObject {
                 clearArgonReadData()
                 identityState = .unverified
                 bridgeIdentity = nil
+                bridgeProtocol = nil
                 connection = .offline
                 if !requests.isEmpty { requests = [] }
                 fetchedAt = nil
@@ -2122,6 +2127,7 @@ final class AppState: ObservableObject {
             connection = .simulated
             identityState = .unverified
             bridgeIdentity = nil
+            bridgeProtocol = nil
             fetchedAt = nil
             statusDetail = "Demo data — not your real board. No agent connection is contacted."
             return
@@ -2205,6 +2211,8 @@ final class AppState: ObservableObject {
     /// different one — that difference is exactly the mismatch state.
     private func applyHealth(_ health: BridgeHealth, to entry: EnvironmentEntry) {
         bridgeIdentity = health.identity
+        let protocolStatus = BridgeProtocolStatus.classify(reported: health.protocolVersion)
+        if bridgeProtocol != protocolStatus { bridgeProtocol = protocolStatus }
         identityState = classifyIdentity(recorded: entry.identity, reported: health.identity)
         if let reported = health.identity, entry.identity == nil,
            let index = registry.environments.firstIndex(where: { $0.id == entry.id }) {

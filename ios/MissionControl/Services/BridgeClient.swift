@@ -494,8 +494,10 @@ struct BridgeClient {
             identity = BridgeIdentity(id: id, name: name, role: environment["role"] as? String)
         }
 
-        return BridgeHealth(ok: ok, statusText: statusText, taskCounts: counts,
-                            identity: identity, checkedAt: Date())
+        var health = BridgeHealth(ok: ok, statusText: statusText, taskCounts: counts,
+                                  identity: identity, checkedAt: Date())
+        health.protocolVersion = BridgeProtocolStatus.reportedVersion(in: record)
+        return health
     }
 
     /// `GET /api/board` — authenticated with the `X-Bridge-Token` header.

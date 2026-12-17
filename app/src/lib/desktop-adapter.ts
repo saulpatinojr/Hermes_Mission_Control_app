@@ -20,6 +20,10 @@ import type {
 } from './hermes-types';
 import type { EnvironmentEntry } from './environments';
 import { classifyEnvironmentIdentity } from './environment-identity';
+import {
+  classifyBridgeProtocol,
+  reportedBridgeProtocol,
+} from './bridge-protocol';
 
 const DESKTOP_CONFIG_KEY = 'hermes.desktop.connection.v1';
 const DESKTOP_CACHE_KEY = 'hermes.desktop.board.v1';
@@ -985,6 +989,9 @@ export class DesktopAdapter implements HermesAdapter, DesktopWriteAdapter {
           ? `Connection check responded${statusText ? ` (${statusText})` : ''}.`
           : `Connection check reported ${statusText ?? 'unavailable'}.`,
         simulated: false,
+        // Only an answered check says anything about the version; a failed
+        // one (below) leaves it out rather than repeating an old answer.
+        protocol: classifyBridgeProtocol(reportedBridgeProtocol(payload)),
       };
     } catch (error) {
       this.recomputeIdentityState();
