@@ -1,0 +1,5 @@
+# Commits that only reformat code. GitHub's blame view skips them, and so
+# does local git after:  git config blame.ignoreRevsFile .git-blame-ignore-revs
+
+# Format the eight densely written app files with Prettier
+70989447b694176a27dabfc604d08200c02e9042

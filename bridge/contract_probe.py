@@ -506,6 +506,9 @@ status, headers, body = req("GET", "/api/health")
 data = json.loads(body) if body else {}
 check("health is public 200", status == 200, f"got {status}")
 check("health body ok + counts", data.get("ok") is True and isinstance(data.get("counts"), dict))
+check("health reports an integer protocol_version of at least 1",
+      type(data.get("protocol_version")) is int and data["protocol_version"] >= 1,
+      f"got {data.get('protocol_version')!r}")
 
 status, _, _ = req("GET", "/api/board")
 check("board anonymous is 401", status == 401, f"got {status}")
@@ -520,8 +523,10 @@ if FIXTURE_PROBE:
     query_path = query_token_path("/api/board", TOKEN, True)
     status, _, body = req("GET", query_path)
     data = json.loads(body) if body else {}
-    check("fixture board with encoded query token is 200",
-          status == 200 and isinstance(data.get("tasks"), list), f"got {status}")
+    # Header-only contract: a correct token placed in the URL must not
+    # authenticate, and the refusal must not hand back any board data.
+    check("fixture board with only a query token is 401",
+          status == 401 and "tasks" not in data, f"got {status}")
 else:
     print("SKIP  fixture-only query-token wire check")
 

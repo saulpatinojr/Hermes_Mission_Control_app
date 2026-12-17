@@ -23,21 +23,12 @@ updates:
         patterns:
           - "*"
 
-  # npm — pnpm workspace root (package.json, landed with the Replit link-up).
+  # npm — the pnpm workspace. One block at the root covers every package
+  # (app/, artifacts/*, lib/*, scripts): they share the root pnpm-lock.yaml,
+  # so a block for a sub-directory edits a manifest without the lockfile and
+  # fails the frozen install. Do not add per-package npm blocks.
   - package-ecosystem: "npm"
     directory: "/"
-    schedule:
-      interval: "weekly"
-      day: "monday"
-      time: "06:00"
-      timezone: "Etc/UTC"
-    open-pull-requests-limit: 5
-    labels:
-      - "dependencies"
-
-  # npm — the Mission Control app (app/package.json).
-  - package-ecosystem: "npm"
-    directory: "/app"
     schedule:
       interval: "weekly"
       day: "monday"

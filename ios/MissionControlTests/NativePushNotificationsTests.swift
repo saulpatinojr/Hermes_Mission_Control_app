@@ -4,7 +4,7 @@ import XCTest
 final class NativePushNotificationsTests: XCTestCase {
     func testPushSettingsDefaultToOffAndHideTaskNames() throws {
         let suiteName = UUID().uuidString
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        let defaults = InMemoryDefaults.isolated()
         defer { defaults.removePersistentDomain(forName: suiteName) }
         let store = NativePushPreferenceStore(defaults: defaults)
 
@@ -23,7 +23,7 @@ final class NativePushNotificationsTests: XCTestCase {
 
     func testConnectionSettingsSaveEachKindAndTaskNameChoice() throws {
         let suiteName = UUID().uuidString
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        let defaults = InMemoryDefaults.isolated()
         defer { defaults.removePersistentDomain(forName: suiteName) }
         let store = NativePushPreferenceStore(defaults: defaults)
         var settings = NativePushConnectionSettings()
