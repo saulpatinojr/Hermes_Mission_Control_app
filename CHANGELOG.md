@@ -13,6 +13,10 @@ once, merge one before rebasing the next.
 
 ### Added
 
+- `bridge/deploy-bridge.ps1`: one command on the host that checks the four bridge files and the `hermes` executable, backs up, copies, verifies, runs the doctor, and optionally restarts the bridge and replaces the shared token. `run-bridge.ps1` now runs the `bridge.py` beside it instead of a fixed path.
+
+- `.github/rulesets/`: the protection rules for `main` and for `ios-v*` release tags as importable files, with import steps. They take effect only once imported in the repository settings.
+
 - Bridge settings file (B1): the bridge and its doctor resolve the database path, port, identity labels and extra output folders from an optional JSON file (`~/.config/mission-control-bridge/bridge.json`, or `BRIDGE_CONFIG_FILE`), with environment variables taking precedence. The token, pairing store, bind address and push settings stay environment-only, and a malformed or unknown setting stops startup. `settings.py` must now be deployed beside `bridge.py`.
 
 - Web and native apps compare the bridge's `protocol_version` with the version they were built for on every health check, and show a plain-language notice when the bridge is older (or reports no version) or newer. They warn and keep working; nothing is blocked.
@@ -37,6 +41,7 @@ once, merge one before rebasing the next.
 
 ### Fixed
 
+- Web app display, found by walking every screen in a browser: the sidebar name no longer wraps mid-phrase; a task card inside an agent group on the Work board is drawn as one card; opening a screen from a link starts at the top instead of keeping the previous scroll position (Back and Forward still return to where you were); the Demo banner is opaque so text no longer shows through it.
 - Git now ignores worktree folders at the repository root (`/*-worktree/`, `/.worktrees/`). In the Replit workspace an untracked worktree was being committed as a bare submodule link by the workspace's automatic commits.
 - `pnpm format:check` no longer fails in the Replit workspace: Prettier now ignores the workspace's local agent folders and git worktrees, which hold older copies of the repository. Its tool caches (`.cache/`, `.config/`) are ignored as well.
 
