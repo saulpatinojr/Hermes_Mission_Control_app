@@ -161,8 +161,30 @@ Still open from that review:
   token if it was ever opened in a URL.
 - **Not started:** client checks of `protocol_version`, retiring the shared
   token, a cross-stack contract test covering bridge, web and native
-  together, and removal or quarantine of the unused Replit scaffold
-  (`artifacts/api-server`, `artifacts/mockup-sandbox`, `lib/db`, `lib/api-*`).
+  together, and a decision on the Replit-side packages (see the correction
+  below).
+
+**Correction, December 17, 2026.** Earlier versions of this page, and several
+pull request descriptions from December 16 and 17, called
+`artifacts/api-server`, `artifacts/mockup-sandbox`, `lib/db` and `lib/api-*`
+"unused Replit scaffold". That was inferred from the repository and was wrong
+for the API server. Checked against the Replit deployment on December 17:
+
+- The Replit app is published and live. Per `.replit` and
+  `artifacts/api-server/.replit-artifact/artifact.toml`, the deployment
+  builds and runs `artifacts/api-server` in production, and the live site
+  answers its `/api/healthz` route. **VERIFIED WORKING** as a deployed
+  service. It serves only that health route, and the Mission Control app does
+  not call it; board data still reaches the app only through the bridge.
+- `artifacts/mockup-sandbox` is a development-only Replit canvas with no
+  production service.
+- `lib/db` has an empty schema, which `scripts/post-merge.sh` still pushes on
+  every merge in the Replit workspace. `lib/api-*` are the generated clients;
+  the API server's health route is their only consumer.
+- The live build predates the December 16 and 17 changes on `main`: the
+  Replit workspace had not pulled them when checked. The API server's `pino`
+  10 and `pino-http` 11 update was built, started and health-checked locally
+  before merging, but has **not run on Replit**.
 
 ## Open items
 
@@ -172,7 +194,8 @@ Still open from that review:
 - **PARTIAL:** S1-08 repository hygiene — `LICENSE` (MIT) and the SECURITY.md
   contact (GitHub private vulnerability reporting, no email, no promised
   response time) are in place as of December 16, 2026; template leftovers
-  and the unused Replit scaffold remain. S1-03 local duplicate-decomposition safeguard is implemented and
+  remain. The Replit-side packages are not leftovers: the Replit deployment
+  runs the API server (see the December 17 correction above). S1-03 local duplicate-decomposition safeguard is implemented and
   replay-verified; the atomic claim and uniqueness constraint remain an
   upstream dispatcher fix.
 - **DEFERRED:** S1-02 service startup automation, at the project owner's word.

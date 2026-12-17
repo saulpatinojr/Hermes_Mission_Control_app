@@ -15,7 +15,7 @@ once, merge one before rebasing the next.
 
 - Web and native apps compare the bridge's `protocol_version` with the version they were built for on every health check, and show a plain-language notice when the bridge is older (or reports no version) or newer. They warn and keep working; nothing is blocked.
 
-- Prettier configuration (`.prettierrc.json`: single quotes, matching the existing code) with `pnpm format` and `pnpm format:check`; CI checks formatting. The Replit scaffold, generated code, Markdown and YAML are excluded in `.prettierignore`. The eight densely written app files (including `App.tsx`) were formatted in a follow-up, formatting only, and that commit is listed in `.git-blame-ignore-revs`.
+- Prettier configuration (`.prettierrc.json`: single quotes, matching the existing code) with `pnpm format` and `pnpm format:check`; CI checks formatting. The Replit-generated packages, Markdown and YAML are excluded in `.prettierignore`. The eight densely written app files (including `App.tsx`) were formatted in a follow-up, formatting only, and that commit is listed in `.git-blame-ignore-revs`.
 
 - Bridge: `/api/health` reports `protocol_version` (1) so clients can detect a bridge older or newer than the contract they were built for. Clients do not enforce it yet.
 - `LICENSE` (MIT, matching `package.json`). ESLint for the app (`pnpm lint`), run in CI.
@@ -27,13 +27,15 @@ once, merge one before rebasing the next.
 ### Changed
 
 - `orval` (API client generator) updated from 8.41 to 8.53, and the generated API clients regenerated with it (they had last been generated with orval 8.5.3). `codegen` now formats its own output with the repository's Prettier, and the generated code is covered by the format check.
-- Dependency updates that Dependabot proposed but could not land: `@radix-ui/react-context-menu`, `react-progress`, `react-scroll-area`, `react-slider`, `react-hook-form`, `framer-motion` 15, `date-fns` 4 (mockup sandbox), and `pino-http` 11 with `pino` 10 (API server scaffold). `react-resizable-panels` 4 is deliberately not taken and is ignored in `dependabot.yml`.
+- Dependency updates that Dependabot proposed but could not land: `@radix-ui/react-context-menu`, `react-progress`, `react-scroll-area`, `react-slider`, `react-hook-form`, `framer-motion` 15, `date-fns` 4 (mockup sandbox), and `pino-http` 11 with `pino` 10 (API server, which the Replit deployment runs). `react-resizable-panels` 4 is deliberately not taken and is ignored in `dependabot.yml`.
 - `.github/SECURITY.md` names GitHub private vulnerability reporting as the contact channel and states supported versions; README, `replit.md` and the delivery status page describe the native apps, the checks and the release flow as they are now.
 - iOS release flow: a TestFlight release now starts only from an `ios-v<version>` tag on a commit that is on `main`, checked by `ios/scripts/release-guard.sh`; the `release-testflight` branch no longer triggers anything. The upload job runs in the `testflight` environment, one at a time, and a new job records each release as a GitHub pre-release with version, build number and commit.
 - iOS CI determinism: `ios.yml` runs iPhone tests, iPad tests and the simulator builds as separate jobs; each test job waits for its simulator to finish booting and uploads the xcodebuild log and result bundle; XcodeGen is a pinned, checksum-verified release instead of the current Homebrew version; the failure-summary logic lives once in `ios/scripts/`. Unit tests use an in-memory `UserDefaults` instead of throwaway suites backed by the simulator's preferences service, which had stalled tests past their time allowance.
 - CI pipeline trust: actions in `ci.yml` and `ios.yml` pinned to commit SHAs; `ios.yml` gains read-only permissions, job timeouts and concurrency; CodeQL now analyses Python and JavaScript/TypeScript as well as workflow files; Dependabot npm updates run from the workspace root only; Node and pnpm versions pinned in `.node-version` and `packageManager`.
 
 ### Fixed
+
+- Documentation no longer calls `artifacts/api-server` unused: the Replit deployment builds and runs it in production. README, `replit.md`, the delivery status page and the `.prettierignore` comment are corrected.
 
 - The four React hook dependency warnings in `app/src/App.tsx` are resolved without changing behaviour, and the lint step now allows no warnings.
 
