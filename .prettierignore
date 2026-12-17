@@ -3,15 +3,16 @@ pnpm-lock.yaml
 dist/
 coverage/
 
-# Generated from the OpenAPI spec; regenerate, do not hand-format.
-lib/api-client-react/src/generated/
-lib/api-zod/src/generated/
-
 # Replit scaffold kept as it was generated (double quotes, its own layout).
-# It is not the product code; see replit.md.
-artifacts/
-lib/
-scripts/
+# It is not the product code; see replit.md. The leading slash matters: a
+# bare "lib/" also matches app/src/lib/, which is product code.
+/artifacts/
+/scripts/
+/lib/db/
+/lib/api-spec/
+/lib/api-client-react/src/custom-fetch.ts
+/lib/api-client-react/src/index.ts
+/lib/api-zod/src/index.ts
 
 # Prose and configuration have their own linters (markdownlint, yamllint)
 # with settings in this repository. Prettier would re-wrap tables and lists.
@@ -20,5 +21,5 @@ scripts/
 *.yaml
 
 # Not JavaScript.
-bridge/
-ios/
+/bridge/
+/ios/

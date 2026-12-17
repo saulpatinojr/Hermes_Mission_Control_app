@@ -24,7 +24,7 @@ once, merge one before rebasing the next.
 
 ### Changed
 
-- `orval` (API client generator) updated from 8.41 to 8.53. The generated clients were not regenerated; they were last generated with orval 8.5.3 and regenerating them is a separate change.
+- `orval` (API client generator) updated from 8.41 to 8.53, and the generated API clients regenerated with it (they had last been generated with orval 8.5.3). `codegen` now formats its own output with the repository's Prettier, and the generated code is covered by the format check.
 - Dependency updates that Dependabot proposed but could not land: `@radix-ui/react-context-menu`, `react-progress`, `react-scroll-area`, `react-slider`, `react-hook-form`, `framer-motion` 15, `date-fns` 4 (mockup sandbox), and `pino-http` 11 with `pino` 10 (API server scaffold). `react-resizable-panels` 4 is deliberately not taken and is ignored in `dependabot.yml`.
 - `.github/SECURITY.md` names GitHub private vulnerability reporting as the contact channel and states supported versions; README, `replit.md` and the delivery status page describe the native apps, the checks and the release flow as they are now.
 - iOS release flow: a TestFlight release now starts only from an `ios-v<version>` tag on a commit that is on `main`, checked by `ios/scripts/release-guard.sh`; the `release-testflight` branch no longer triggers anything. The upload job runs in the `testflight` environment, one at a time, and a new job records each release as a GitHub pre-release with version, build number and commit.
@@ -32,6 +32,8 @@ once, merge one before rebasing the next.
 - CI pipeline trust: actions in `ci.yml` and `ios.yml` pinned to commit SHAs; `ios.yml` gains read-only permissions, job timeouts and concurrency; CodeQL now analyses Python and JavaScript/TypeScript as well as workflow files; Dependabot npm updates run from the workspace root only; Node and pnpm versions pinned in `.node-version` and `packageManager`.
 
 ### Fixed
+
+- The Prettier ignore pattern `lib/` also matched `app/src/lib/`, leaving 21 product files out of the format check. Patterns are now anchored to the repository root and those files are formatted (formatting only; listed in `.git-blame-ignore-revs`).
 
 - Bridge pairing probe no longer fails at random: the test-only QR decoder adapter required exactly one detected candidate, and about 1 in 600 pairing codes makes the detector report a phantom candidate beside the real one. It now requires exactly one candidate that decodes.
 - `bridge/run-bridge.ps1` no longer shows as modified on a fresh clone (line endings normalized in the index).

@@ -7,32 +7,39 @@ function cursorStorageKey(scope: string): string {
   return `${SEEN_EVENT_CURSOR_KEY}:${scope}`;
 }
 
-export function deriveNotifications(events: HermesBoardEvent[]): HermesNotification[] {
+export function deriveNotifications(
+  events: HermesBoardEvent[],
+): HermesNotification[] {
   return events.flatMap((event) => {
     let notificationClass: HermesNotification['class'] | null = null;
 
     if (event.type === 'completed') {
       notificationClass = 'completed';
-    } else if (['gave_up', 'worker_lost', 'protocol_violation'].includes(event.type)) {
+    } else if (
+      ['gave_up', 'worker_lost', 'protocol_violation'].includes(event.type)
+    ) {
       notificationClass = 'failed';
     } else if (event.type === 'blocked') {
-      notificationClass = REVIEW_REQUIRED_PATTERN.test(event.message)
-        || REVIEW_REQUIRED_PATTERN.test(event.payloadText)
-        ? 'approval-required'
-        : 'blocked';
+      notificationClass =
+        REVIEW_REQUIRED_PATTERN.test(event.message) ||
+        REVIEW_REQUIRED_PATTERN.test(event.payloadText)
+          ? 'approval-required'
+          : 'blocked';
     }
 
     const eventId = Number(event.id);
     if (!notificationClass || !Number.isSafeInteger(eventId)) return [];
-    return [{
-      id: event.id,
-      eventId,
-      taskId: event.taskId,
-      taskTitle: event.taskTitle,
-      class: notificationClass,
-      message: event.message,
-      createdAt: event.createdAt,
-    }];
+    return [
+      {
+        id: event.id,
+        eventId,
+        taskId: event.taskId,
+        taskTitle: event.taskTitle,
+        class: notificationClass,
+        message: event.message,
+        createdAt: event.createdAt,
+      },
+    ];
   });
 }
 
@@ -57,7 +64,13 @@ export function writeSeenEventCursor(scope: string, eventId: number): void {
   }
 }
 
-export function countUnread(notifications: HermesNotification[], cursor: number | null): number {
+export function countUnread(
+  notifications: HermesNotification[],
+  cursor: number | null,
+): number {
   if (cursor === null) return 0;
-  return notifications.reduce((count, notification) => count + Number(notification.eventId > cursor), 0);
+  return notifications.reduce(
+    (count, notification) => count + Number(notification.eventId > cursor),
+    0,
+  );
 }

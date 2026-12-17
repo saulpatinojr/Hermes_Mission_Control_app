@@ -23,10 +23,7 @@
     },
     "example-harbor": {
       "primary": "harbor-guide",
-      "siblings": [
-        "tide-watcher",
-        "dock-keeper"
-      ]
+      "siblings": ["tide-watcher", "dock-keeper"]
     },
     "example-minimal": {
       "primary": null,

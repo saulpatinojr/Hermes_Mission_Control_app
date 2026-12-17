@@ -55,7 +55,10 @@ function storageOrNull(): Storage | null {
 
 function newEnvironmentId(): string {
   try {
-    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    if (
+      typeof crypto !== 'undefined' &&
+      typeof crypto.randomUUID === 'function'
+    ) {
       return crypto.randomUUID();
     }
   } catch {
@@ -67,11 +70,13 @@ function newEnvironmentId(): string {
 function isEnvironmentEntry(value: unknown): value is EnvironmentEntry {
   if (!value || typeof value !== 'object') return false;
   const entry = value as Partial<EnvironmentEntry>;
-  return typeof entry.id === 'string'
-    && typeof entry.name === 'string'
-    && entry.kind === 'bridge'
-    && typeof entry.bridgeUrl === 'string'
-    && typeof entry.token === 'string';
+  return (
+    typeof entry.id === 'string' &&
+    typeof entry.name === 'string' &&
+    entry.kind === 'bridge' &&
+    typeof entry.bridgeUrl === 'string' &&
+    typeof entry.token === 'string'
+  );
 }
 
 function parseRegistry(value: string | null): EnvironmentRegistry {
@@ -80,12 +85,14 @@ function parseRegistry(value: string | null): EnvironmentRegistry {
     const parsed: unknown = JSON.parse(value);
     if (!parsed || typeof parsed !== 'object') return emptyRegistry();
     const candidate = parsed as Partial<EnvironmentRegistry>;
-    if (candidate.version !== 1 || !Array.isArray(candidate.environments)) return emptyRegistry();
+    if (candidate.version !== 1 || !Array.isArray(candidate.environments))
+      return emptyRegistry();
     const environments = candidate.environments.filter(isEnvironmentEntry);
-    const activeId = typeof candidate.activeId === 'string'
-      && environments.some((entry) => entry.id === candidate.activeId)
-      ? candidate.activeId
-      : null;
+    const activeId =
+      typeof candidate.activeId === 'string' &&
+      environments.some((entry) => entry.id === candidate.activeId)
+        ? candidate.activeId
+        : null;
     return { version: 1, activeId, environments };
   } catch {
     return emptyRegistry();
@@ -104,13 +111,19 @@ function legacyBoardCacheKey(bridgeUrl: string): string | null {
   }
 }
 
-function parseLegacyConnection(value: string | null): { bridgeUrl: string; token: string } | null {
+function parseLegacyConnection(
+  value: string | null,
+): { bridgeUrl: string; token: string } | null {
   if (value === null) return null;
   try {
     const parsed: unknown = JSON.parse(value);
     if (!parsed || typeof parsed !== 'object') return null;
     const connection = parsed as { bridgeUrl?: unknown; token?: unknown };
-    if (typeof connection.bridgeUrl !== 'string' || !connection.bridgeUrl.trim()) return null;
+    if (
+      typeof connection.bridgeUrl !== 'string' ||
+      !connection.bridgeUrl.trim()
+    )
+      return null;
     return {
       bridgeUrl: connection.bridgeUrl,
       token: typeof connection.token === 'string' ? connection.token : '',
@@ -146,7 +159,8 @@ export function migrateLegacyConnectionIfNeeded(): EnvironmentRegistry {
     registry.environments.push(entry);
 
     const oldCursor = storage.getItem(LEGACY_CURSOR_KEY);
-    if (oldCursor !== null) storage.setItem(`${NOTIFICATION_CURSOR_PREFIX}${id}`, oldCursor);
+    if (oldCursor !== null)
+      storage.setItem(`${NOTIFICATION_CURSOR_PREFIX}${id}`, oldCursor);
 
     const oldCacheKey = legacyBoardCacheKey(legacy.bridgeUrl);
     const oldCache = oldCacheKey ? storage.getItem(oldCacheKey) : null;
@@ -165,11 +179,16 @@ export function loadEnvironmentRegistry(): EnvironmentRegistry {
 
 export function saveEnvironmentRegistry(registry: EnvironmentRegistry): void {
   const storage = storageOrNull();
-  if (!storage) throw new Error('This device can’t save the connection settings.');
+  if (!storage)
+    throw new Error('This device can’t save the connection settings.');
 
   const registryAlreadyExisted = storage.getItem(REGISTRY_KEY) !== null;
   storage.setItem(REGISTRY_KEY, JSON.stringify(registry));
-  if (!registryAlreadyExisted || storage.getItem(LEGACY_CONNECTION_KEY) === null) return;
+  if (
+    !registryAlreadyExisted ||
+    storage.getItem(LEGACY_CONNECTION_KEY) === null
+  )
+    return;
 
   const legacy = parseLegacyConnection(storage.getItem(LEGACY_CONNECTION_KEY));
   if (legacy) {
@@ -202,8 +221,9 @@ export function updateEnvironment(
   let bridgeChanged = false;
   const environments = registry.environments.map((entry) => {
     if (entry.id !== id) return entry;
-    bridgeChanged = (patch.bridgeUrl !== undefined && patch.bridgeUrl !== entry.bridgeUrl)
-      || (patch.token !== undefined && patch.token !== entry.token);
+    bridgeChanged =
+      (patch.bridgeUrl !== undefined && patch.bridgeUrl !== entry.bridgeUrl) ||
+      (patch.token !== undefined && patch.token !== entry.token);
     const updated: EnvironmentEntry = {
       ...entry,
       ...(patch.name === undefined ? {} : { name: patch.name }),
@@ -223,7 +243,10 @@ export function updateEnvironment(
   return { ...registry, environments };
 }
 
-export function removeEnvironment(registry: EnvironmentRegistry, id: string): EnvironmentRegistry {
+export function removeEnvironment(
+  registry: EnvironmentRegistry,
+  id: string,
+): EnvironmentRegistry {
   clearDesktopBoardCache(id);
   storageOrNull()?.removeItem(`${NOTIFICATION_CURSOR_PREFIX}${id}`);
   return {
@@ -233,10 +256,15 @@ export function removeEnvironment(registry: EnvironmentRegistry, id: string): En
   };
 }
 
-export function setActiveEnvironment(registry: EnvironmentRegistry, idOrNull: string | null): EnvironmentRegistry {
-  const activeId = idOrNull === null || registry.environments.some((entry) => entry.id === idOrNull)
-    ? idOrNull
-    : null;
+export function setActiveEnvironment(
+  registry: EnvironmentRegistry,
+  idOrNull: string | null,
+): EnvironmentRegistry {
+  const activeId =
+    idOrNull === null ||
+    registry.environments.some((entry) => entry.id === idOrNull)
+      ? idOrNull
+      : null;
   return { ...registry, activeId };
 }
 
