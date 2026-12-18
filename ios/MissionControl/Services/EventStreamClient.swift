@@ -339,19 +339,12 @@ enum EventStreamRequestBuilder {
         baseURLString: String,
         token: String,
         cursor: EventStreamCursor?,
-        authHeaderName: String = "X-Bridge-Token"
+        authKind: BridgeAuthKind = .legacy
     ) throws -> URLRequest {
         let normalized = try normalizeBridgeURL(baseURLString)
         let cleanToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard authHeaderName == "X-Bridge-Token"
-                || authHeaderName == "X-Device-Credential" else {
-            throw BridgeError.invalidRequest("A valid connection method is required.")
-        }
         guard !cleanToken.isEmpty else {
-            let message = authHeaderName == "X-Device-Credential"
-                ? "Saved phone access is unavailable."
-                : "A bridge token is required for live updates."
-            throw BridgeError.invalidRequest(message)
+            throw BridgeError.invalidRequest("A bridge token is required for live updates.")
         }
         guard var components = URLComponents(string: normalized) else {
             throw BridgeError.invalidURL("Bridge URL could not be parsed.")
@@ -370,7 +363,7 @@ enum EventStreamRequestBuilder {
         request.httpMethod = "GET"
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
-        request.setValue(cleanToken, forHTTPHeaderField: authHeaderName)
+        request.setValue(cleanToken, forHTTPHeaderField: authKind.headerField)
         request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         request.timeoutInterval = 45
         if let cursor {
@@ -468,7 +461,23 @@ final class URLSessionEventStreamTransport: EventStreamTransport {
     }
 
     func open(_ request: URLRequest) async throws -> EventStreamTransportResponse {
-        let (bytes, response) = try await session.bytes(for: request)
+        // An approved device's stream never follows a redirect and
+        // must be answered by exactly the address that was asked, so
+        // its issued secret cannot be carried elsewhere. Original
+        // connections are opened as before.
+        let bytes: URLSession.AsyncBytes
+        let response: URLResponse
+        if RedirectGuard.refusesRedirects(for: request) {
+            (bytes, response) = try await session.bytes(
+                for: request, delegate: RedirectGuard.delegate)
+            guard RedirectGuard.finalURLMatches(
+                requested: request.url, final: response.url) else {
+                throw BridgeError.malformed(
+                    "The connection answered from a different address, so its answer was not used.")
+            }
+        } else {
+            (bytes, response) = try await session.bytes(for: request)
+        }
         guard let http = response as? HTTPURLResponse else {
             throw BridgeError.malformed("Live update response was not an HTTP response.")
         }

@@ -152,7 +152,7 @@ final class NativeLocalFeaturesTests: XCTestCase {
 
     private func isolatedStore() throws -> (NativeLocalFeatureStore, UserDefaults, String) {
         let suiteName = "NativeLocalFeaturesTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        let defaults = InMemoryDefaults.isolated()
         defaults.removePersistentDomain(forName: suiteName)
         return (NativeLocalFeatureStore(defaults: defaults), defaults, suiteName)
     }

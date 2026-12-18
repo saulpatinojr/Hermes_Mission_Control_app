@@ -52,75 +52,114 @@ export function feedStatusLabel(status: string): string {
 
 export function runStatusLabel(status: string): string {
   switch (status) {
-    case 'queued': return 'Waiting';
-    case 'running': return 'Working';
-    case 'succeeded': return 'Finished';
-    case 'failed': return 'Failed';
-    case 'cancelled': return 'Stopped';
-    default: return 'Status unavailable';
+    case 'queued':
+      return 'Waiting';
+    case 'running':
+      return 'Working';
+    case 'succeeded':
+      return 'Finished';
+    case 'failed':
+      return 'Failed';
+    case 'cancelled':
+      return 'Stopped';
+    default:
+      return 'Status unavailable';
   }
 }
 
 export function documentStatusLabel(status: string): string {
   switch (status) {
-    case 'draft': return 'Draft';
-    case 'ready': return 'Ready';
-    case 'approved': return 'Approved';
-    default: return 'Status unavailable';
+    case 'draft':
+      return 'Draft';
+    case 'ready':
+      return 'Ready';
+    case 'approved':
+      return 'Approved';
+    default:
+      return 'Status unavailable';
   }
 }
 
 export function notificationTypeLabel(type: string): string {
   switch (type) {
-    case 'completed': return 'Finished';
-    case 'failed': return 'Work failed';
-    case 'blocked': return 'Stuck';
-    case 'approval-required': return 'Needs your review';
-    default: return 'Work update';
+    case 'completed':
+      return 'Finished';
+    case 'failed':
+      return 'Work failed';
+    case 'blocked':
+      return 'Stuck';
+    case 'approval-required':
+      return 'Needs your review';
+    default:
+      return 'Work update';
   }
 }
 
 export function agentAvailabilityLabel(status: string): string {
   switch (status) {
-    case 'available': return 'Available';
-    case 'busy': return 'Working';
-    case 'offline': return 'Unavailable';
-    default: return 'Status unavailable';
+    case 'available':
+      return 'Available';
+    case 'busy':
+      return 'Working';
+    case 'offline':
+      return 'Unavailable';
+    default:
+      return 'Status unavailable';
   }
 }
 
 export function agentStateLabel(state: string | null | undefined): string {
   switch (state) {
-    case 'working': return 'Working';
-    case 'blocked': return 'Blocked';
-    case 'idle': return 'Idle';
-    default: return 'Not reported';
+    case 'working':
+      return 'Working';
+    case 'blocked':
+      return 'Blocked';
+    case 'idle':
+      return 'Idle';
+    default:
+      return 'Not reported';
   }
 }
 
 export function activityTypeLabel(type: string): string {
-  const normalized = type.trim().toLocaleLowerCase().replace(/[\s.-]+/g, '_');
+  const normalized = type
+    .trim()
+    .toLocaleLowerCase()
+    .replace(/[\s.-]+/g, '_');
   switch (normalized) {
-    case 'task_created': return 'Task created';
-    case 'task_updated': return 'Task updated';
-    case 'task_assigned': return 'Agent assigned';
-    case 'task_blocked': return 'Task marked stuck';
-    case 'task_unblocked': return 'Task marked ready';
-    case 'task_completed': return 'Task finished';
-    case 'task_archived': return 'Task put away';
-    case 'comment_created': return 'Comment added';
-    case 'run_started': return 'Work started';
+    case 'task_created':
+      return 'Task created';
+    case 'task_updated':
+      return 'Task updated';
+    case 'task_assigned':
+      return 'Agent assigned';
+    case 'task_blocked':
+      return 'Task marked stuck';
+    case 'task_unblocked':
+      return 'Task marked ready';
+    case 'task_completed':
+      return 'Task finished';
+    case 'task_archived':
+      return 'Task put away';
+    case 'comment_created':
+      return 'Comment added';
+    case 'run_started':
+      return 'Work started';
     case 'run_completed':
-    case 'run_succeeded': return 'Work finished';
-    case 'run_failed': return 'Work failed';
-    default: return 'Activity update';
+    case 'run_succeeded':
+      return 'Work finished';
+    case 'run_failed':
+      return 'Work failed';
+    default:
+      return 'Activity update';
   }
 }
 
 export function cleanDocumentFilename(filename: string): string {
   const leaf = filename.split(/[\\/]/).filter(Boolean).at(-1) ?? '';
   const extensionIndex = leaf.lastIndexOf('.');
-  const withoutExtension = extensionIndex > 0 ? leaf.slice(0, extensionIndex) : leaf;
+  const withoutExtension =
+    extensionIndex > 0 ? leaf.slice(0, extensionIndex) : leaf;
   const words = withoutExtension
     .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
     .replace(/[_\-.]+/g, ' ')
@@ -163,48 +202,61 @@ export function derivePlainDocumentSummary(input: {
   const firstParagraph = firstMeaningfulParagraph(input.content);
   const taskStatus = input.taskStatus?.trim().toLocaleLowerCase();
   const statusLabel = taskStatus ? taskStatusLabel(taskStatus) : null;
-  const taskNeed = taskStatus === 'review'
-    ? 'The task is waiting for review.'
-    : taskStatus === 'blocked'
-      ? 'The task is stuck; the available details don’t say whether you need to act.'
-      : statusLabel
-        ? `The task is marked ${statusLabel}; its status doesn’t say whether you need to act.`
-        : null;
+  const taskNeed =
+    taskStatus === 'review'
+      ? 'The task is waiting for review.'
+      : taskStatus === 'blocked'
+        ? 'The task is stuck; the available details don’t say whether you need to act.'
+        : statusLabel
+          ? `The task is marked ${statusLabel}; its status doesn’t say whether you need to act.`
+          : null;
   const needsYou = parsed.plainSummary?.needsYou;
 
   return {
-    whatThisIs: parsed.plainSummary?.whatThisIs
-      ?? (parsed.titleHeading
+    whatThisIs:
+      parsed.plainSummary?.whatThisIs ??
+      (parsed.titleHeading
         ? `A document titled “${parsed.titleHeading}”.`
         : input.taskTitle?.trim()
           ? `A document for “${input.taskTitle.trim()}”.`
           : title !== 'Untitled document'
             ? `The file is titled “${title}”.`
             : 'The available details don’t say what this document is about.'),
-    whatIDid: parsed.plainSummary?.whatIDid
-      ?? (input.agentName?.trim()
+    whatIDid:
+      parsed.plainSummary?.whatIDid ??
+      (input.agentName?.trim()
         ? `The document was created by ${input.agentName.trim()}.`
         : 'The available details don’t say who created this document.'),
-    whatItMeans: parsed.plainSummary?.whatItMeans
-      ?? (firstParagraph
+    whatItMeans:
+      parsed.plainSummary?.whatItMeans ??
+      (firstParagraph
         ? `The document says: ${firstParagraph}`
         : 'The available document text doesn’t explain what this means.'),
     needsYou: taskNeed
       ? `${taskNeed}${needsYou ? ` Document summary: ${needsYou}` : ''}`
-      : needsYou ?? 'The available details don’t say whether you need to act.',
+      : (needsYou ??
+        'The available details don’t say whether you need to act.'),
   };
 }
 
-export function parseDocumentText(source: string | null | undefined): ParsedDocumentText {
+export function parseDocumentText(
+  source: string | null | undefined,
+): ParsedDocumentText {
   if (!source?.trim()) {
-    return { titleHeading: null, hasPlainSummaryHeader: false, plainSummary: null };
+    return {
+      titleHeading: null,
+      hasPlainSummaryHeader: false,
+      plainSummary: null,
+    };
   }
 
   const lines = source.slice(0, 65_536).replace(/\r\n?/g, '\n').split('\n');
   const firstContent = lines.findIndex((line) => line.trim());
   let frontMatterEnd = -1;
   if (firstContent >= 0 && lines[firstContent]!.trim() === '---') {
-    frontMatterEnd = lines.findIndex((line, index) => index > firstContent && line.trim() === '---');
+    frontMatterEnd = lines.findIndex(
+      (line, index) => index > firstContent && line.trim() === '---',
+    );
   }
 
   let titleHeading: string | null = null;
@@ -245,7 +297,8 @@ export function parseDocumentText(source: string | null | undefined): ParsedDocu
       ? line.replace(/^\*\*|\*\*:?$/g, '').trim()
       : null;
     const plainHeader = /^in plain terms:?$/i.test(cleanMarkdownText(line));
-    const label = heading ?? boldLabel ?? (plainHeader ? 'In plain terms' : null);
+    const label =
+      heading ?? boldLabel ?? (plainHeader ? 'In plain terms' : null);
     if (label && isPlainSummaryHeader(label)) {
       saveField();
       currentField = null;
@@ -271,7 +324,9 @@ export function parseDocumentText(source: string | null | undefined): ParsedDocu
     }
 
     if (inPlainSummary) {
-      const inline = cleanMarkdownText(line).match(/^(What this is|What I did|What the agent did|What it means|Needs you\??)\s*:\s*(.*)$/i);
+      const inline = cleanMarkdownText(line).match(
+        /^(What this is|What I did|What the agent did|What it means|Needs you\??)\s*:\s*(.*)$/i,
+      );
       if (inline) {
         const field = summaryField(inline[1]!);
         if (field) setField(field, inline[2] ?? '');
@@ -286,7 +341,9 @@ export function parseDocumentText(source: string | null | undefined): ParsedDocu
   return { titleHeading, hasPlainSummaryHeader, plainSummary };
 }
 
-function firstMeaningfulParagraph(source: string | null | undefined): string | null {
+function firstMeaningfulParagraph(
+  source: string | null | undefined,
+): string | null {
   if (!source?.trim()) return null;
   const lines = source.slice(0, 65_536).replace(/\r\n?/g, '\n').split('\n');
   let inCodeFence = false;
@@ -323,7 +380,11 @@ function firstMeaningfulParagraph(source: string | null | undefined): string | n
       continue;
     }
     const heading = line.match(/^#{1,6}\s+(.+?)\s*#*$/)?.[1]?.trim();
-    const label = heading ?? (/^\*\*[^*]+\*\*:?$/.test(line) ? line.replace(/^\*\*|\*\*:?$/g, '').trim() : null);
+    const label =
+      heading ??
+      (/^\*\*[^*]+\*\*:?$/.test(line)
+        ? line.replace(/^\*\*|\*\*:?$/g, '').trim()
+        : null);
     const plainHeader = /^in plain terms:?$/i.test(cleanMarkdownText(line));
     if (plainHeader || (label && isPlainSummaryHeader(label))) {
       inPlainSummary = true;
@@ -333,7 +394,9 @@ function firstMeaningfulParagraph(source: string | null | undefined): string | n
     }
     if (inPlainSummary) {
       const fieldHeading = heading && summaryField(heading);
-      const inlineField = cleanMarkdownText(line).match(/^(What this is|What I did|What the agent did|What it means|Needs you\??)\s*:/i);
+      const inlineField = cleanMarkdownText(line).match(
+        /^(What this is|What I did|What the agent did|What it means|Needs you\??)\s*:/i,
+      );
       if (fieldHeading || inlineField) continue;
       if (heading) {
         inPlainSummary = false;
@@ -357,25 +420,34 @@ function firstMeaningfulParagraph(source: string | null | undefined): string | n
 function summaryField(label: string): keyof PlainDocumentSummary | null {
   const normalized = label.replace(/[?:]/g, '').trim().toLocaleLowerCase();
   switch (normalized) {
-    case 'what this is': return 'whatThisIs';
+    case 'what this is':
+      return 'whatThisIs';
     case 'what i did':
-    case 'what the agent did': return 'whatIDid';
-    case 'what it means': return 'whatItMeans';
-    case 'needs you': return 'needsYou';
-    default: return null;
+    case 'what the agent did':
+      return 'whatIDid';
+    case 'what it means':
+      return 'whatItMeans';
+    case 'needs you':
+      return 'needsYou';
+    default:
+      return null;
   }
 }
 
 function isPlainSummaryHeader(label: string): boolean {
-  return label.replace(/[*_:]/g, '').trim().toLocaleLowerCase() === 'in plain terms';
+  return (
+    label.replace(/[*_:]/g, '').trim().toLocaleLowerCase() === 'in plain terms'
+  );
 }
 
 function isGenericDocumentHeading(label: string): boolean {
   const normalized = label.trim().toLocaleLowerCase();
-  return normalized === 'in plain terms'
-    || normalized === 'full document'
-    || normalized === 'details'
-    || summaryField(label) !== null;
+  return (
+    normalized === 'in plain terms' ||
+    normalized === 'full document' ||
+    normalized === 'details' ||
+    summaryField(label) !== null
+  );
 }
 
 function cleanMarkdownText(value: string): string {

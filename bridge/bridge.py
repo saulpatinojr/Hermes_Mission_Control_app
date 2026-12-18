@@ -1,9 +1,27 @@
-import base64, binascii, hashlib, json, os, re, sqlite3, subprocess, threading, time
+import base64, binascii, hashlib, json, os, re, shutil, sqlite3, subprocess, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, unquote
 
-HOME = os.path.expandvars(r"%LOCALAPPDATA%\hermes")
-DB = os.environ.get("BRIDGE_DB", "").strip() or os.path.join(HOME, "kanban.db")
+try:
+    from settings import SettingsError, resolve_settings
+except ImportError:
+    try:
+        from .settings import SettingsError, resolve_settings
+    except ImportError:
+        # The bridge is copied to its host by hand. Say what is missing in
+        # plain words instead of ending in an import traceback.
+        print("Configuration error: settings.py must be deployed beside "
+              "bridge.py.", file=sys.stderr, flush=True)
+        raise SystemExit(2)
+
+try:
+    SETTINGS = resolve_settings()
+except SettingsError as exc:
+    print("Configuration error: {}".format(exc), file=sys.stderr, flush=True)
+    raise SystemExit(2)
+
+HOME = SETTINGS["home"]
+DB = SETTINGS["database_path"]
 TOKEN = os.environ.get("BRIDGE_TOKEN", "")
 PAIRING_DB = os.environ.get("BRIDGE_PAIRING_DB", "").strip()
 try:
@@ -16,51 +34,46 @@ except ImportError:
 # 1 MiB leaves ample room for long task/comment text and JSON overhead while
 # keeping ordinary write requests far below an unbounded read.
 MAX_JSON_BODY_BYTES = 1_048_576
-try:
-    PORT = int(os.environ.get("BRIDGE_PORT", "").strip() or 8791)
-except ValueError:
-    PORT = 8791
+PORT = SETTINGS["port"]
 STATUS_ORDER = ["triage", "todo", "ready", "running", "blocked", "review", "done", "archived"]
 
 # ---------------------------------------------------------------- Phase 4
 # Environment identity (deliverable 19 SS3.6): operator-set labels from
-# the bridge host's environment, served additively in /api/health and
+# the environment or settings file, served additively in /api/health and
 # shown on the built-in board page so the app can verify it is talking
 # to the environment the user selected. All three variables are
 # optional; when none is set the bridge reports NO identity — absence
 # is honest, never a fabricated default. Labels only: names and roles
 # are operator-chosen, not secrets, and nothing else about the host's
 # configuration is exposed.
-from html import escape as _html_escape
 
-ENV_ID = os.environ.get("BRIDGE_ENV_ID", "").strip()
-ENV_NAME = os.environ.get("BRIDGE_ENV_NAME", "").strip()
-ENV_ROLE = os.environ.get("BRIDGE_ENV_ROLE", "").strip()
+ENV_ID = SETTINGS["identity"]["id"]
+ENV_NAME = SETTINGS["identity"]["name"]
+ENV_ROLE = SETTINGS["identity"]["role"]
 
 def environment_identity():
     if not (ENV_ID or ENV_NAME or ENV_ROLE):
         return None
     return {"id": ENV_ID, "name": ENV_NAME, "role": ENV_ROLE}
 
+# The contract version this bridge speaks, served in /api/health so a
+# client can tell, before it authenticates, whether the bridge it reached
+# is older or newer than the one it was built for. It is a single integer:
+# raise it by one whenever a change would break a client written for the
+# previous value (a route or field removed, an auth form dropped, a meaning
+# changed). Additive changes do not raise it. Version 1 is the header-only
+# contract: no token in any URL and no HTML page.
+PROTOCOL_VERSION = 1
+
 def health_payload(counts):
     payload = {"ok": True, "service": "mission-control-bridge",
+               "protocol_version": PROTOCOL_VERSION,
                "counts": counts}
     ident = environment_identity()
     if ident is not None:
         payload["environment"] = ident
     return payload
 
-def env_label_html():
-    """The board page's identity label (name + role), or "" when the
-    bridge carries no identity — the page then reads exactly as it
-    did before Phase 4."""
-    ident = environment_identity()
-    if ident is None:
-        return ""
-    label = _html_escape(ident["name"] or ident["id"])
-    if ident["role"]:
-        label += f" ({_html_escape(ident['role'])})"
-    return f" &middot; {label}"
 
 def board():
     con = sqlite3.connect(f"file:{DB}?mode=ro", uri=True)
@@ -136,34 +149,16 @@ def task_comments(task_id):
 # File access is driven entirely by store records: a request names an
 # output id, never a filesystem location, and the id resolves
 # server-side to the path the store recorded for that task (design
-# SS2 rule 1). Roots are env-overridable for fixture testing; the
-# defaults are the kanban store's own directories plus the agent
-# work areas in AGENT_ROOTS (deliverable 18 SS2, as widened Dec 9,
-# 2026).
+# SS2 rule 1). The default roots are the kanban store's own directories;
+# optional agent work areas are resolved from the environment or the
+# settings file.
 
-LOG_ROOT = os.environ.get("BRIDGE_LOG_ROOT", "").strip() or os.path.join(HOME, "kanban", "logs")
-WORKSPACES_ROOT = os.environ.get("BRIDGE_WORKSPACES_ROOT", "").strip() or os.path.join(HOME, "kanban", "workspaces")
-ATTACH_ROOT = os.environ.get("BRIDGE_ATTACH_ROOT", "").strip() or os.path.join(HOME, "kanban", "attachments")
-
-USER_HOME = os.path.expandvars(r"%USERPROFILE%")
-
-def _default_agent_roots():
-    """Agent work areas outside the kanban store's own directories:
-    the team tree that holds agent workspaces and the evidence
-    folders agents record outputs into (deliverable 18 SS2, root set
-    widened by the project owner's Dec 9, 2026 decision after the
-    first live census showed recorded artifacts concentrated there).
-    Deliberately NOT the profile root itself — files recorded
-    directly in the profile root stay list-only — and NOT any
-    credential/config/vault tree: confinement stays a real boundary,
-    and the never-served set is still checked after it."""
-    cands = [os.path.join(USER_HOME, "Hermes-Team")]
-    return [c for c in cands if os.path.isdir(c)]
-
-AGENT_ROOTS = [r for r in
-               os.environ.get("BRIDGE_EXTRA_ROOTS", "").split(os.pathsep)
-               if r.strip()] or _default_agent_roots()
-CONTENT_ROOTS = [WORKSPACES_ROOT, LOG_ROOT, ATTACH_ROOT] + AGENT_ROOTS
+LOG_ROOT = SETTINGS["log_root"]
+WORKSPACES_ROOT = SETTINGS["workspaces_root"]
+ATTACH_ROOT = SETTINGS["attachment_root"]
+USER_HOME = SETTINGS["profile_home"]
+AGENT_ROOTS = SETTINGS["extra_roots"]
+CONTENT_ROOTS = SETTINGS["content_roots"]
 PREVIEW_CAP = 64 * 1024
 CONTENT_CAP = 1024 * 1024
 
@@ -821,20 +816,8 @@ def run_idempotent_dispatch(key):
         finally:
             con.close()
 
-    try:
-        result = subprocess.run(
-            "hermes kanban dispatch", shell=True, capture_output=True,
-            text=True, timeout=90)
-        response_status = 200
-        response = {
-            "ok": result.returncode == 0,
-            "output": (result.stdout or result.stderr or "")[-400:],
-            "idempotent_replay": False,
-        }
-    except Exception as error:
-        response_status = 500
-        response = {"ok": False, "error": str(error),
-                    "idempotent_replay": False}
+    response_status, response = run_dispatch()
+    response["idempotent_replay"] = False
 
     with _dispatch_idempotency_lock:
         con = _dispatch_state_con()
@@ -895,15 +878,59 @@ def validate_subscription(body):
             " at least 16 bytes"
     return endpoint, keys["p256dh"], keys["auth"], None
 
+def hermes_command():
+    """Resolve the Hermes CLI to one absolute path: (path, None), or
+    (None, reason) when it cannot be run safely.
+
+    The bridge never hands a command line to a shell. It finds the
+    executable once per call (`BRIDGE_HERMES_BIN` if set, otherwise the
+    first `hermes` on PATH) and starts that file directly with an argument
+    list. On Windows a batch file is refused: Windows runs `.cmd` and
+    `.bat` files through the command interpreter even without a shell, and
+    that interpreter would re-read task titles and comment text as command
+    syntax."""
+    configured = os.environ.get("BRIDGE_HERMES_BIN", "").strip()
+    found = configured or shutil.which("hermes")
+    if not found:
+        return None, "the hermes command was not found on this host"
+    path = os.path.abspath(found)
+    if not os.path.isfile(path):
+        return None, "the configured hermes command is not a file"
+    if os.name == "nt" and path.lower().endswith((".cmd", ".bat")):
+        return None, ("the hermes command is a batch file, which cannot be"
+                      " run safely; set BRIDGE_HERMES_BIN to the executable")
+    return path, None
+
 def run_kanban(args, timeout=90):
     """Run a supported `hermes kanban` CLI verb (argv form, never a shell
     string, so task titles and comment text cannot become shell syntax).
-    Returns (ok, output tail) in the same shape as the dispatch route."""
+    `args` starts with "hermes", which is replaced by the resolved
+    executable. Returns (ok, output tail) in the same shape as the
+    dispatch route."""
+    path, problem = hermes_command()
+    if path is None:
+        return False, problem
     try:
-        r = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run([path, *args[1:]], capture_output=True, text=True,
+                           timeout=timeout)
         return r.returncode == 0, (r.stdout or r.stderr or "")[-400:]
     except Exception as e:
         return False, str(e)
+
+def run_dispatch():
+    """Run `hermes kanban dispatch` (90 s timeout) without a shell.
+    Returns (status, response) in the dispatch route's existing shape:
+    200 with the command's result, or 500 when it could not be run."""
+    path, problem = hermes_command()
+    if path is None:
+        return 500, {"ok": False, "error": problem}
+    try:
+        r = subprocess.run([path, "kanban", "dispatch"], capture_output=True,
+                           text=True, timeout=90)
+        return 200, {"ok": r.returncode == 0,
+                     "output": (r.stdout or r.stderr or "")[-400:]}
+    except Exception as e:
+        return 500, {"ok": False, "error": str(e)}
 
 def task_id_for_key(idem_key):
     """Id of the task already recorded under an idempotency key, or None.
@@ -1127,7 +1154,6 @@ _EXACT_ROUTE_CLASSES = {
     ("GET", "/api/agents"): ROUTE_READ,
     ("GET", "/api/events"): ROUTE_READ,
     ("GET", "/api/outputs"): ROUTE_READ,
-    ("GET", "/"): ROUTE_LEGACY_ONLY,
     ("GET", "/api/push/key"): ROUTE_LEGACY_ONLY,
     ("GET", "/api/push/status"): ROUTE_LEGACY_ONLY,
     ("POST", "/api/dispatch"): ROUTE_CONTROLS,
@@ -1913,59 +1939,46 @@ def addons():
                      " exposed by a source the bridge may read"}
 
 
-PAGE = """<!DOCTYPE html><html><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Hermes Mission Control</title>
-<style>
-body{background:#0b0e13;color:#e8ecf1;font-family:-apple-system,Segoe UI,Roboto,sans-serif;margin:0;padding:16px}
-h1{font-size:19px;margin:0 0 2px} .sub{color:#8b94a3;font-size:12px;margin-bottom:14px}
-.cols{display:flex;gap:10px;overflow-x:auto;padding-bottom:10px}
-.col{min-width:210px;flex:1;background:#12161d;border:1px solid #232a35;border-radius:10px;padding:10px}
-.col h2{font-size:12px;text-transform:uppercase;letter-spacing:.08em;color:#9fb0c3;margin:0 0 8px}
-.card{background:#1a212c;border:1px solid #2a3442;border-radius:8px;padding:8px 10px;margin-bottom:8px;font-size:13px;line-height:1.35}
-.who{display:inline-block;margin-top:6px;font-size:11px;color:#0b0e13;background:#7fd4a8;border-radius:20px;padding:1px 8px;font-weight:600}
-.who.def{background:#5b8dd9;color:#fff}.who.ed{background:#e0a458}.who.st{background:#b48ce0}.who.so{background:#e07a9a}
-button{background:#2f81f7;color:#fff;border:0;border-radius:8px;padding:9px 14px;font-size:14px;font-weight:600}
-.dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#3fb950;margin-right:6px}
-</style></head><body>
-<h1><span class="dot"></span>Hermes Mission Control</h1>
-<div class="sub">Phase 0 spike &middot; live from the Hermes host over Tailscale__ENV_LABEL__ &middot; <span id="upd">loading</span></div>
-<button id="nudge">Nudge dispatcher</button> <span id="msg" style="font-size:12px;color:#8b94a3"></span>
-<div class="cols" id="cols" style="margin-top:14px"></div>
-<script>
-const tok = new URLSearchParams(location.search).get("token") || "";
-const cls = a => a==="editor"?"ed":a==="strategist"?"st":a==="social"?"so":a==="default"?"def":"";
-async function load(){
-  const r = await fetch("/api/board?token="+tok); const d = await r.json();
-  const cols = document.getElementById("cols"); cols.innerHTML = "";
-  for(const s of d.status_order){
-    const list = d.tasks.filter(t=>t.status===s); if(!list.length && (s==="archived"||s==="review")) continue;
-    const c = document.createElement("div"); c.className="col";
-    c.innerHTML = "<h2>"+s+" &middot; "+list.length+"</h2>";
-    for(const t of list){
-      const el = document.createElement("div"); el.className="card";
-      el.textContent = t.title;
-      if(t.assignee){ const w=document.createElement("span"); w.className="who "+cls(t.assignee); w.textContent=t.assignee; el.appendChild(document.createElement("br")); el.appendChild(w); }
-      c.appendChild(el);
-    }
-    cols.appendChild(c);
-  }
-  document.getElementById("upd").textContent = "updated " + new Date().toLocaleTimeString();
-}
-document.getElementById("nudge").onclick = async () => {
-  document.getElementById("msg").textContent = "nudging...";
-  const r = await fetch("/api/dispatch?token="+tok, {method:"POST"});
-  const d = await r.json();
-  document.getElementById("msg").textContent = d.ok ? "dispatcher nudged" : ("error: " + (d.error||"unknown"));
-  load();
-};
-load(); setInterval(load, 5000);
-</script></body></html>"""
+# Browser origins allowed to call this bridge, from BRIDGE_ALLOWED_ORIGINS
+# (comma-separated, e.g. "https://app.example.com,https://other.example").
+# Unset keeps the earlier behaviour of allowing any origin. Native apps are
+# not browsers and are unaffected either way.
+#
+# Only entries shaped like an origin (scheme://host[:port], nothing else)
+# are kept, so no configured value can carry a line break or other header
+# syntax. The response header is always written from this table, never from
+# the request: the caller's Origin is used only to look an entry up.
+_ORIGIN_RE = re.compile(r"\Ahttps?://[A-Za-z0-9.\-\[\]:]{1,253}\Z")
+
+def _allowed_origins(raw):
+    table = {}
+    for entry in raw.split(","):
+        origin = entry.strip().rstrip("/")
+        if origin and _ORIGIN_RE.match(origin):
+            table[origin] = origin
+    return table
+
+ALLOWED_ORIGINS = _allowed_origins(os.environ.get("BRIDGE_ALLOWED_ORIGINS", ""))
+ORIGIN_ALLOWLIST_SET = bool(os.environ.get("BRIDGE_ALLOWED_ORIGINS", "").strip())
+
 
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def _cors(self):
-        self.send_header("Access-Control-Allow-Origin", "*")
+        if not ORIGIN_ALLOWLIST_SET:
+            self.send_header("Access-Control-Allow-Origin", "*")
+        else:
+            # An allowlist is configured: name the caller's origin only when
+            # it is on the list. Any other page gets no allow header, so its
+            # browser refuses to let it read the response. A list with no
+            # usable entry allows no browser origin at all, rather than
+            # falling back to the wildcard.
+            self.send_header("Vary", "Origin")
+            headers = getattr(self, "headers", None)
+            requested = (headers.get("Origin") if headers is not None else "") or ""
+            allowed = ALLOWED_ORIGINS.get(requested)
+            if allowed is not None:
+                self.send_header("Access-Control-Allow-Origin", allowed)
         self.send_header(
             "Access-Control-Allow-Headers",
             "X-Bridge-Token, X-Device-Credential, Content-Type, Last-Event-ID, Idempotency-Key")
@@ -2018,14 +2031,13 @@ class H(BaseHTTPRequestHandler):
         _touch_device_best_effort(store, record.device_id)
         return record.device_id
     def _auth(self, q, raw_query=""):
-        got = q.get("token", [""])[0] or self.headers.get("X-Bridge-Token") or ""
-        ok = _token_matches(got)
+        """Legacy shared-token check: the X-Bridge-Token header only. The
+        query string is never consulted, so a token placed in a URL does
+        not authenticate. A failure logs that it happened and nothing
+        about either token, not even a length."""
+        ok = _token_matches(self.headers.get("X-Bridge-Token") or "")
         if not ok:
-            raw_keys = {k.lower() for k in parse_qs(raw_query, keep_blank_values=True)}
-            if raw_keys & _DEVICE_QUERY_PARAMS:
-                print("AUTH FAIL", flush=True)
-            else:
-                print(f"AUTH FAIL got_len={len(got)} want_len={len(TOKEN)}", flush=True)
+            print("AUTH FAIL", flush=True)
         return ok
     def _native_push_auth(self, q):
         if "token" in q:
@@ -2225,15 +2237,7 @@ class H(BaseHTTPRequestHandler):
             return self._json({"ok": False, "error": "not found"}, 404)
         if device_id is None and not self._auth(q, u.query):
             return self._json({"ok": False, "error": "unauthorized"}, 401)
-        if u.path == "/":
-            body = PAGE.replace("__ENV_LABEL__", env_label_html()).encode()
-            self.send_response(200)
-            self._cors()
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-        elif u.path == "/api/board":
+        if u.path == "/api/board":
             self._json({"ok": True, **board()})
         elif u.path == "/api/push/key":
             if not VAPID_PUBLIC_KEY:
@@ -2682,11 +2686,8 @@ class H(BaseHTTPRequestHandler):
             if key is not None:
                 status, response = run_idempotent_dispatch(key)
                 return self._json(response, status)
-            try:
-                r = subprocess.run("hermes kanban dispatch", shell=True, capture_output=True, text=True, timeout=90)
-                self._json({"ok": r.returncode == 0, "output": (r.stdout or r.stderr or "")[-400:]})
-            except Exception as e:
-                self._json({"ok": False, "error": str(e)}, 500)
+            status, response = run_dispatch()
+            self._json(response, status)
         elif u.path == "/api/tasks":
             self._create_task()
         elif u.path == "/api/push/subscribe":
@@ -2747,5 +2748,5 @@ if __name__ == "__main__":
         srv = ThreadingHTTPServer((host, PORT), H)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         servers.append(srv)
-        print(f"bridge listening on {host}:{PORT} token_len={len(TOKEN)}", flush=True)
+        print(f"bridge listening on {host}:{PORT} token_configured={'yes' if TOKEN else 'no'}", flush=True)
     threading.Event().wait()

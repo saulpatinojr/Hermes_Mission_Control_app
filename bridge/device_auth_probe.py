@@ -428,9 +428,8 @@ class DeviceAuthProbe(unittest.TestCase):
 
     # -- legacy-only routes ----------------------------------------------
 
-    def test_push_and_html_page_are_legacy_only(self):
+    def test_push_routes_are_legacy_only(self):
         legacy_only = (
-            ("GET", "/", None),
             ("GET", "/api/push/key", None),
             ("GET", "/api/push/status", None),
             ("POST", "/api/push/subscribe", {"endpoint": "https://push.example.test/1",
@@ -451,6 +450,151 @@ class DeviceAuthProbe(unittest.TestCase):
             status, _, _ = self.bridge.request(
                 method, path, headers=self._legacy_hdr(), body=body)
             self.assertNotIn(status, (401, 403))
+
+    # -- secret-safe logs -------------------------------------------------
+
+    def test_logs_say_nothing_about_token_lengths(self):
+        with tempfile.TemporaryDirectory(prefix="dev-auth-logs-") as d:
+            br = _FixtureBridge(d, pairing_db=self.pairing_db)
+            br.start()
+            try:
+                for hdrs in (None, [("X-Bridge-Token", "wrong")],
+                             [("X-Bridge-Token", LEGACY_TOKEN + "x")]):
+                    status, _, _ = br.request("GET", "/api/board", headers=hdrs)
+                    self.assertEqual(status, 401)
+            finally:
+                self._stop_and_check_logs(br)
+            self.assertIn("AUTH FAIL", br.output)
+            for leak in ("got_len", "want_len", "token_len", "_len=",
+                         LEGACY_TOKEN):
+                self.assertNotIn(leak, br.output)
+
+    # -- origin allowlist --------------------------------------------------
+
+    def test_allowed_origins_names_only_listed_origins(self):
+        listed = "https://app.example.test"
+        with tempfile.TemporaryDirectory(prefix="dev-auth-origin-") as d:
+            br = _FixtureBridge(
+                d, pairing_db=self.pairing_db,
+                extra_env={"BRIDGE_ALLOWED_ORIGINS":
+                           f" {listed} , https://two.example.test/ "})
+            br.start()
+            try:
+                for method, path in (("GET", "/api/health"),
+                                     ("OPTIONS", "/api/board"),
+                                     ("GET", "/api/board")):
+                    for origin, expected in (
+                            (listed, listed),
+                            ("https://two.example.test", "https://two.example.test"),
+                            ("https://evil.example.test", None),
+                            (listed + ".evil.example.test", None),
+                            ("null", None),
+                            (None, None)):
+                        with self.subTest(method=method, path=path, origin=origin):
+                            hdrs = list(self._legacy_hdr())
+                            if origin is not None:
+                                hdrs.append(("Origin", origin))
+                            _, resp_headers, _ = br.request(
+                                method, path, headers=hdrs)
+                            self.assertEqual(
+                                resp_headers.get("Access-Control-Allow-Origin"),
+                                expected)
+                            self.assertEqual(resp_headers.get("Vary"), "Origin")
+            finally:
+                self._stop_and_check_logs(br)
+
+    def test_malformed_allowlist_entries_allow_nothing(self):
+        # Entries that are not plain origins are dropped. A list left with
+        # no usable entry must not fall back to the wildcard.
+        with tempfile.TemporaryDirectory(prefix="dev-auth-origin-bad-") as d:
+            br = _FixtureBridge(
+                d, pairing_db=self.pairing_db,
+                extra_env={"BRIDGE_ALLOWED_ORIGINS":
+                           "*, https://a.example.test/path, javascript:alert(1),"
+                           " https://a.example.test x-injected: 1"})
+            br.start()
+            try:
+                for origin in ("*", "https://a.example.test/path",
+                               "https://a.example.test", "javascript:alert(1)",
+                               "https://a.example.test x-injected: 1", None):
+                    with self.subTest(origin=origin):
+                        hdrs = [("Origin", origin)] if origin is not None else None
+                        _, resp_headers, _ = br.request(
+                            "GET", "/api/health", headers=hdrs)
+                        self.assertIsNone(
+                            resp_headers.get("Access-Control-Allow-Origin"))
+                        self.assertIsNone(resp_headers.get("x-injected"))
+            finally:
+                self._stop_and_check_logs(br)
+
+    def test_unset_allowlist_keeps_any_origin(self):
+        _, resp_headers, _ = self.bridge.request(
+            "GET", "/api/health", headers=[("Origin", "https://any.example.test")])
+        self.assertEqual(resp_headers.get("Access-Control-Allow-Origin"), "*")
+
+    # -- the Hermes command is started directly, never through a shell ----
+
+    def test_dispatch_starts_the_resolved_file_without_a_shell(self):
+        with tempfile.TemporaryDirectory(prefix="dev-auth-shell-") as d:
+            br = _FixtureBridge(d, pairing_db=self.pairing_db)
+            # A path a shell would split and execute part of: if the bridge
+            # built a command line, "touch" would create the marker file.
+            marker = os.path.join(d, "shell-was-used")
+            br.extra_env["FIXTURE_SHELL_MARKER"] = marker
+            odd_dir = os.path.join(d, 'bin dir; touch "$FIXTURE_SHELL_MARKER" #')
+            os.mkdir(odd_dir)
+            odd_stub = os.path.join(odd_dir, "hermes")
+            shutil.copy(os.path.join(br.bin_dir, "hermes"), odd_stub)
+            os.chmod(odd_stub, 0o755)
+            br.extra_env["BRIDGE_HERMES_BIN"] = odd_stub
+            br.start()
+            try:
+                status, _, data = br.request(
+                    "POST", "/api/dispatch", headers=self._legacy_hdr())
+                self.assertEqual(status, 200)
+                self.assertIs(json.loads(data).get("ok"), True)
+                self.assertEqual(br.dispatch_calls(), 1)
+                status, _, data = br.request(
+                    "POST", "/api/dispatch",
+                    headers=self._legacy_hdr() + [("Idempotency-Key", "k" * 32)])
+                self.assertEqual(status, 200)
+                self.assertEqual(br.dispatch_calls(), 2)
+            finally:
+                self._stop_and_check_logs(br)
+            self.assertFalse(os.path.exists(marker))
+
+    def test_missing_hermes_command_is_reported_not_guessed(self):
+        with tempfile.TemporaryDirectory(prefix="dev-auth-nohermes-") as d:
+            br = _FixtureBridge(
+                d, pairing_db=self.pairing_db,
+                extra_env={"BRIDGE_HERMES_BIN": os.path.join(d, "absent", "hermes")})
+            br.start()
+            try:
+                status, _, data = br.request(
+                    "POST", "/api/dispatch", headers=self._legacy_hdr())
+                self.assertEqual(status, 500)
+                body = json.loads(data)
+                self.assertIs(body.get("ok"), False)
+                self.assertIn("hermes", body.get("error", ""))
+                self.assertEqual(br.dispatch_calls(), 0)
+            finally:
+                self._stop_and_check_logs(br)
+
+    # -- the Phase 0 HTML page is gone ----------------------------------
+
+    def test_root_page_is_removed_for_every_credential(self):
+        status, _, data = self.bridge.request("GET", "/")
+        self.assertEqual(status, 401)
+        self._assert_no_secret_in_body(data)
+        status, _, data = self.bridge.request(
+            "GET", "/", headers=self._legacy_hdr())
+        self.assertEqual(status, 404)
+        self.assertNotIn(b"<html", data.lower())
+        for device in (self.read_dev, self.ctrl_dev):
+            status, _, data = self.bridge.request(
+                "GET", "/", headers=self._dev_hdr(device))
+            self.assertEqual(status, 403)
+            self._assert_no_secret_in_body(data)
 
     # -- unknown routes default-deny -------------------------------------
 
@@ -484,15 +628,34 @@ class DeviceAuthProbe(unittest.TestCase):
             status, _, _ = self.bridge.request("PATCH", "/api/board", headers=hdrs)
             self.assertEqual(status, 501)
 
-    # -- legacy header/query/header-only rules unchanged -----------------
+    # -- legacy shared token: header only, on every route ----------------
 
-    def test_legacy_auth_rules_unchanged(self):
-        # Query token still works on older routes.
-        st, _, _ = self.bridge.request("GET", f"/api/board?token={LEGACY_TOKEN}")
+    def test_legacy_token_authenticates_by_header_only(self):
+        # A correct token in the URL no longer authenticates anywhere, and
+        # the dispatcher is not run for such a request.
+        before = self.bridge.dispatch_calls()
+        for method, path in (("GET", "/api/board"), ("GET", "/api/agents"),
+                             ("GET", "/api/events"), ("GET", "/api/outputs"),
+                             ("GET", "/api/task/t_seed0001"),
+                             ("GET", "/api/push/status"),
+                             ("POST", "/api/dispatch"), ("POST", "/api/tasks")):
+            for name in ("token", "TOKEN", "Token"):
+                with self.subTest(method=method, path=path, name=name):
+                    st, _, data = self.bridge.request(
+                        method, f"{path}?{name}={LEGACY_TOKEN}")
+                    self.assertEqual(st, 401)
+                    self.assertNotIn(b"tasks", data)
+        self.assertEqual(self.bridge.dispatch_calls(), before)
+        # The same token in the header still works.
+        st, _, _ = self.bridge.request(
+            "GET", "/api/board", headers=self._legacy_hdr())
         self.assertEqual(st, 200)
-        st, _, _ = self.bridge.request("POST", f"/api/dispatch?token={LEGACY_TOKEN}")
+        st, _, _ = self.bridge.request(
+            "POST", "/api/dispatch", headers=self._legacy_hdr())
         self.assertEqual(st, 200)
-        # Header-only routes still return 400 on ?token= and 200/400 on header.
+        self.assertEqual(self.bridge.dispatch_calls(), before + 1)
+        # Routes that were already header-only still return 400 on ?token=
+        # and 200/400 on header.
         for method, path in (
             ("GET", "/api/spine/snapshot"),
             ("GET", "/api/pressure"),
@@ -625,6 +788,24 @@ class DeviceAuthProbe(unittest.TestCase):
             self._assert_no_secret_in_body(data)
             self.assertEqual(self.store.device(self.read_dev.device_id).last_seen_at, before)
 
+    # -- bridge.py copied without settings.py ----------------------------
+
+    def test_bridge_without_settings_module_exits_with_a_plain_error(self):
+        with tempfile.TemporaryDirectory(prefix="dev-auth-nosettings-") as d:
+            shutil.copy2(os.path.join(HERE, "bridge.py"),
+                         os.path.join(d, "bridge.py"))
+            env = dict(os.environ)
+            env["BRIDGE_TOKEN"] = LEGACY_TOKEN
+            env["BRIDGE_PORT"] = str(_free_port())
+            done = subprocess.run(
+                [sys.executable, "-B", os.path.join(d, "bridge.py")],
+                env=env, cwd=d, capture_output=True, text=True, timeout=20)
+            self.assertEqual(done.returncode, 2)
+            self.assertIn(
+                "settings.py must be deployed beside bridge.py", done.stderr)
+            self.assertNotIn("Traceback", done.stderr)
+            self.assertNotIn(LEGACY_TOKEN, done.stdout + done.stderr)
+
     # -- standalone bridge.py without pairing.py -------------------------
 
     def test_standalone_bridge_without_pairing_module_fails_closed(self):
@@ -633,6 +814,10 @@ class DeviceAuthProbe(unittest.TestCase):
             os.mkdir(alone_dir)
             alone_bridge = os.path.join(alone_dir, "bridge.py")
             shutil.copy2(os.path.join(HERE, "bridge.py"), alone_bridge)
+            shutil.copy2(
+                os.path.join(HERE, "settings.py"),
+                os.path.join(alone_dir, "settings.py"),
+            )
             for pairing_setting in (None, self.pairing_db):
                 run_dir = os.path.join(
                     d, "run-" + ("unset" if pairing_setting is None else "set"))

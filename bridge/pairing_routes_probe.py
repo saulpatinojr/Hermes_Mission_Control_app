@@ -946,6 +946,11 @@ class PairingRoutesProbe(unittest.TestCase):
             os.mkdir(alone_dir)
             alone_bridge = os.path.join(alone_dir, "bridge.py")
             shutil.copy2(os.path.join(HERE, "bridge.py"), alone_bridge)
+            # bridge.py needs settings.py beside it; only pairing.py is left out.
+            shutil.copy2(
+                os.path.join(HERE, "settings.py"),
+                os.path.join(alone_dir, "settings.py"),
+            )
             run_dir = os.path.join(d, "run")
             os.mkdir(run_dir)
             br = dev_support._FixtureBridge(

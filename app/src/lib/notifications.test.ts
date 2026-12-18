@@ -1,8 +1,17 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { HermesBoardEvent } from './hermes-types';
-import { countUnread, deriveNotifications, readSeenEventCursor, writeSeenEventCursor } from './notifications';
+import {
+  countUnread,
+  deriveNotifications,
+  readSeenEventCursor,
+  writeSeenEventCursor,
+} from './notifications';
 
-function event(id: number, type: string, overrides: Partial<HermesBoardEvent> = {}): HermesBoardEvent {
+function event(
+  id: number,
+  type: string,
+  overrides: Partial<HermesBoardEvent> = {},
+): HermesBoardEvent {
   return {
     id: String(id),
     taskId: 'task-1',
@@ -29,13 +38,22 @@ describe('deriveNotifications', () => {
       event(23, 'worker_lost'),
       event(22, 'gave_up'),
       event(20, 'blocked'),
-      event(19, 'blocked', { message: 'REVIEW-REQUIRED: confirm the release note.' }),
-      event(18, 'blocked', { payloadText: '{"reason":"review-required: owner signoff"}' }),
+      event(19, 'blocked', {
+        message: 'REVIEW-REQUIRED: confirm the release note.',
+      }),
+      event(18, 'blocked', {
+        payloadText: '{"reason":"review-required: owner signoff"}',
+      }),
     ];
 
     const notifications = deriveNotifications(events);
 
-    expect(notifications.map(({ eventId, class: notificationClass }) => [eventId, notificationClass])).toEqual([
+    expect(
+      notifications.map(({ eventId, class: notificationClass }) => [
+        eventId,
+        notificationClass,
+      ]),
+    ).toEqual([
       [25, 'completed'],
       [24, 'failed'],
       [23, 'failed'],
@@ -44,7 +62,9 @@ describe('deriveNotifications', () => {
       [19, 'approval-required'],
       [18, 'approval-required'],
     ]);
-    expect(notifications.map(({ id }) => id)).toEqual(events.map(({ id }) => id));
+    expect(notifications.map(({ id }) => id)).toEqual(
+      events.map(({ id }) => id),
+    );
   });
 
   it('excludes retryable crashed runs and keeps terminal failures', () => {
@@ -54,22 +74,41 @@ describe('deriveNotifications', () => {
       event(13, 'worker_lost'),
     ]);
 
-    expect(notifications.map(({ eventId, class: notificationClass }) => [eventId, notificationClass])).toEqual([
+    expect(
+      notifications.map(({ eventId, class: notificationClass }) => [
+        eventId,
+        notificationClass,
+      ]),
+    ).toEqual([
       [14, 'failed'],
       [13, 'failed'],
     ]);
   });
 
   it('excludes heartbeat, rate-limited, lifecycle, and unlisted event types', () => {
-    const noise = ['heartbeat', 'rate_limited', 'claimed', 'spawned', 'worker_bound', 'promoted', 'assigned', 'commented'];
+    const noise = [
+      'heartbeat',
+      'rate_limited',
+      'claimed',
+      'spawned',
+      'worker_bound',
+      'promoted',
+      'assigned',
+      'commented',
+    ];
 
-    expect(deriveNotifications(noise.map((type, index) => event(10 - index, type)))).toEqual([]);
+    expect(
+      deriveNotifications(noise.map((type, index) => event(10 - index, type))),
+    ).toEqual([]);
   });
 });
 
 describe('notification unread cursor', () => {
   it('returns zero unread when the cursor is not initialized', () => {
-    const notifications = deriveNotifications([event(13, 'completed'), event(12, 'blocked')]);
+    const notifications = deriveNotifications([
+      event(13, 'completed'),
+      event(12, 'blocked'),
+    ]);
     expect(countUnread(notifications, null)).toBe(0);
   });
 

@@ -13,12 +13,53 @@ once, merge one before rebasing the next.
 
 ### Added
 
+- `bridge/deploy-bridge.ps1`: one command on the host that checks the four bridge files and the `hermes` executable, backs up, copies, verifies, runs the doctor, and optionally restarts the bridge and replaces the shared token. `run-bridge.ps1` now runs the `bridge.py` beside it instead of a fixed path.
+
+- `.github/rulesets/`: the protection rules for `main` and for `ios-v*` release tags as importable files, with import steps. They take effect only once imported in the repository settings.
+
+- Bridge settings file (B1): the bridge and its doctor resolve the database path, port, identity labels and extra output folders from an optional JSON file (`~/.config/mission-control-bridge/bridge.json`, or `BRIDGE_CONFIG_FILE`), with environment variables taking precedence. The token, pairing store, bind address and push settings stay environment-only, and a malformed or unknown setting stops startup. `settings.py` must now be deployed beside `bridge.py`.
+
+- Web and native apps compare the bridge's `protocol_version` with the version they were built for on every health check, and show a plain-language notice when the bridge is older (or reports no version) or newer. They warn and keep working; nothing is blocked.
+
+- Prettier configuration (`.prettierrc.json`: single quotes, matching the existing code) with `pnpm format` and `pnpm format:check`; CI checks formatting. The Replit-generated packages, Markdown and YAML are excluded in `.prettierignore`. The eight densely written app files (including `App.tsx`) were formatted in a follow-up, formatting only, and that commit is listed in `.git-blame-ignore-revs`.
+
+- Bridge: `/api/health` reports `protocol_version` (1) so clients can detect a bridge older or newer than the contract they were built for. Clients do not enforce it yet.
+- `LICENSE` (MIT, matching `package.json`). ESLint for the app (`pnpm lint`), run in CI.
+
 - Repository created from the template.
 - Mission Control seed: universal architecture (v0.3), technical discovery checklist, and Phase -1 discovery report in `docs/`; monorepo structure (`app/`, `bridge/`, `shared/contracts/`).
 - Template instantiated for the node-typescript stack: project README, CODEOWNERS, Dependabot pruned to existing manifests, CodeQL covers JavaScript/TypeScript, Qlty stack plugins appended.
 
 ### Changed
 
+- `orval` (API client generator) updated from 8.41 to 8.53, and the generated API clients regenerated with it (they had last been generated with orval 8.5.3). `codegen` now formats its own output with the repository's Prettier, and the generated code is covered by the format check.
+- Dependency updates that Dependabot proposed but could not land: `@radix-ui/react-context-menu`, `react-progress`, `react-scroll-area`, `react-slider`, `react-hook-form`, `framer-motion` 15, `date-fns` 4 (mockup sandbox), and `pino-http` 11 with `pino` 10 (API server, which the Replit deployment runs). `react-resizable-panels` 4 is deliberately not taken and is ignored in `dependabot.yml`.
+- `.github/SECURITY.md` names GitHub private vulnerability reporting as the contact channel and states supported versions; README, `replit.md` and the delivery status page describe the native apps, the checks and the release flow as they are now.
+- iOS release flow: a TestFlight release now starts only from an `ios-v<version>` tag on a commit that is on `main`, checked by `ios/scripts/release-guard.sh`; the `release-testflight` branch no longer triggers anything. The upload job runs in the `testflight` environment, one at a time, and a new job records each release as a GitHub pre-release with version, build number and commit.
+- iOS CI determinism: `ios.yml` runs iPhone tests, iPad tests and the simulator builds as separate jobs; each test job waits for its simulator to finish booting and uploads the xcodebuild log and result bundle; XcodeGen is a pinned, checksum-verified release instead of the current Homebrew version; the failure-summary logic lives once in `ios/scripts/`. Unit tests use an in-memory `UserDefaults` instead of throwaway suites backed by the simulator's preferences service, which had stalled tests past their time allowance.
+- CI pipeline trust: actions in `ci.yml` and `ios.yml` pinned to commit SHAs; `ios.yml` gains read-only permissions, job timeouts and concurrency; CodeQL now analyses Python and JavaScript/TypeScript as well as workflow files; Dependabot npm updates run from the workspace root only; Node and pnpm versions pinned in `.node-version` and `packageManager`.
+
 ### Fixed
 
+- `bridge/deploy-bridge.ps1`, from its first run on the host: the compile check no longer fails falsely under Windows PowerShell 5.1; the script finds its own folder when started with a relative path; `-Restart` finds a task that starts the bridge through a launcher, and `-TaskName` names the task outright.
+- iOS release: the archive step gave the app's provisioning profile to every target, so it failed on the embedded notification service extension (first seen on the first tagged release, `ios-v0.1.0-1`). Each target now takes its own profile, and the release job prints each installed profile's name, app ID, push entitlement and expiry.
+- Web app display, found by walking every screen in a browser: the sidebar name no longer wraps mid-phrase; a task card inside an agent group on the Work board is drawn as one card; opening a screen from a link starts at the top instead of keeping the previous scroll position (Back and Forward still return to where you were); the Demo banner is opaque so text no longer shows through it.
+- Git now ignores worktree folders at the repository root (`/*-worktree/`, `/.worktrees/`). In the Replit workspace an untracked worktree was being committed as a bare submodule link by the workspace's automatic commits.
+- `pnpm format:check` no longer fails in the Replit workspace: Prettier now ignores the workspace's local agent folders and git worktrees, which hold older copies of the repository. Its tool caches (`.cache/`, `.config/`) are ignored as well.
+
+- Documentation no longer calls `artifacts/api-server` unused: the Replit deployment builds and runs it in production. README, `replit.md`, the delivery status page and the `.prettierignore` comment are corrected.
+
+- The four React hook dependency warnings in `app/src/App.tsx` are resolved without changing behaviour, and the lint step now allows no warnings.
+
+- The Prettier ignore pattern `lib/` also matched `app/src/lib/`, leaving 21 product files out of the format check. Patterns are now anchored to the repository root and those files are formatted (formatting only; listed in `.git-blame-ignore-revs`).
+
+- Bridge pairing probe no longer fails at random: the test-only QR decoder adapter required exactly one detected candidate, and about 1 in 600 pairing codes makes the detector report a phantom candidate beside the real one. It now requires exactly one candidate that decodes.
+- `bridge/run-bridge.ps1` no longer shows as modified on a fresh clone (line endings normalized in the index).
+
 ### Security
+
+- Vite updated to 7.3.8, which fixes a critical advisory on a network-exposed development server; `postcss-selector-parser` and `semver` raised to fixed releases through workspace overrides. `pnpm audit` reports no known vulnerabilities.
+
+- Bridge: the shared token is accepted in the `X-Bridge-Token` header only; a token in a URL no longer authenticates on any route. The Phase 0 HTML page at `GET /` is removed. If the shared token was ever opened in a URL, rotate it.
+- Bridge: `hermes kanban dispatch` is started directly, like the other verbs, with the executable resolved to an absolute path (`BRIDGE_HERMES_BIN` or `PATH`); nothing goes through a shell.
+- Bridge: logs no longer record token lengths. An optional origin allowlist (`BRIDGE_ALLOWED_ORIGINS`) can replace the wildcard CORS origin.

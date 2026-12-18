@@ -1,6 +1,7 @@
 /* Test-only adapter around the independently vendored quirc decoder.
  * Reads little-endian width and height followed by grayscale pixels on stdin.
  * Writes only decoded payload bytes to stdout; it emits no diagnostic text.
+ * Succeeds only when exactly one code in the image decodes.
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -29,6 +30,10 @@ int main(void)
 	uint8_t *image;
 	struct quirc_code code;
 	struct quirc_data data;
+	struct quirc_data candidate;
+	int count;
+	int index;
+	int decoded = 0;
 	int actual_width;
 	int actual_height;
 	int result = 1;
@@ -52,10 +57,21 @@ int main(void)
 	    != (size_t)width * height)
 		goto done;
 	quirc_end(decoder);
-	if (quirc_count(decoder) != 1)
-		goto done;
-	quirc_extract(decoder, 0, &code);
-	if (quirc_decode(&code, &data) != QUIRC_SUCCESS)
+	/* Dense random data can contain shapes that look like finder patterns,
+	 * so the detector may report extra candidates beside the real code
+	 * (about 1 image in 600 for pairing payloads). Those never decode.
+	 * Require exactly one candidate that decodes, not exactly one candidate.
+	 */
+	count = quirc_count(decoder);
+	for (index = 0; index < count; index++) {
+		quirc_extract(decoder, index, &code);
+		if (quirc_decode(&code, &candidate) != QUIRC_SUCCESS)
+			continue;
+		if (decoded++)
+			goto done;
+		data = candidate;
+	}
+	if (decoded != 1)
 		goto done;
 	if (fwrite(data.payload, 1, (size_t)data.payload_len, stdout)
 	    != (size_t)data.payload_len)

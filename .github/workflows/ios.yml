@@ -2,7 +2,10 @@ name: iOS
 
 on:
   push:
-    branches: [main, release-testflight]
+    branches: [main]
+    # A release tag starts the TestFlight release (see the release-guard job).
+    # Path filters are not applied to tag pushes.
+    tags: ["ios-v*"]
     paths:
       - "ios/**"
       - ".github/workflows/ios.yml"
@@ -10,10 +13,12 @@ on:
     paths:
       - "ios/**"
       - ".github/workflows/ios.yml"
+  # Manual run. To release, choose a release tag (ios-v...) under "Use
+  # workflow from"; a run started from a branch only builds and tests.
   workflow_dispatch:
     inputs:
       targets:
-        description: "Apps to archive and upload to TestFlight"
+        description: "Apps to upload to TestFlight (applies only when run from an ios-v release tag)"
         type: choice
         options:
           - all
@@ -22,19 +27,37 @@ on:
         default: all
         required: true
 
+permissions:
+  contents: read
+
+# A newer push to a pull request replaces the run in flight; pushes to a
+# branch and manual releases queue instead, so an upload is never cancelled.
+concurrency:
+  group: ios-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  build-and-test:
-    name: Build and test (unsigned, simulators)
+  # Each simulator runs in its own job on its own runner, so one failure does
+  # not hide the others and no simulator competes with another for the machine.
+  unit-tests:
+    name: Unit tests (${{ matrix.device }} simulator)
     runs-on: xcode-27
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        device: [iPhone, iPad]
     defaults:
       run:
         working-directory: ios
     steps:
       - name: Check out the repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Select Xcode 27.2
-        uses: maxim-lobanov/setup-xcode@v1
+        uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
         with:
           xcode-version: "27.2"
 
@@ -44,315 +67,157 @@ jobs:
           xcodebuild -showsdks
           xcrun simctl list runtimes
 
-      - name: Install XcodeGen
-        run: brew install xcodegen
+      - name: Install XcodeGen (pinned)
+        run: scripts/install-xcodegen.sh
+
+      - name: Generate the Xcode project
+        run: xcodegen generate
+
+      # Tests must not start on a simulator that is still booting: its system
+      # services answer slowly until the boot finishes, which showed up as
+      # tests stalling for minutes. bootstatus -b boots it and waits.
+      - name: Boot the ${{ matrix.device }} simulator and wait until it is ready
+        env:
+          DEVICE: ${{ matrix.device }}
+        run: |
+          set -euo pipefail
+          UDID="$(xcrun simctl list devices available -j | python3 -c 'import json,os,sys; kind=os.environ["DEVICE"]; devices=json.load(sys.stdin).get("devices",{}); cands=sorted(((runtime,device["udid"]) for runtime,devs in devices.items() for device in devs if device.get("isAvailable") and device.get("name","").startswith(kind)), reverse=True); print(cands[0][1] if cands else "")')"
+          if [ -z "$UDID" ]; then
+            echo "No available $DEVICE simulator was found." >&2
+            exit 1
+          fi
+          xcrun simctl bootstatus "$UDID" -b
+          echo "SIMULATOR_UDID=$UDID" >> "$GITHUB_ENV"
+
+      - name: Run unit tests on the ${{ matrix.device }} simulator (unsigned)
+        env:
+          DEVICE: ${{ matrix.device }}
+        run: |
+          scripts/ci-xcodebuild.sh "tests-$DEVICE" test \
+            -project MissionControl.xcodeproj \
+            -scheme MissionControl \
+            -destination "id=$SIMULATOR_UDID" \
+            -resultBundlePath "$RUNNER_TEMP/results/Tests-$DEVICE.xcresult" \
+            -test-timeouts-enabled YES \
+            -default-test-execution-time-allowance 120 \
+            CODE_SIGNING_ALLOWED=NO
+
+      # The result bundle holds per-test timings and the diagnostics Xcode
+      # collects when a test hangs or crashes; the log alone does not.
+      - name: Pack the test result bundle
+        if: always()
+        env:
+          DEVICE: ${{ matrix.device }}
+        run: |
+          if [ -d "$RUNNER_TEMP/results/Tests-$DEVICE.xcresult" ]; then
+            tar -czf "$RUNNER_TEMP/logs/Tests-$DEVICE.xcresult.tar.gz" \
+              -C "$RUNNER_TEMP/results" "Tests-$DEVICE.xcresult"
+          else
+            echo "No result bundle was produced."
+          fi
+
+      # Diagnostics only: a failed upload must not change the job's result.
+      - name: Upload the log and result bundle
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ios-unit-tests-${{ matrix.device }}
+          path: ${{ runner.temp }}/logs
+          if-no-files-found: warn
+          retention-days: 14
+
+  simulator-builds:
+    name: Build (iOS and visionOS simulators, unsigned)
+    runs-on: xcode-27
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: ios
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Select Xcode 27.2
+        uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
+        with:
+          xcode-version: "27.2"
+
+      - name: Show the selected toolchain and SDKs
+        run: |
+          xcodebuild -version
+          xcodebuild -showsdks
+          xcrun simctl list runtimes
+
+      - name: Install XcodeGen (pinned)
+        run: scripts/install-xcodegen.sh
 
       - name: Generate the Xcode project
         run: xcodegen generate
 
       - name: Build for the iOS Simulator (unsigned)
         run: |
-          set +e
-          set -o pipefail
-          LOG_FILE="$RUNNER_TEMP/xcodebuild-ios-build.log"
-          xcodebuild build \
+          scripts/ci-xcodebuild.sh build-ios build \
             -project MissionControl.xcodeproj \
             -scheme MissionControl \
             -destination 'generic/platform=iOS Simulator' \
-            CODE_SIGNING_ALLOWED=NO 2>&1 | tee "$LOG_FILE"
-          XCODE_STATUS=${PIPESTATUS[0]}
-          set -e
-          if [ "$XCODE_STATUS" -ne 0 ]; then
-            awk '
-              function emit(line) {
-                if (line != "" && !(line in emitted) && total < 9) {
-                  print line
-                  emitted[line] = 1
-                  total++
-                }
-              }
-              {
-                lower = tolower($0)
-                if (lower ~ /test case .* started/) {
-                  startIndex = (startIndex % 3) + 1
-                  starts[startIndex] = $0
-                  if (startCount < 3) startCount++
-                }
-                if ($0 !~ /^[[:space:]]*$/) {
-                  if (tailCount == 0) {
-                    lastLine = $0
-                  } else {
-                    previousLine = lastLine
-                    lastLine = $0
-                  }
-                  if (tailCount < 2) tailCount++
-                }
-                if (lower ~ /^executed [0-9]+ tests?,/) executedSummary = $0
-                assertionFailure = lower ~ /xctassert|assertion (failed|failure)|assertionfailure|test case .* failed/
-                priorityFailure = lower ~ /error:|crash|fatal error|signal|restarting after unexpected exit|failed to launch|timed out|timeout|testing failed|test failed|xcodebuild: error/
-                if (lower ~ /executed / && lower ~ /[1-9][0-9]* failures?/) priorityFailure = 1
-                if (assertionFailure) {
-                  assertionCount++
-                  assertions[assertionCount] = $0
-                } else if (priorityFailure) {
-                  priorityCount++
-                  priorities[priorityCount] = $0
-                }
-              }
-              END {
-                for (i = 1; i <= assertionCount && total < 5; i++) emit(assertions[i])
-                for (i = 1; i <= priorityCount && total < 5; i++) emit(priorities[i])
-                firstStart = startCount < 3 ? 1 : (startIndex % 3) + 1
-                for (offset = 0; offset < startCount; offset++) {
-                  slot = ((firstStart + offset - 1) % 3) + 1
-                  emit(starts[slot])
-                }
-                emit(executedSummary)
-                if (tailCount == 2) {
-                  emit(previousLine)
-                  emit(lastLine)
-                } else if (tailCount == 1) emit(lastLine)
-              }
-            ' "$LOG_FILE" | sed -E 's#^.*[/]ios/#ios/#' | while IFS= read -r line; do
-              line="${line//'%'/'%25'}"
-              line="${line//$'\r'/'%0D'}"
-              line="${line//$'\n'/'%0A'}"
-              printf '::error::%s\n' "$line"
-            done
-            printf '::error::xcodebuild exited with code %s\n' "$XCODE_STATUS"
-            exit "$XCODE_STATUS"
-          fi
+            CODE_SIGNING_ALLOWED=NO
 
-      - name: Run unit tests on an iPhone simulator (unsigned)
-        run: |
-          set -o pipefail
-          UDID="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; devices=json.load(sys.stdin).get("devices",{}); cands=sorted(((runtime,device["udid"]) for runtime,devs in devices.items() for device in devs if device.get("isAvailable") and device.get("name","").startswith("iPhone")), reverse=True); print(cands[0][1] if cands else "")')"
-          if [ -z "$UDID" ]; then
-            echo "No available iPhone simulator was found." >&2
-            exit 1
-          fi
-          set +e
-          LOG_FILE="$RUNNER_TEMP/xcodebuild-iphone-tests.log"
-          xcodebuild test \
-            -project MissionControl.xcodeproj \
-            -scheme MissionControl \
-            -destination "id=$UDID" \
-            -test-timeouts-enabled YES \
-            -default-test-execution-time-allowance 120 \
-            CODE_SIGNING_ALLOWED=NO 2>&1 | tee "$LOG_FILE"
-          XCODE_STATUS=${PIPESTATUS[0]}
-          set -e
-          if [ "$XCODE_STATUS" -ne 0 ]; then
-            awk '
-              function emit(line) {
-                if (line != "" && !(line in emitted) && total < 9) {
-                  print line
-                  emitted[line] = 1
-                  total++
-                }
-              }
-              {
-                lower = tolower($0)
-                if (lower ~ /test case .* started/) {
-                  startIndex = (startIndex % 3) + 1
-                  starts[startIndex] = $0
-                  if (startCount < 3) startCount++
-                }
-                if ($0 !~ /^[[:space:]]*$/) {
-                  if (tailCount == 0) {
-                    lastLine = $0
-                  } else {
-                    previousLine = lastLine
-                    lastLine = $0
-                  }
-                  if (tailCount < 2) tailCount++
-                }
-                if (lower ~ /^executed [0-9]+ tests?,/) executedSummary = $0
-                assertionFailure = lower ~ /xctassert|assertion (failed|failure)|assertionfailure|test case .* failed/
-                priorityFailure = lower ~ /error:|crash|fatal error|signal|restarting after unexpected exit|failed to launch|timed out|timeout|testing failed|test failed|xcodebuild: error/
-                if (lower ~ /executed / && lower ~ /[1-9][0-9]* failures?/) priorityFailure = 1
-                if (assertionFailure) {
-                  assertionCount++
-                  assertions[assertionCount] = $0
-                } else if (priorityFailure) {
-                  priorityCount++
-                  priorities[priorityCount] = $0
-                }
-              }
-              END {
-                for (i = 1; i <= assertionCount && total < 5; i++) emit(assertions[i])
-                for (i = 1; i <= priorityCount && total < 5; i++) emit(priorities[i])
-                firstStart = startCount < 3 ? 1 : (startIndex % 3) + 1
-                for (offset = 0; offset < startCount; offset++) {
-                  slot = ((firstStart + offset - 1) % 3) + 1
-                  emit(starts[slot])
-                }
-                emit(executedSummary)
-                if (tailCount == 2) {
-                  emit(previousLine)
-                  emit(lastLine)
-                } else if (tailCount == 1) emit(lastLine)
-              }
-            ' "$LOG_FILE" | sed -E 's#^.*[/]ios/#ios/#' | while IFS= read -r line; do
-              line="${line//'%'/'%25'}"
-              line="${line//$'\r'/'%0D'}"
-              line="${line//$'\n'/'%0A'}"
-              printf '::error::%s\n' "$line"
-            done
-            printf '::error::xcodebuild exited with code %s\n' "$XCODE_STATUS"
-            exit "$XCODE_STATUS"
-          fi
-
-      - name: Run unit tests on an iPad simulator (unsigned)
-        run: |
-          set -o pipefail
-          UDID="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; devices=json.load(sys.stdin).get("devices",{}); cands=sorted(((runtime,device["udid"]) for runtime,devs in devices.items() for device in devs if device.get("isAvailable") and device.get("name","").startswith("iPad")), reverse=True); print(cands[0][1] if cands else "")')"
-          if [ -z "$UDID" ]; then
-            echo "No available iPad simulator was found." >&2
-            exit 1
-          fi
-          set +e
-          LOG_FILE="$RUNNER_TEMP/xcodebuild-ipad-tests.log"
-          xcodebuild test \
-            -project MissionControl.xcodeproj \
-            -scheme MissionControl \
-            -destination "id=$UDID" \
-            -test-timeouts-enabled YES \
-            -default-test-execution-time-allowance 120 \
-            CODE_SIGNING_ALLOWED=NO 2>&1 | tee "$LOG_FILE"
-          XCODE_STATUS=${PIPESTATUS[0]}
-          set -e
-          if [ "$XCODE_STATUS" -ne 0 ]; then
-            awk '
-              function emit(line) {
-                if (line != "" && !(line in emitted) && total < 9) {
-                  print line
-                  emitted[line] = 1
-                  total++
-                }
-              }
-              {
-                lower = tolower($0)
-                if (lower ~ /test case .* started/) {
-                  startIndex = (startIndex % 3) + 1
-                  starts[startIndex] = $0
-                  if (startCount < 3) startCount++
-                }
-                if ($0 !~ /^[[:space:]]*$/) {
-                  if (tailCount == 0) {
-                    lastLine = $0
-                  } else {
-                    previousLine = lastLine
-                    lastLine = $0
-                  }
-                  if (tailCount < 2) tailCount++
-                }
-                if (lower ~ /^executed [0-9]+ tests?,/) executedSummary = $0
-                assertionFailure = lower ~ /xctassert|assertion (failed|failure)|assertionfailure|test case .* failed/
-                priorityFailure = lower ~ /error:|crash|fatal error|signal|restarting after unexpected exit|failed to launch|timed out|timeout|testing failed|test failed|xcodebuild: error/
-                if (lower ~ /executed / && lower ~ /[1-9][0-9]* failures?/) priorityFailure = 1
-                if (assertionFailure) {
-                  assertionCount++
-                  assertions[assertionCount] = $0
-                } else if (priorityFailure) {
-                  priorityCount++
-                  priorities[priorityCount] = $0
-                }
-              }
-              END {
-                for (i = 1; i <= assertionCount && total < 5; i++) emit(assertions[i])
-                for (i = 1; i <= priorityCount && total < 5; i++) emit(priorities[i])
-                firstStart = startCount < 3 ? 1 : (startIndex % 3) + 1
-                for (offset = 0; offset < startCount; offset++) {
-                  slot = ((firstStart + offset - 1) % 3) + 1
-                  emit(starts[slot])
-                }
-                emit(executedSummary)
-                if (tailCount == 2) {
-                  emit(previousLine)
-                  emit(lastLine)
-                } else if (tailCount == 1) emit(lastLine)
-              }
-            ' "$LOG_FILE" | sed -E 's#^.*[/]ios/#ios/#' | while IFS= read -r line; do
-              line="${line//'%'/'%25'}"
-              line="${line//$'\r'/'%0D'}"
-              line="${line//$'\n'/'%0A'}"
-              printf '::error::%s\n' "$line"
-            done
-            printf '::error::xcodebuild exited with code %s\n' "$XCODE_STATUS"
-            exit "$XCODE_STATUS"
-          fi
-
+      # Runs even when the iOS build fails, so both results are always known.
       - name: Build for the visionOS Simulator (unsigned)
+        if: ${{ !cancelled() }}
         run: |
-          set +e
-          set -o pipefail
-          LOG_FILE="$RUNNER_TEMP/xcodebuild-visionos-build.log"
-          xcodebuild build \
+          scripts/ci-xcodebuild.sh build-visionos build \
             -project MissionControl.xcodeproj \
             -scheme MissionControlVision \
             -destination 'generic/platform=visionOS Simulator' \
-            CODE_SIGNING_ALLOWED=NO 2>&1 | tee "$LOG_FILE"
-          XCODE_STATUS=${PIPESTATUS[0]}
-          set -e
-          if [ "$XCODE_STATUS" -ne 0 ]; then
-            awk '
-              {
-                lower = tolower($0)
-                if (lower ~ /test case |test suite /) {
-                  contextIndex = (contextIndex % 6) + 1
-                  context[contextIndex] = $0
-                  if (contextCount < 6) contextCount++
-                }
-                if ($0 !~ /^[[:space:]]*$/) {
-                  if (tailCount == 0) {
-                    lastLine = $0
-                  } else {
-                    previousLine = lastLine
-                    lastLine = $0
-                  }
-                  if (tailCount < 2) tailCount++
-                }
-                priority = lower ~ /error:|xctassert|assertion (failed|failure)|assertionfailure|test case .* failed|crash|fatal error|signal|restarting after unexpected exit|failed to launch|timed out|timeout|testing failed|test failed|xcodebuild: error/
-                if (lower ~ /executed / && lower ~ /[1-9][0-9]* failures?/) priority = 1
-                if (priority) {
-                  priorityFound = 1
-                  if (priorityCount < 8) {
-                    print $0
-                    priorityCount++
-                  }
-                }
-              }
-              END {
-                if (!priorityFound) {
-                  startIndex = contextCount < 6 ? 1 : (contextIndex % 6) + 1
-                  for (offset = 0; offset < contextCount; offset++) {
-                    contextSlot = ((startIndex + offset - 1) % 6) + 1
-                    print context[contextSlot]
-                  }
-                  if (tailCount == 2) {
-                    print previousLine
-                    print lastLine
-                  } else if (tailCount == 1) {
-                    print lastLine
-                  }
-                }
-              }
-            ' "$LOG_FILE" | sed -E 's#^.*[/]ios/#ios/#' | while IFS= read -r line; do
-              line="${line//'%'/'%25'}"
-              line="${line//$'\r'/'%0D'}"
-              line="${line//$'\n'/'%0A'}"
-              printf '::error::%s\n' "$line"
-            done
-            printf '::error::xcodebuild exited with code %s\n' "$XCODE_STATUS"
-            exit "$XCODE_STATUS"
-          fi
+            CODE_SIGNING_ALLOWED=NO
+
+      # Diagnostics only: a failed upload must not change the job's result.
+      - name: Upload the build logs
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ios-simulator-builds
+          path: ${{ runner.temp }}/logs
+          if-no-files-found: warn
+          retention-days: 14
+
+  # A release is a tag on main, nothing else. This job is the only place that
+  # decides; the signing job below runs only after it passes.
+  release-guard:
+    name: Check the release tag
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.guard.outputs.version }}
+    steps:
+      - name: Check out the repository with full history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Require a version tag on a commit that is on main
+        id: guard
+        run: ios/scripts/release-guard.sh ios/project.yml origin/main
 
   testflight:
     name: Archive and upload to TestFlight (manual signing)
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/release-testflight')
-    needs: build-and-test
+    needs: [release-guard, unit-tests, simulator-builds]
+    # The environment is where a required approval and tag restriction are
+    # configured (Settings > Environments > testflight).
+    environment: testflight
+    # One upload at a time across all tags; a queued release is never cancelled.
+    concurrency:
+      group: testflight-upload
+      cancel-in-progress: false
     runs-on: xcode-27
+    timeout-minutes: 60
     defaults:
       run:
         working-directory: ios
@@ -361,10 +226,12 @@ jobs:
       TARGETS: ${{ inputs.targets || 'all' }}
     steps:
       - name: Check out the repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Select Xcode 27.2
-        uses: maxim-lobanov/setup-xcode@v1
+        uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
         with:
           xcode-version: "27.2"
 
@@ -407,8 +274,8 @@ jobs:
           fi
           echo "Release configuration present for targets: $TARGETS"
 
-      - name: Install XcodeGen
-        run: brew install xcodegen
+      - name: Install XcodeGen (pinned)
+        run: scripts/install-xcodegen.sh
 
       - name: Generate the Xcode project
         run: xcodegen generate
@@ -455,6 +322,20 @@ jobs:
             uuid="$(security cms -D -i "$tmp" | plutil -extract UUID raw -)"
             cp "$tmp" "$PP_DIR/$uuid.mobileprovision"
             echo "Installed $label profile ($uuid)" >&2
+            # Say what the profile is, so a wrong or stale one is visible
+            # here instead of as a signing error later. These are names and
+            # identifiers, not secrets, and a failure to read one never
+            # stops the release.
+            local plist="$RUNNER_TEMP/$label.plist"
+            if security cms -D -i "$tmp" > "$plist" 2>/dev/null; then
+              {
+                echo "  name: $(plutil -extract Name raw "$plist" 2>/dev/null || echo unknown)"
+                echo "  app ID: $(plutil -extract Entitlements.application-identifier raw "$plist" 2>/dev/null || echo unknown)"
+                echo "  push (aps-environment): $(plutil -extract Entitlements.aps-environment raw "$plist" 2>/dev/null || echo absent)"
+                echo "  expires: $(plutil -extract ExpirationDate raw "$plist" 2>/dev/null || echo unknown)"
+              } >&2 || true
+            fi
+            rm -f "$plist"
             echo "$uuid"
           }
           if [ "$TARGETS" != "visionos" ]; then
@@ -497,7 +378,8 @@ jobs:
             DEVELOPMENT_TEAM="$TEAM_ID" \
             CODE_SIGN_STYLE=Manual \
             CODE_SIGN_IDENTITY="Apple Distribution" \
-            PROVISIONING_PROFILE_SPECIFIER="Mission Control App Store" \
+            RELEASE_PROFILE_APP="Mission Control App Store" \
+            RELEASE_PROFILE_EXTENSION="Mission Control Notification Service App Store" \
             CURRENT_PROJECT_VERSION="${{ github.run_number }}"
 
       - name: Upload the iOS app to TestFlight
@@ -528,7 +410,8 @@ jobs:
             DEVELOPMENT_TEAM="$TEAM_ID" \
             CODE_SIGN_STYLE=Manual \
             CODE_SIGN_IDENTITY="Apple Distribution" \
-            PROVISIONING_PROFILE_SPECIFIER="Mission Control Vision App Store" \
+            RELEASE_PROFILE_APP="Mission Control Vision App Store" \
+            RELEASE_PROFILE_EXTENSION="Mission Control Vision Notification App Store" \
             CURRENT_PROJECT_VERSION="${{ github.run_number }}"
 
       - name: Upload the visionOS app to TestFlight
@@ -557,3 +440,48 @@ jobs:
           [ -n "$PROFILE_UUID_NOTIFICATION_SERVICE_VISIONOS" ] && rm -f "$PP_DIR/$PROFILE_UUID_NOTIFICATION_SERVICE_VISIONOS.mobileprovision" || true
           [ -n "$ASC_KEY_PATH" ] && rm -f "$ASC_KEY_PATH" || true
           rm -f "$RUNNER_TEMP/distribution.p12" || true
+
+  # Ties the uploaded build to its commit: a GitHub release on the tag with
+  # the version, build number, commit and run. Kept out of the signing job so
+  # that job's token stays read-only.
+  release-record:
+    name: Record the release
+    needs: [release-guard, testflight]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+      VERSION: ${{ needs.release-guard.outputs.version }}
+      BUILD_NUMBER: ${{ github.run_number }}
+      TARGETS: ${{ inputs.targets || 'all' }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Create or update the GitHub release for the tag
+        run: |
+          set -euo pipefail
+          notes="$RUNNER_TEMP/release-notes.md"
+          {
+            echo "## TestFlight build"
+            echo
+            echo "| | |"
+            echo "| --- | --- |"
+            echo "| Version | $VERSION |"
+            echo "| Build number | $BUILD_NUMBER |"
+            echo "| Apps uploaded | $TARGETS |"
+            echo "| Commit | $GITHUB_SHA |"
+            echo "| Workflow run | $RUN_URL |"
+            echo
+            echo "The upload was accepted by App Store Connect. This record does"
+            echo "not show that processing finished or that the build is available"
+            echo "to testers."
+          } > "$notes"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file "$notes"
+          else
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
+              --title "iOS $VERSION ($BUILD_NUMBER)" --prerelease \
+              --generate-notes --notes-file "$notes"
+          fi

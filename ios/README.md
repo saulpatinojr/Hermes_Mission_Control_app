@@ -55,18 +55,57 @@ xcodebuild build -project MissionControl.xcodeproj \
 ```
 
 CI (`.github/workflows/ios.yml`) runs on the `xcode-27` runner image
-with Xcode 27.2 selected: it generates the project, builds the iOS
-app for the simulator, runs the unit tests on an iPhone simulator
-and an iPad simulator, and builds the visionOS app for the visionOS
-simulator — all unsigned — for every change under `ios/`.
+with Xcode 27.2 selected, unsigned, for every change under `ios/`. It
+runs three independent jobs, so one failure does not hide the others:
+
+- **Unit tests (iPhone simulator)** and **Unit tests (iPad simulator)** —
+  each generates the project, waits for its simulator to finish booting,
+  runs the unit tests, and uploads the xcodebuild log and the `.xcresult`
+  bundle as an artifact (kept 14 days).
+- **Build (iOS and visionOS simulators, unsigned)** — builds both apps.
+
+CI installs a pinned XcodeGen release with a verified checksum
+(`ios/scripts/install-xcodegen.sh`); change the version and checksum
+there together. Unit tests that need preferences use `InMemoryDefaults`
+(`MissionControlTests/InMemoryDefaults.swift`) rather than a real
+`UserDefaults` suite, so they do not depend on simulator services.
 
 ## Release — signing and TestFlight
 
-A separate, manually dispatched job in the same workflow
-(**Actions → iOS → Run workflow**) archives each app with manual
-signing and uploads it straight to App Store Connect / TestFlight.
-The unsigned CI above is never used for releases, and the release
-job never runs automatically.
+A release is a **tag on `main`**. Nothing else starts one: there is no
+release branch, and a run started from a branch only builds and tests.
+
+To release:
+
+1. Merge the work to `main` and wait for the checks to pass.
+2. Make sure `MARKETING_VERSION` in `project.yml` is the version you mean
+   to ship.
+3. Tag the commit on `main` as `ios-v<version>`, or `ios-v<version>-<n>`
+   for a further build of the same version, and push the tag:
+
+   ```sh
+   git tag ios-v0.1.0-2 <commit-on-main>
+   git push origin ios-v0.1.0-2
+   ```
+
+   Pushing the tag uploads both apps. To upload only one, run the
+   workflow by hand instead (**Actions → iOS → Run workflow**), pick the
+   tag under **Use workflow from**, and choose the app.
+
+What the workflow then does, in order:
+
+- **Check the release tag** (`ios/scripts/release-guard.sh`) refuses the
+  release unless the tag has that form, its version equals
+  `MARKETING_VERSION`, and the tagged commit is on `main`.
+- **Unit tests and simulator builds** run on the tagged commit.
+- **Archive and upload to TestFlight** runs in the `testflight`
+  environment, one upload at a time. A required approval and a
+  restriction to `ios-v*` tags are set on that environment in the
+  repository settings, not in this file.
+- **Record the release** creates a GitHub pre-release on the tag with the
+  version, build number, commit and workflow run, so every TestFlight
+  build can be traced to its commit. It records that the upload was
+  accepted, not that App Store Connect finished processing it.
 
 How it works:
 
@@ -81,7 +120,9 @@ How it works:
   `APPLE_TEAM_ID` and in `ExportOptions.plist` / `project.yml`.
   The Team ID is a public identifier, not a credential.
 - The build number for each release run is the Actions run number
-  (`CURRENT_PROJECT_VERSION`), so every upload is unique.
+  (`CURRENT_PROJECT_VERSION`), so every upload is unique. Re-running a
+  finished release run reuses its number, which App Store Connect
+  rejects; push a new tag instead.
 - Provisioning profiles are matched by name in
   `ExportOptions.plist`: `Mission Control App Store` (iOS) and
   `Mission Control Vision App Store` (visionOS).

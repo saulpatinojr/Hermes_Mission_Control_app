@@ -1,1078 +1,1187 @@
-import CoreFoundation
 import Foundation
 
+/// Connecting this device by scanning or typing the one-time code the
+/// computer shows. This file is the whole non-visual flow: the strict
+/// code reader (a mirror of the bridge's own codec in
+/// `bridge/pairing.py`), the confirm-first session, and the
+/// claim/wait/collect engine with injected clock and transport so
+/// tests are deterministic and never touch a network.
+///
+/// Secrets: the one-time code and the claim secret live in memory
+/// only and are dropped when the flow ends, however it ends. The
+/// secret the computer finally issues is handed to the caller once,
+/// to go straight into the Keychain. Nothing here logs, and every
+/// problem message is fixed plain words that never repeat any part
+/// of a code or a reply.
+
+// MARK: - Problems, in plain words
+
+enum PairingProblem: Error, Equatable {
+    case notAPairingCode
+    case unsupportedVersion
+    case codeTooLarge
+    case codeMalformed
+    case addressNotAllowed
+    case codeExpired
+    case duplicateConnection
+    case invalidDeviceLabel
+    case identityMismatch
+    case identityChangedAfterApproval
+    case finishedButNotSaved
+    case refused
+    case badRequest
+    case unreachable
+    case unexpectedAnswer
+    case timedOut
+    case cancelled
+
+    var plainMessage: String {
+        switch self {
+        case .notAPairingCode:
+            return "That isn't a connection code from the computer. Start connecting on the computer and scan or type the code it shows."
+        case .unsupportedVersion:
+            return "That code was made by a newer version. Update this app, then start again on the computer."
+        case .codeTooLarge:
+            return "That code is too long to be a connection code. Start again on the computer and use the code it shows."
+        case .codeMalformed:
+            return "That code couldn't be read. It may be incomplete. Start again on the computer and scan or type the whole code."
+        case .addressNotAllowed:
+            return "That code points to an address this app won't use. Start again on the computer and check the address it is set up with."
+        case .codeExpired:
+            return "That code has run out of time. Start again on the computer to get a fresh one."
+        case .duplicateConnection:
+            return "This device already has a connection for that computer. Remove the saved connection first, then start again on the computer."
+        case .invalidDeviceLabel:
+            return "Give this device a short, plain name — up to 64 characters."
+        case .identityMismatch:
+            return "The computer at that address isn't the one named in the code, so nothing was sent. Check the computer and start again."
+        case .identityChangedAfterApproval:
+            return "The computer answered as a different computer after approving, so nothing was saved. Start again on the computer."
+        case .finishedButNotSaved:
+            return "The computer approved this device, but the connection couldn't be checked afterwards, so nothing was saved. Start again on the computer."
+        case .refused:
+            return "The computer didn't accept this code. It may have run out of time or already been used. Start again on the computer."
+        case .badRequest:
+            return "The computer couldn't read this request. Start again on the computer."
+        case .unreachable:
+            return "This device couldn't reach the computer. Check both are online, then start again on the computer."
+        case .unexpectedAnswer:
+            return "The computer answered in a way this app doesn't understand, so nothing was saved. Start again on the computer."
+        case .timedOut:
+            return "This code ran out of time before approval finished. Start again on the computer."
+        case .cancelled:
+            return "Connecting was cancelled. Nothing was saved."
+        }
+    }
+}
+
+// MARK: - The offer inside a code
+
 struct PairingLabels: Equatable {
-    var environmentID: String?
+    var environmentId: String?
     var environmentName: String?
     var environmentRole: String?
-}
 
-struct PairingPayload: Equatable {
-    let baseURL: String
-    let pairingID: String
-    let code: String
-    let expiresAt: Int64
-    let labels: PairingLabels
-
-    var displayName: String {
-        labels.environmentName ?? "This computer"
+    var isEmpty: Bool {
+        environmentId == nil && environmentName == nil && environmentRole == nil
     }
 }
 
-enum PairingFlowError: Error, LocalizedError, Equatable {
-    case foreign
-    case unsupportedVersion
-    case malformed
-    case oversized
-    case expired
-    case timedOut
-    case disallowedAddress
-    case duplicate
-    case invalidDeviceLabel
-    case identityMismatchBeforeClaim
-    case identityMismatchAfterCollect
-    case claimRefused
-    case responseInvalid
-    case requestFailed
+/// One checked offer. The one-time code stays in memory only and is
+/// never printed: the description is fixed text.
+struct PairingOffer: CustomStringConvertible {
+    var baseURL: String
+    var pairingId: String
+    var code: String
+    var expiresAt: Date
+    var labels: PairingLabels
 
-    var errorDescription: String? {
-        switch self {
-        case .foreign:
-            "This isn’t a Mission Control pairing code."
-        case .unsupportedVersion:
-            "This pairing code version isn’t supported."
-        case .malformed:
-            "This pairing code can’t be read."
-        case .oversized:
-            "This pairing code is too long."
-        case .expired:
-            "This pairing request has expired. Start again with a new code."
-        case .timedOut:
-            "Approval took too long. Start again with a new code."
-        case .disallowedAddress:
-            "This address can’t be used for pairing."
-        case .duplicate:
-            "A connection for this computer already exists. Remove it first."
-        case .invalidDeviceLabel:
-            "Enter a plain device name of up to 64 characters."
-        case .identityMismatchBeforeClaim:
-            "The computer doesn’t match this request. No connection was made."
-        case .identityMismatchAfterCollect:
-            "The computer changed during pairing. The connection wasn’t saved."
-        case .claimRefused:
-            "The computer couldn’t start this connection. Start again with a new code."
-        case .responseInvalid:
-            "The computer returned an unexpected response. Start again."
-        case .requestFailed:
-            "We couldn’t complete the connection. Start again."
-        }
+    var description: String { "PairingOffer(redacted)" }
+
+    /// The address requests are built on: the code's address without
+    /// a single trailing slash, otherwise byte for byte as given.
+    var requestBaseURL: String {
+        baseURL.hasSuffix("/") ? String(baseURL.dropLast()) : baseURL
     }
 }
 
+// MARK: - Strict code reader
+
+/// Mirrors `decode_payload` and its checks in `bridge/pairing.py`:
+/// exact prefix and version, size bound, base64url, a JSON object
+/// with exactly the five known fields and no repeats, an HTTPS-only
+/// address in the one shape the bridge accepts, valid id and code
+/// shapes, a positive whole-number expiry, and plain-text labels.
 enum PairingPayloadParser {
     static let prefix = "mc-pair:v1:"
+    static let family = "mc-pair:"
     static let maxPayloadCharacters = 2_048
+    static let maxBaseURLCharacters = 512
+    static let maxLabelCharacters = 64
+    static let maxExpiresAt: Int64 = 9_007_199_254_740_991 // 2^53 - 1
 
-    private static let requiredFields: Set<String> = [
-        "base_url", "pairing_id", "code", "expires_at", "labels",
-    ]
-    private static let allowedFields = requiredFields
-    private static let allowedLabelFields: Set<String> = [
-        "environment_id", "environment_name", "environment_role",
-    ]
-
-    static func parse(_ text: String, now: Date = Date()) throws -> PairingPayload {
-        guard text.utf8.count <= maxPayloadCharacters else {
-            throw PairingFlowError.oversized
+    static func parse(_ text: String, now: Date) throws -> PairingOffer {
+        guard !text.isEmpty else { throw PairingProblem.notAPairingCode }
+        guard text.unicodeScalars.count <= maxPayloadCharacters else {
+            throw PairingProblem.codeTooLarge
         }
         guard text.hasPrefix(prefix) else {
-            if text.hasPrefix("mc-pair:") {
-                throw PairingFlowError.unsupportedVersion
-            }
-            throw PairingFlowError.foreign
+            throw text.hasPrefix(family)
+                ? PairingProblem.unsupportedVersion
+                : PairingProblem.notAPairingCode
         }
-
         let encoded = String(text.dropFirst(prefix.count))
         guard !encoded.isEmpty,
-              encoded.utf8.allSatisfy(isBase64URLByte),
-              encoded.utf8.count % 4 != 1 else {
-            throw PairingFlowError.malformed
+              encoded.allSatisfy(isBase64URLCharacter),
+              encoded.count % 4 != 1,
+              let raw = decodeBase64URL(encoded),
+              isValidUTF8(raw) else {
+            throw PairingProblem.codeMalformed
         }
-        let standard = encoded
-            .replacingOccurrences(of: "-", with: "+")
-            .replacingOccurrences(of: "_", with: "/")
-        let padded = standard + String(repeating: "=", count: (4 - standard.count % 4) % 4)
-        guard let json = Data(base64Encoded: padded) else {
-            throw PairingFlowError.malformed
-        }
-
+        let json: StrictJSON
         do {
-            var scanner = JSONDuplicateKeyScanner(data: json)
-            try scanner.scan()
+            json = try StrictJSONParser.parse(String(decoding: raw, as: UTF8.self))
         } catch {
-            throw PairingFlowError.malformed
+            throw PairingProblem.codeMalformed
         }
-
-        guard let object = try? JSONSerialization.jsonObject(with: json),
-              let fields = object as? [String: Any] else {
-            throw PairingFlowError.malformed
+        guard case .object(let fields) = json else {
+            throw PairingProblem.codeMalformed
         }
-        let keys = Set(fields.keys)
-        guard requiredFields.isSubset(of: keys) else {
-            throw PairingFlowError.malformed
+        let keys = Set(fields.map { $0.0 })
+        guard keys == ["base_url", "pairing_id", "code", "expires_at", "labels"],
+              case .string(let baseURL)? = json.field("base_url"),
+              case .string(let pairingId)? = json.field("pairing_id"),
+              case .string(let code)? = json.field("code"),
+              case .number(let expiryText)? = json.field("expires_at"),
+              case .object(let labelFields)? = json.field("labels") else {
+            throw PairingProblem.codeMalformed
         }
-        guard keys.isSubset(of: allowedFields) else {
-            throw PairingFlowError.malformed
+        try checkBaseURL(baseURL)
+        guard isValidId(pairingId), isValidTokenText(code),
+              let expiry = wholeNumber(expiryText),
+              expiry > 0, expiry <= maxExpiresAt else {
+            throw PairingProblem.codeMalformed
         }
-        guard let baseURL = fields["base_url"] as? String,
-              let pairingID = fields["pairing_id"] as? String,
-              let code = fields["code"] as? String,
-              isValidPairingID(pairingID),
-              isValidSecretText(code) else {
-            throw PairingFlowError.malformed
+        var labels = PairingLabels()
+        for (key, value) in labelFields {
+            guard case .string(let text) = value,
+                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  text.unicodeScalars.count <= maxLabelCharacters,
+                  isPlainText(text) else {
+                throw PairingProblem.codeMalformed
+            }
+            switch key {
+            case "environment_id": labels.environmentId = text
+            case "environment_name": labels.environmentName = text
+            case "environment_role": labels.environmentRole = text
+            default: throw PairingProblem.codeMalformed
+            }
         }
-        guard isAllowedAddress(baseURL) else {
-            throw PairingFlowError.disallowedAddress
-        }
-
-        guard let expiryNumber = fields["expires_at"] as? NSNumber,
-              isIntegerNumber(expiryNumber),
-              let expiry = Int64(expiryNumber.stringValue) else {
-            throw PairingFlowError.malformed
-        }
-        guard expiry > 0, expiry <= 9_007_199_254_740_991 else {
-            throw PairingFlowError.malformed
-        }
-        guard TimeInterval(expiry) > now.timeIntervalSince1970 else {
-            throw PairingFlowError.expired
-        }
-
-        guard let rawLabels = fields["labels"] as? [String: Any],
-              Set(rawLabels.keys).isSubset(of: allowedLabelFields) else {
-            throw PairingFlowError.malformed
-        }
-        let labels = try parseLabels(rawLabels)
-        return PairingPayload(
+        let expiresAt = Date(timeIntervalSince1970: TimeInterval(expiry))
+        guard now < expiresAt else { throw PairingProblem.codeExpired }
+        return PairingOffer(
             baseURL: baseURL,
-            pairingID: pairingID,
+            pairingId: pairingId,
             code: code,
-            expiresAt: expiry,
+            expiresAt: expiresAt,
             labels: labels)
     }
 
-    static func validateDeviceLabel(_ label: String) -> String? {
+    /// A positive whole number written as plain digits only: no sign,
+    /// no fraction, no exponent, no leading zero. The bridge refuses
+    /// every other JSON number shape for the expiry.
+    static func wholeNumber(_ text: String) -> Int64? {
+        guard let first = text.first, first >= "1", first <= "9",
+              text.allSatisfy({ $0 >= "0" && $0 <= "9" }) else {
+            return nil
+        }
+        return Int64(text)
+    }
+
+    // MARK: Shapes the bridge checks
+
+    static func isValidId(_ value: String) -> Bool {
+        value.count == 32 && value.allSatisfy {
+            ($0 >= "0" && $0 <= "9") || ($0 >= "a" && $0 <= "f")
+        }
+    }
+
+    static func isValidTokenText(_ value: String) -> Bool {
+        (22...128).contains(value.count) && value.allSatisfy(isBase64URLCharacter)
+    }
+
+    static func isBase64URLCharacter(_ character: Character) -> Bool {
+        character.isASCII
+            && (character.isLetter || character.isNumber
+                || character == "-" || character == "_")
+    }
+
+    /// No controls, invisible formatting or direction marks,
+    /// surrogates, private-use or unassigned characters, or line and
+    /// paragraph separators — the bridge's refused categories.
+    static func isPlainText(_ text: String) -> Bool {
+        let refused: [Unicode.GeneralCategory] = [
+            .control, .format, .surrogate, .privateUse, .unassigned,
+            .lineSeparator, .paragraphSeparator,
+        ]
+        return text.unicodeScalars.allSatisfy {
+            !refused.contains($0.properties.generalCategory)
+        }
+    }
+
+    /// The bridge's device-name rule: plain text, trimmed, not blank,
+    /// at most 64 characters.
+    static func cleanedDeviceLabel(_ label: String) -> String? {
+        guard label.unicodeScalars.count <= maxLabelCharacters * 4,
+              isPlainText(label) else {
+            return nil
+        }
         let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
-              trimmed.unicodeScalars.count <= 64,
-              isPlainText(trimmed) else {
+              trimmed.unicodeScalars.count <= maxLabelCharacters else {
             return nil
         }
         return trimmed
     }
 
-    static func boundedDeviceLabel(_ label: String) -> String {
-        var scalars = String.UnicodeScalarView()
-        for scalar in label.unicodeScalars.prefix(64) {
-            scalars.append(scalar)
-        }
-        return String(scalars)
+    private static func decodeBase64URL(_ encoded: String) -> Data? {
+        var standard = encoded
+            .replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        while standard.count % 4 != 0 { standard += "=" }
+        return Data(base64Encoded: standard)
     }
 
-    private static func parseLabels(_ raw: [String: Any]) throws -> PairingLabels {
-        func value(_ key: String) throws -> String? {
-            guard let item = raw[key] else { return nil }
-            guard let text = item as? String,
-                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  text.unicodeScalars.count <= 64,
-                  isPlainText(text) else {
-                throw PairingFlowError.malformed
+    /// Strict UTF-8: no overlong forms, no surrogates, nothing past
+    /// the last Unicode character. Foundation's lenient decoding
+    /// would otherwise repair bytes the bridge refuses.
+    static func isValidUTF8(_ data: Data) -> Bool {
+        let bytes = [UInt8](data)
+        var index = 0
+        while index < bytes.count {
+            let first = bytes[index]
+            if first < 0x80 { index += 1; continue }
+            let length: Int
+            var value: UInt32
+            let minimum: UInt32
+            switch first {
+            case 0xC2...0xDF: length = 2; value = UInt32(first & 0x1F); minimum = 0x80
+            case 0xE0...0xEF: length = 3; value = UInt32(first & 0x0F); minimum = 0x800
+            case 0xF0...0xF4: length = 4; value = UInt32(first & 0x07); minimum = 0x1_0000
+            default: return false
             }
-            return text
-        }
-        return try PairingLabels(
-            environmentID: value("environment_id"),
-            environmentName: value("environment_name"),
-            environmentRole: value("environment_role"))
-    }
-
-    private static func isBase64URLByte(_ byte: UInt8) -> Bool {
-        (65...90).contains(byte) || (97...122).contains(byte)
-            || (48...57).contains(byte) || byte == 45 || byte == 95
-    }
-
-    private static func isIntegerNumber(_ number: NSNumber) -> Bool {
-        guard CFGetTypeID(number as CFTypeRef) != CFBooleanGetTypeID() else { return false }
-        let type = String(cString: number.objCType)
-        return ["c", "s", "i", "l", "q", "C", "S", "I", "L", "Q"]
-            .contains(type)
-    }
-
-    private static func isValidPairingID(_ value: String) -> Bool {
-        value.utf8.count == 32
-            && value.utf8.allSatisfy {
-                (48...57).contains($0) || (97...102).contains($0)
+            guard index + length <= bytes.count else { return false }
+            for offset in 1..<length {
+                let byte = bytes[index + offset]
+                guard byte & 0xC0 == 0x80 else { return false }
+                value = (value << 6) | UInt32(byte & 0x3F)
             }
-    }
-
-    private static func isValidSecretText(_ value: String) -> Bool {
-        (22...128).contains(value.utf8.count)
-            && value.utf8.allSatisfy {
-                (65...90).contains($0) || (97...122).contains($0)
-                    || (48...57).contains($0) || $0 == 45 || $0 == 95
-            }
-    }
-
-    private static func isPlainText(_ value: String) -> Bool {
-        value.unicodeScalars.allSatisfy { scalar in
-            switch scalar.properties.generalCategory {
-            case .control, .format, .surrogate, .privateUse, .unassigned,
-                 .lineSeparator, .paragraphSeparator:
-                return false
-            default:
-                return true
-            }
-        }
-    }
-
-    private static func isAllowedAddress(_ value: String) -> Bool {
-        guard value.utf8.count <= 512,
-              value.utf8.allSatisfy({ (33...126).contains($0) }),
-              value.hasPrefix("https://"),
-              !value.contains("\\"),
-              !value.contains("?"),
-              !value.contains("#") else {
-            return false
-        }
-        let remainder = String(value.dropFirst("https://".count))
-        let authority: String
-        let path: String?
-        if let slash = remainder.firstIndex(of: "/") {
-            authority = String(remainder[..<slash])
-            path = String(remainder[slash...])
-        } else {
-            authority = remainder
-            path = nil
-        }
-        guard !authority.isEmpty, !authority.contains("@"),
-              let parsed = splitAuthority(authority),
-              isValidPort(parsed.port) else {
-            return false
-        }
-        if parsed.isIPv6 {
-            guard isValidIPv6(parsed.host) else { return false }
-        } else if parsed.host.unicodeScalars.allSatisfy({
-            (48...57).contains($0.value) || $0 == "."
-        }) {
-            guard isValidIPv4(parsed.host) else { return false }
-        } else {
-            guard isValidDNSName(parsed.host) else { return false }
-        }
-        return path.map(isValidPath) ?? true
-    }
-
-    private static func splitAuthority(
-        _ authority: String
-    ) -> (host: String, port: String?, isIPv6: Bool)? {
-        if authority.hasPrefix("[") {
-            guard let closing = authority.firstIndex(of: "]") else { return nil }
-            let host = String(authority[authority.index(after: authority.startIndex)..<closing])
-            let tail = String(authority[authority.index(after: closing)...])
-            if tail.isEmpty { return (host, nil, true) }
-            guard tail.hasPrefix(":") else { return nil }
-            return (host, String(tail.dropFirst()), true)
-        }
-        let pieces = authority.split(separator: ":", omittingEmptySubsequences: false)
-        guard pieces.count <= 2, !pieces[0].isEmpty else { return nil }
-        let port = pieces.count == 2 ? String(pieces[1]) : nil
-        return (String(pieces[0]), port, false)
-    }
-
-    private static func isValidPort(_ port: String?) -> Bool {
-        guard let port else { return true }
-        guard !port.isEmpty, port.utf8.count <= 5,
-              port.first != "0",
-              port.utf8.allSatisfy({ (48...57).contains($0) }),
-              let number = Int(port) else {
-            return false
-        }
-        return (1...65_535).contains(number)
-    }
-
-    private static func isValidDNSName(_ host: String) -> Bool {
-        guard host.utf8.count <= 253 else { return false }
-        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
-        guard !labels.isEmpty else { return false }
-        for label in labels {
-            guard (1...63).contains(label.utf8.count),
-                  let first = label.first, let last = label.last,
-                  isASCIIAlphaNumeric(first), isASCIIAlphaNumeric(last),
-                  label.allSatisfy({ isASCIIAlphaNumeric($0) || $0 == "-" }) else {
+            guard value >= minimum, value <= 0x10_FFFF,
+                  !(0xD800...0xDFFF).contains(value) else {
                 return false
             }
-        }
-        guard let final = labels.last.map(String.init) else { return false }
-        let finalIsNumeric = final.utf8.allSatisfy { (48...57).contains($0) }
-        let finalIsHexAddress = final.lowercased().hasPrefix("0x")
-            && final.utf8.dropFirst(2).allSatisfy {
-                (48...57).contains($0) || (65...70).contains($0)
-                    || (97...102).contains($0)
-            }
-        return !finalIsNumeric && !finalIsHexAddress
-    }
-
-    private static func isASCIIAlphaNumeric(_ character: Character) -> Bool {
-        guard let scalar = character.unicodeScalars.first,
-              character.unicodeScalars.count == 1 else {
-            return false
-        }
-        return (48...57).contains(scalar.value)
-            || (65...90).contains(scalar.value)
-            || (97...122).contains(scalar.value)
-    }
-
-    private static func isValidIPv4(_ value: String) -> Bool {
-        let groups = value.split(separator: ".", omittingEmptySubsequences: false)
-        guard groups.count == 4 else { return false }
-        return groups.allSatisfy { group in
-            guard !group.isEmpty, group.utf8.allSatisfy({ (48...57).contains($0) }),
-                  group.count == 1 || group.first != "0",
-                  let octet = Int(group) else {
-                return false
-            }
-            return (0...255).contains(octet)
-        }
-    }
-
-    private static func isValidIPv6(_ value: String) -> Bool {
-        guard !value.isEmpty,
-              !value.contains(":::"),
-              value.unicodeScalars.allSatisfy({
-                  (48...57).contains($0.value) || (65...70).contains($0.value)
-                      || (97...102).contains($0.value)
-                      || $0 == ":" || $0 == "."
-              }) else {
-            return false
-        }
-        let pieces = value.components(separatedBy: "::")
-        guard pieces.count <= 2 else { return false }
-        let compressed = pieces.count == 2
-        if !compressed && (value.hasPrefix(":") || value.hasSuffix(":")) {
-            return false
-        }
-        let left = pieces[0].split(separator: ":", omittingEmptySubsequences: true).map(String.init)
-        let right = compressed
-            ? pieces[1].split(separator: ":", omittingEmptySubsequences: true).map(String.init)
-            : []
-        var groups = left + right
-        if let last = groups.last, last.contains(".") {
-            guard isValidIPv4(last) else { return false }
-            groups[groups.count - 1] = "0"
-            groups.append("0")
-        } else if groups.contains(where: { $0.contains(".") }) {
-            return false
-        }
-        guard groups.allSatisfy({
-            (1...4).contains($0.utf8.count)
-                && $0.utf8.allSatisfy {
-                    (48...57).contains($0) || (65...70).contains($0)
-                        || (97...102).contains($0)
-                }
-        }) else {
-            return false
-        }
-        return compressed ? groups.count < 8 : groups.count == 8
-    }
-
-    private static func isValidPath(_ path: String) -> Bool {
-        guard path == "/" || path.hasPrefix("/") else { return false }
-        if path == "/" { return true }
-        let segments = path.dropFirst().split(separator: "/", omittingEmptySubsequences: false)
-        for (index, segmentSlice) in segments.enumerated() {
-            let segment = String(segmentSlice)
-            if segment.isEmpty {
-                if index == segments.count - 1 { continue }
-                return false
-            }
-            let bytes = Array(segment.utf8)
-            var decoded: [UInt8] = []
-            var cursor = 0
-            while cursor < bytes.count {
-                let byte = bytes[cursor]
-                if byte == 37 {
-                    guard cursor + 2 < bytes.count,
-                          let high = hexValue(bytes[cursor + 1]),
-                          let low = hexValue(bytes[cursor + 2]) else {
-                        return false
-                    }
-                    let escaped = high * 16 + low
-                    guard escaped >= 32, escaped < 127,
-                          escaped != 47, escaped != 92 else {
-                        return false
-                    }
-                    decoded.append(escaped)
-                    cursor += 3
-                    continue
-                }
-                guard isPathByte(byte) else { return false }
-                decoded.append(byte)
-                cursor += 1
-            }
-            if decoded == [46] || decoded == [46, 46] { return false }
+            index += length
         }
         return true
     }
 
-    private static func isPathByte(_ byte: UInt8) -> Bool {
-        (65...90).contains(byte) || (97...122).contains(byte)
-            || (48...57).contains(byte)
-            || [45, 46, 95, 126, 33, 36, 38, 39, 40, 41, 42, 43, 44, 59, 61, 58, 64]
-                .contains(byte)
+    // MARK: The address, exactly as the bridge checks it
+
+    /// Only `https://`, then an ASCII host name (whose last part is
+    /// not a number or a `0x` hex number), a dotted-decimal IPv4
+    /// address, or a bracketed IPv6 address, an optional port with no
+    /// leading zero, and an optional checked path. No user name or
+    /// password, no query, no fragment, no backslash, no spaces or
+    /// controls.
+    static func checkBaseURL(_ value: String) throws {
+        guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              value.unicodeScalars.count <= maxBaseURLCharacters,
+              value.unicodeScalars.allSatisfy({ (0x21...0x7E).contains($0.value) }),
+              !value.contains("\\"), !value.contains("?"), !value.contains("#"),
+              value.hasPrefix("https://") else {
+            throw PairingProblem.addressNotAllowed
+        }
+        let rest = String(value.dropFirst("https://".count))
+        let authority: String
+        let path: String?
+        if let slash = rest.firstIndex(of: "/") {
+            authority = String(rest[..<slash])
+            path = String(rest[slash...])
+        } else {
+            authority = rest
+            path = nil
+        }
+        guard !authority.isEmpty, !authority.contains("@") else {
+            throw PairingProblem.addressNotAllowed
+        }
+        if authority.hasPrefix("[") {
+            guard let close = authority.firstIndex(of: "]") else {
+                throw PairingProblem.addressNotAllowed
+            }
+            let host = String(authority[authority.index(after: authority.startIndex)..<close])
+            let tail = String(authority[authority.index(after: close)...])
+            guard !host.isEmpty,
+                  host.allSatisfy({ $0.isHexDigit || $0 == ":" || $0 == "." }),
+                  isValidIPv6(host) else {
+                throw PairingProblem.addressNotAllowed
+            }
+            try checkPort(tail)
+        } else {
+            let pieces = authority.split(separator: ":", omittingEmptySubsequences: false)
+            guard pieces.count == 1 || pieces.count == 2 else {
+                throw PairingProblem.addressNotAllowed
+            }
+            let host = String(pieces[0])
+            guard !host.isEmpty,
+                  host.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "." || $0 == "-") }) else {
+                throw PairingProblem.addressNotAllowed
+            }
+            try checkHost(host)
+            if pieces.count == 2 {
+                try checkPort(":" + String(pieces[1]))
+            }
+        }
+        try checkPath(path)
     }
 
-    private static func hexValue(_ byte: UInt8) -> UInt8? {
-        switch byte {
-        case 48...57: byte - 48
-        case 65...70: byte - 55
-        case 97...102: byte - 87
-        default: nil
+    private static func checkPort(_ tail: String) throws {
+        if tail.isEmpty { return }
+        guard tail.hasPrefix(":") else { throw PairingProblem.addressNotAllowed }
+        let port = String(tail.dropFirst())
+        guard (1...5).contains(port.count),
+              let first = port.first, first >= "1", first <= "9",
+              port.allSatisfy({ $0 >= "0" && $0 <= "9" }),
+              let number = Int(port), number < 65_536 else {
+            throw PairingProblem.addressNotAllowed
+        }
+    }
+
+    private static func checkHost(_ host: String) throws {
+        if host.allSatisfy({ ($0 >= "0" && $0 <= "9") || $0 == "." }) {
+            guard isValidIPv4(host) else { throw PairingProblem.addressNotAllowed }
+            return
+        }
+        guard host.count <= 253 else { throw PairingProblem.addressNotAllowed }
+        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+        for label in labels {
+            guard (1...63).contains(label.count),
+                  let first = label.first, let last = label.last,
+                  first.isASCII, first.isLetter || first.isNumber,
+                  last.isASCII, last.isLetter || last.isNumber,
+                  label.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }) else {
+                throw PairingProblem.addressNotAllowed
+            }
+        }
+        // A last part that is all digits or a 0x hex number makes some
+        // readers treat the whole name as an address, so it is refused
+        // rather than reinterpreted.
+        if let last = labels.last {
+            let text = String(last)
+            let allDigits = text.allSatisfy { $0 >= "0" && $0 <= "9" }
+            let hexLiteral = text.count >= 2
+                && text.hasPrefix("0")
+                && (text.dropFirst().hasPrefix("x") || text.dropFirst().hasPrefix("X"))
+                && text.dropFirst(2).allSatisfy { $0.isHexDigit }
+            guard !allDigits, !hexLiteral else {
+                throw PairingProblem.addressNotAllowed
+            }
+        }
+    }
+
+    static func isValidIPv4(_ host: String) -> Bool {
+        let parts = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4 else { return false }
+        return parts.allSatisfy { part in
+            (1...3).contains(part.count)
+                && part.allSatisfy { $0 >= "0" && $0 <= "9" }
+                && (part.count == 1 || !part.hasPrefix("0"))
+                && (Int(part) ?? 256) <= 255
+        }
+    }
+
+    static func isValidIPv6(_ host: String) -> Bool {
+        var text = host
+        if text.contains(".") {
+            // An embedded IPv4 tail stands for the last two groups.
+            guard let colon = text.lastIndex(of: ":"),
+                  isValidIPv4(String(text[text.index(after: colon)...])) else {
+                return false
+            }
+            text = String(text[...colon]) + "0:0"
+        }
+        func validGroup(_ group: Substring) -> Bool {
+            (1...4).contains(group.count) && group.allSatisfy { $0.isHexDigit }
+        }
+        let halves = text.components(separatedBy: "::")
+        if halves.count == 2 {
+            let left = halves[0].isEmpty
+                ? [] : halves[0].split(separator: ":", omittingEmptySubsequences: false)
+            let right = halves[1].isEmpty
+                ? [] : halves[1].split(separator: ":", omittingEmptySubsequences: false)
+            return left.count + right.count <= 7
+                && left.allSatisfy(validGroup)
+                && right.allSatisfy(validGroup)
+        }
+        guard halves.count == 1 else { return false }
+        let groups = text.split(separator: ":", omittingEmptySubsequences: false)
+        return groups.count == 8 && groups.allSatisfy(validGroup)
+    }
+
+    /// Each path segment uses standard URL path characters or valid
+    /// two-digit `%` escapes. Empty segments (other than one trailing
+    /// slash), `.` and `..` segments plain or escaped, and escapes
+    /// for controls, `/`, `\`, or non-ASCII bytes are refused.
+    private static func checkPath(_ path: String?) throws {
+        guard let path, path != "/" else { return }
+        let allowed = Set("._~!$&'()*+,;=:@-")
+        let segments = path.dropFirst().split(separator: "/", omittingEmptySubsequences: false)
+        for (index, segment) in segments.enumerated() {
+            if segment.isEmpty {
+                if index == segments.count - 1 { continue }
+                throw PairingProblem.addressNotAllowed
+            }
+            var decoded = ""
+            var position = segment.startIndex
+            while position < segment.endIndex {
+                let character = segment[position]
+                if character == "%" {
+                    let first = segment.index(after: position)
+                    guard first < segment.endIndex else {
+                        throw PairingProblem.addressNotAllowed
+                    }
+                    let second = segment.index(after: first)
+                    guard second < segment.endIndex,
+                          segment[first].isHexDigit, segment[second].isHexDigit,
+                          let byte = UInt8(String(segment[first...second]), radix: 16),
+                          byte >= 0x20, byte < 0x7F, byte != 0x2F, byte != 0x5C else {
+                        throw PairingProblem.addressNotAllowed
+                    }
+                    decoded.append(Character(Unicode.Scalar(byte)))
+                    position = segment.index(after: second)
+                } else {
+                    guard character.isASCII,
+                          character.isLetter || character.isNumber
+                            || allowed.contains(character) else {
+                        throw PairingProblem.addressNotAllowed
+                    }
+                    decoded.append(character)
+                    position = segment.index(after: position)
+                }
+            }
+            guard decoded != ".", decoded != ".." else {
+                throw PairingProblem.addressNotAllowed
+            }
         }
     }
 }
 
-/// A small structural JSON reader used only to reject duplicate object
-/// keys before Foundation decodes the payload into dictionaries.
-private struct JSONDuplicateKeyScanner {
-    private let bytes: [UInt8]
+// MARK: - Strict JSON
+
+/// Just enough JSON, read strictly: repeated fields are refused
+/// (Foundation's reader silently keeps the last one, which the
+/// bridge never does), numbers keep their exact written shape, and
+/// nothing may follow the value.
+enum StrictJSON {
+    case object([(String, StrictJSON)])
+    case array([StrictJSON])
+    case string(String)
+    case number(String)
+    case bool(Bool)
+    case null
+
+    func field(_ key: String) -> StrictJSON? {
+        guard case .object(let fields) = self else { return nil }
+        return fields.first { $0.0 == key }?.1
+    }
+
+    var keys: Set<String> {
+        guard case .object(let fields) = self else { return [] }
+        return Set(fields.map { $0.0 })
+    }
+
+    var stringValue: String? {
+        if case .string(let value) = self { return value }
+        return nil
+    }
+}
+
+struct StrictJSONError: Error {}
+
+struct StrictJSONParser {
+    private let scalars: [Unicode.Scalar]
     private var index = 0
 
-    init(data: Data) {
-        bytes = Array(data)
+    static func parse(_ text: String) throws -> StrictJSON {
+        var parser = StrictJSONParser(scalars: Array(text.unicodeScalars))
+        parser.skipWhitespace()
+        let value = try parser.parseValue(depth: 0)
+        parser.skipWhitespace()
+        guard parser.index == parser.scalars.count else { throw StrictJSONError() }
+        return value
     }
 
-    mutating func scan() throws {
-        try parseValue(depth: 0)
-        skipWhitespace()
-        guard index == bytes.count else { throw PairingFlowError.malformed }
-    }
-
-    private mutating func parseValue(depth: Int) throws {
-        guard depth <= 24 else { throw PairingFlowError.malformed }
-        skipWhitespace()
-        guard index < bytes.count else { throw PairingFlowError.malformed }
-        switch bytes[index] {
-        case 34:
-            _ = try parseString()
-        case 123:
-            try parseObject(depth: depth + 1)
-        case 91:
-            try parseArray(depth: depth + 1)
-        case 116:
-            try parseLiteral(Array("true".utf8))
-        case 102:
-            try parseLiteral(Array("false".utf8))
-        case 110:
-            try parseLiteral(Array("null".utf8))
-        default:
-            try parseNumber()
-        }
-    }
-
-    private mutating func parseObject(depth: Int) throws {
-        index += 1
-        skipWhitespace()
-        if consume(125) { return }
-        var keys = Set<Data>()
-        while true {
-            skipWhitespace()
-            let key = try parseString()
-            let keyData = Data(key.utf8)
-            guard keys.insert(keyData).inserted else {
-                throw PairingFlowError.malformed
-            }
-            skipWhitespace()
-            guard consume(58) else { throw PairingFlowError.malformed }
-            try parseValue(depth: depth)
-            skipWhitespace()
-            if consume(125) { return }
-            guard consume(44) else { throw PairingFlowError.malformed }
-        }
-    }
-
-    private mutating func parseArray(depth: Int) throws {
-        index += 1
-        skipWhitespace()
-        if consume(93) { return }
-        while true {
-            try parseValue(depth: depth)
-            skipWhitespace()
-            if consume(93) { return }
-            guard consume(44) else { throw PairingFlowError.malformed }
-        }
-    }
-
-    private mutating func parseString() throws -> String {
-        guard index < bytes.count, bytes[index] == 34 else {
-            throw PairingFlowError.malformed
-        }
-        let start = index
-        index += 1
-        while index < bytes.count {
-            let byte = bytes[index]
-            if byte == 34 {
-                index += 1
-                let encoded = Data(bytes[start..<index])
-                guard let value = try? JSONDecoder().decode(String.self, from: encoded) else {
-                    throw PairingFlowError.malformed
-                }
-                return value
-            }
-            if byte == 92 {
-                index += 1
-                guard index < bytes.count else { throw PairingFlowError.malformed }
-                index += 1
-            } else {
-                guard byte >= 32 else { throw PairingFlowError.malformed }
-                index += 1
-            }
-        }
-        throw PairingFlowError.malformed
-    }
-
-    private mutating func parseLiteral(_ literal: [UInt8]) throws {
-        guard index + literal.count <= bytes.count,
-              Array(bytes[index..<(index + literal.count)]) == literal else {
-            throw PairingFlowError.malformed
-        }
-        index += literal.count
-    }
-
-    private mutating func parseNumber() throws {
-        let start = index
-        if consume(45), index >= bytes.count { throw PairingFlowError.malformed }
-        if consume(48) {
-            // JSONSerialization below rejects a leading zero with more digits.
-        } else {
-            guard consumeDigit(minimum: 49, maximum: 57) else {
-                throw PairingFlowError.malformed
-            }
-            while consumeDigit(minimum: 48, maximum: 57) {}
-        }
-        if consume(46) {
-            guard consumeDigit(minimum: 48, maximum: 57) else {
-                throw PairingFlowError.malformed
-            }
-            while consumeDigit(minimum: 48, maximum: 57) {}
-        }
-        if consume(101) || consume(69) {
-            if !consume(43) { _ = consume(45) }
-            guard consumeDigit(minimum: 48, maximum: 57) else {
-                throw PairingFlowError.malformed
-            }
-            while consumeDigit(minimum: 48, maximum: 57) {}
-        }
-        guard index > start else { throw PairingFlowError.malformed }
-    }
-
-    private mutating func consumeDigit(minimum: UInt8, maximum: UInt8) -> Bool {
-        guard index < bytes.count, (minimum...maximum).contains(bytes[index]) else {
-            return false
-        }
-        index += 1
-        return true
-    }
-
-    private mutating func consume(_ byte: UInt8) -> Bool {
-        guard index < bytes.count, bytes[index] == byte else { return false }
-        index += 1
-        return true
+    private var current: Unicode.Scalar? {
+        index < scalars.count ? scalars[index] : nil
     }
 
     private mutating func skipWhitespace() {
-        while index < bytes.count, [9, 10, 13, 32].contains(bytes[index]) {
+        while let scalar = current,
+              scalar == " " || scalar == "\t" || scalar == "\n" || scalar == "\r" {
             index += 1
         }
     }
+
+    private mutating func expect(_ scalar: Unicode.Scalar) throws {
+        guard current == scalar else { throw StrictJSONError() }
+        index += 1
+    }
+
+    private mutating func parseValue(depth: Int) throws -> StrictJSON {
+        guard depth <= 16, let scalar = current else { throw StrictJSONError() }
+        switch scalar {
+        case "{":
+            index += 1
+            var fields: [(String, StrictJSON)] = []
+            skipWhitespace()
+            if current == "}" { index += 1; return .object(fields) }
+            while true {
+                skipWhitespace()
+                let key = try parseString()
+                guard !fields.contains(where: { $0.0 == key }) else {
+                    throw StrictJSONError()
+                }
+                skipWhitespace()
+                try expect(":")
+                skipWhitespace()
+                fields.append((key, try parseValue(depth: depth + 1)))
+                skipWhitespace()
+                if current == "," { index += 1; continue }
+                try expect("}")
+                return .object(fields)
+            }
+            throw StrictJSONError()
+        case "[":
+            index += 1
+            var items: [StrictJSON] = []
+            skipWhitespace()
+            if current == "]" { index += 1; return .array(items) }
+            while true {
+                skipWhitespace()
+                items.append(try parseValue(depth: depth + 1))
+                skipWhitespace()
+                if current == "," { index += 1; continue }
+                try expect("]")
+                return .array(items)
+            }
+            throw StrictJSONError()
+        case "\"":
+            return .string(try parseString())
+        case "t":
+            try expectWord("true")
+            return .bool(true)
+        case "f":
+            try expectWord("false")
+            return .bool(false)
+        case "n":
+            try expectWord("null")
+            return .null
+        default:
+            return .number(try parseNumber())
+        }
+    }
+
+    private mutating func expectWord(_ word: String) throws {
+        for scalar in word.unicodeScalars { try expect(scalar) }
+    }
+
+    private mutating func parseString() throws -> String {
+        try expect("\"")
+        var result = ""
+        while let scalar = current {
+            index += 1
+            switch scalar {
+            case "\"":
+                return result
+            case "\\":
+                guard let escape = current else { throw StrictJSONError() }
+                index += 1
+                switch escape {
+                case "\"": result.append("\"")
+                case "\\": result.append("\\")
+                case "/": result.append("/")
+                case "b": result.unicodeScalars.append(Unicode.Scalar(UInt8(8)))
+                case "f": result.unicodeScalars.append(Unicode.Scalar(UInt8(12)))
+                case "n": result.append("\n")
+                case "r": result.append("\r")
+                case "t": result.append("\t")
+                case "u":
+                    let first = try parseHexQuad()
+                    if (0xD800...0xDBFF).contains(first) {
+                        try expect("\\")
+                        try expect("u")
+                        let second = try parseHexQuad()
+                        guard (0xDC00...0xDFFF).contains(second) else {
+                            throw StrictJSONError()
+                        }
+                        let value = 0x1_0000
+                            + ((first - 0xD800) << 10) + (second - 0xDC00)
+                        guard let combined = Unicode.Scalar(value) else {
+                            throw StrictJSONError()
+                        }
+                        result.unicodeScalars.append(combined)
+                    } else {
+                        guard !(0xDC00...0xDFFF).contains(first),
+                              let single = Unicode.Scalar(first) else {
+                            throw StrictJSONError()
+                        }
+                        result.unicodeScalars.append(single)
+                    }
+                default:
+                    throw StrictJSONError()
+                }
+            default:
+                guard scalar.value >= 0x20 else { throw StrictJSONError() }
+                result.unicodeScalars.append(scalar)
+            }
+        }
+        throw StrictJSONError()
+    }
+
+    private mutating func parseHexQuad() throws -> UInt32 {
+        var value: UInt32 = 0
+        for _ in 0..<4 {
+            guard let scalar = current else { throw StrictJSONError() }
+            index += 1
+            let digit: UInt32
+            switch scalar.value {
+            case 0x30...0x39: digit = scalar.value - 0x30
+            case 0x41...0x46: digit = scalar.value - 0x41 + 10
+            case 0x61...0x66: digit = scalar.value - 0x61 + 10
+            default: throw StrictJSONError()
+            }
+            value = (value << 4) | digit
+        }
+        return value
+    }
+
+    private mutating func parseNumber() throws -> String {
+        let start = index
+        if current == "-" { index += 1 }
+        guard let first = current, (0x30...0x39).contains(first.value) else {
+            throw StrictJSONError()
+        }
+        if first == "0" {
+            index += 1
+        } else {
+            while let scalar = current, (0x30...0x39).contains(scalar.value) {
+                index += 1
+            }
+        }
+        if current == "." {
+            index += 1
+            guard let scalar = current, (0x30...0x39).contains(scalar.value) else {
+                throw StrictJSONError()
+            }
+            while let scalar = current, (0x30...0x39).contains(scalar.value) {
+                index += 1
+            }
+        }
+        if current == "e" || current == "E" {
+            index += 1
+            if current == "+" || current == "-" { index += 1 }
+            guard let scalar = current, (0x30...0x39).contains(scalar.value) else {
+                throw StrictJSONError()
+            }
+            while let scalar = current, (0x30...0x39).contains(scalar.value) {
+                index += 1
+            }
+        }
+        var text = ""
+        text.unicodeScalars.append(contentsOf: scalars[start..<index])
+        return text
+    }
 }
 
-struct PairingHealthResult {
-    var ok: Bool
-    var identity: BridgeIdentity?
-}
+// MARK: - Transport
 
 struct PairingHTTPResponse {
     var statusCode: Int
-    var retryAfter: String?
     var body: Data
+    var retryAfterSeconds: TimeInterval?
 }
 
 protocol PairingTransport {
-    func fetchHealth(baseURL: String) async throws -> PairingHealthResult
-    func claim(
-        baseURL: String,
-        pairingID: String,
-        code: String,
-        deviceLabel: String
-    ) async throws -> PairingHTTPResponse
-    func collect(
-        baseURL: String,
-        pairingID: String,
-        claimSecret: String
-    ) async throws -> PairingHTTPResponse
+    func send(_ request: URLRequest) async throws -> PairingHTTPResponse
 }
 
-enum PairingRequestBody {
-    static func claim(
-        pairingID: String,
-        code: String,
-        deviceLabel: String
-    ) -> [String: String] {
-        [
-            "pairing_id": pairingID,
-            "code": code,
-            "device_label": deviceLabel,
-        ]
-    }
-
-    static func collect(pairingID: String, claimSecret: String) -> [String: String] {
-        [
-            "pairing_id": pairingID,
-            "claim_secret": claimSecret,
-        ]
-    }
-}
-
-private final class PairingRedirectBlocker: NSObject, URLSessionTaskDelegate {
-    func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest,
-        completionHandler: @escaping (URLRequest?) -> Void
-    ) {
-        completionHandler(nil)
-    }
-}
-
-final class URLSessionPairingTransport: PairingTransport {
-    private let redirectBlocker: PairingRedirectBlocker
-    private let session: URLSession
-
-    init() {
-        let blocker = PairingRedirectBlocker()
-        redirectBlocker = blocker
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.httpCookieStorage = nil
-        configuration.urlCache = nil
-        session = URLSession(
-            configuration: configuration,
-            delegate: blocker,
-            delegateQueue: nil)
-    }
-
-    func fetchHealth(baseURL: String) async throws -> PairingHealthResult {
-        guard let url = PairingEndpoint.url(baseURL: baseURL, route: "/api/health") else {
-            throw PairingFlowError.disallowedAddress
+struct URLSessionPairingTransport: PairingTransport {
+    func send(_ request: URLRequest) async throws -> PairingHTTPResponse {
+        // Never follow a redirect: the code and the claim secret go
+        // only to the address the person confirmed, and the health
+        // identity checked first must be the server claimed against.
+        // A refused redirect surfaces its 3xx answer, which the
+        // engine treats as a failure; the final address is checked
+        // too. Default TLS validation is untouched.
+        let (data, response) = try await URLSession.shared.data(
+            for: request, delegate: RedirectGuard.delegate)
+        guard RedirectGuard.finalURLMatches(
+                requested: request.url, final: response.url),
+              let http = response as? HTTPURLResponse else {
+            throw PairingProblem.unexpectedAnswer
         }
-        var request = URLRequest(url: url)
-        request.httpMethod = "GET"
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        request.timeoutInterval = 10
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse,
-              (200..<300).contains(http.statusCode),
-              let object = try? JSONSerialization.jsonObject(with: data),
-              let fields = object as? [String: Any] else {
-            throw PairingFlowError.requestFailed
-        }
-        let statusText = fields["status"] as? String
-        let badStates = ["error", "failed", "offline", "stopped", "unhealthy"]
-        let ok = (fields["ok"] as? Bool) != false
-            && !(statusText.map { badStates.contains($0.lowercased()) } ?? false)
-        var identity: BridgeIdentity?
-        if let environment = fields["environment"] as? [String: Any],
-           let id = environment["id"] as? String,
-           let name = environment["name"] as? String {
-            identity = BridgeIdentity(
-                id: id,
-                name: name,
-                role: environment["role"] as? String)
-        }
-        return PairingHealthResult(ok: ok, identity: identity)
-    }
-
-    func claim(
-        baseURL: String,
-        pairingID: String,
-        code: String,
-        deviceLabel: String
-    ) async throws -> PairingHTTPResponse {
-        try await post(
-            baseURL: baseURL,
-            route: "/api/pairing/claim",
-            body: PairingRequestBody.claim(
-                pairingID: pairingID,
-                code: code,
-                deviceLabel: deviceLabel))
-    }
-
-    func collect(
-        baseURL: String,
-        pairingID: String,
-        claimSecret: String
-    ) async throws -> PairingHTTPResponse {
-        try await post(
-            baseURL: baseURL,
-            route: "/api/pairing/collect",
-            body: PairingRequestBody.collect(
-                pairingID: pairingID,
-                claimSecret: claimSecret))
-    }
-
-    private func post(
-        baseURL: String,
-        route: String,
-        body: [String: String]
-    ) async throws -> PairingHTTPResponse {
-        guard let url = PairingEndpoint.url(baseURL: baseURL, route: route) else {
-            throw PairingFlowError.disallowedAddress
-        }
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        request.timeoutInterval = 10
-        request.httpBody = try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw PairingFlowError.requestFailed
+        var retryAfter: TimeInterval?
+        if let text = http.value(forHTTPHeaderField: "Retry-After")?
+            .trimmingCharacters(in: .whitespaces),
+           let seconds = Int(text), seconds > 0 {
+            retryAfter = TimeInterval(seconds)
         }
         return PairingHTTPResponse(
-            statusCode: http.statusCode,
-            retryAfter: http.value(forHTTPHeaderField: "Retry-After"),
-            body: data)
+            statusCode: http.statusCode, body: data, retryAfterSeconds: retryAfter)
     }
 }
 
-enum PairingEndpoint {
-    static func url(baseURL: String, route: String) -> URL? {
-        guard var components = URLComponents(string: baseURL),
-              components.query == nil,
-              components.fragment == nil else {
-            return nil
-        }
-        var path = components.path
-        if path.hasSuffix("/") { path.removeLast() }
-        components.path = path + route
-        return components.url
-    }
+// MARK: - Success
+
+/// What a finished connection hands back, once. The issued secret
+/// goes straight to the Keychain; the description never shows it.
+struct PairingSuccess: CustomStringConvertible {
+    var address: String
+    var suggestedName: String
+    var identity: BridgeIdentity?
+    var metadata: PairedDeviceMetadata
+    var issuedSecret: String
+
+    var description: String { "PairingSuccess(redacted)" }
 }
 
-struct ExistingPairingConnection {
-    var bridgeURL: String
-    var environmentID: String?
-}
+// MARK: - Engine
 
-enum PairingDuplicateCheck {
-    static func validate(
-        payload: PairingPayload,
-        existing: [ExistingPairingConnection]
-    ) throws {
-        try validate(
-            baseURL: payload.baseURL,
-            environmentID: payload.labels.environmentID,
-            existing: existing)
-    }
-
-    static func validate(
-        baseURL: String,
-        environmentID: String?,
-        existing: [ExistingPairingConnection]
-    ) throws {
-        let target = canonicalAddress(baseURL)
-        let duplicate = existing.contains { entry in
-            if let target,
-               let existingAddress = canonicalAddress(entry.bridgeURL),
-               target == existingAddress {
-                return true
-            }
-            return environmentID != nil && environmentID == entry.environmentID
-        }
-        if duplicate { throw PairingFlowError.duplicate }
-    }
-
-    private static func canonicalAddress(_ value: String) -> String? {
-        guard let normalized = try? normalizeBridgeURL(value),
-              var components = URLComponents(string: normalized) else {
-            return nil
-        }
-        components.host = components.host?.lowercased()
-        return components.string
-    }
-}
-
-enum PairingPreparation {
-    static func prepare(
-        _ text: String,
-        existing: [ExistingPairingConnection],
-        now: Date = Date()
-    ) throws -> PairingPayload {
-        let payload = try PairingPayloadParser.parse(text, now: now)
-        try PairingDuplicateCheck.validate(payload: payload, existing: existing)
-        return payload
-    }
-}
-
-enum PairingAccessPolicy {
-    static func canVerifyChanges(scope: String?) -> Bool {
-        scope == "controls"
-    }
-
-    static func requiresViewOnly(scope: String?) -> Bool {
-        scope == "read"
-    }
-}
-
-struct PairingCompletion {
-    var identity: BridgeIdentity
-    var deviceID: String
-    var deviceLabel: String
-    var scope: String
-    var deviceCredential: String
-}
-
-struct PairingFlowRunner {
-    let transport: PairingTransport
-    var now: () -> Date = Date.init
+/// Claim, wait, collect — after the person's explicit tap, never
+/// before. The computer's identity is checked against the code's
+/// labels before anything is claimed and again after approval,
+/// before anything is saved. Polling is bounded well inside the
+/// bridge's rate limit (one claim, then about every five seconds,
+/// honouring `Retry-After`, never past the code's expiry), and a
+/// generic refusal while the code is still live is only ever read
+/// as "still waiting": the bridge deliberately does not say whether
+/// approval is pending, was declined, or is gone, and neither do we.
+struct PairingEngine {
+    var transport: PairingTransport = URLSessionPairingTransport()
+    var now: () -> Date = { Date() }
     var sleep: (TimeInterval) async throws -> Void = { seconds in
-        let maxSeconds = TimeInterval(UInt64.max / 1_000_000_000)
-        let boundedSeconds = min(max(0, seconds), maxSeconds)
-        let nanoseconds = UInt64(boundedSeconds * 1_000_000_000)
-        try await Task.sleep(nanoseconds: nanoseconds)
+        try await Task.sleep(for: .seconds(seconds))
     }
+    var isCancelled: () -> Bool = { Task.isCancelled }
     var pollInterval: TimeInterval = 5
-    var maxWaitInterval: TimeInterval = 600
 
-    func prepare(
-        _ text: String,
-        existing: [ExistingPairingConnection]
-    ) throws -> PairingPayload {
-        try PairingPreparation.prepare(text, existing: existing, now: now())
-    }
-
-    func run(
-        payload: PairingPayload,
+    func connect(
+        offer: PairingOffer,
         deviceLabel: String,
-        onWaiting: () -> Void = {}
-    ) async throws -> PairingCompletion {
-        guard let cleanLabel = PairingPayloadParser.validateDeviceLabel(deviceLabel) else {
-            throw PairingFlowError.invalidDeviceLabel
+        existing: [EnvironmentEntry] = []
+    ) async throws -> PairingSuccess {
+        try checkLive(offer)
+        let before = try await fetchHealth(offer)
+        guard identity(before, matches: offer.labels) else {
+            throw PairingProblem.identityMismatch
         }
-        guard now().timeIntervalSince1970 < TimeInterval(payload.expiresAt) else {
-            throw PairingFlowError.expired
+        // A real code may name no computer at all, so the identity
+        // the computer itself just reported is checked against the
+        // saved connections here, before anything is claimed: a
+        // known computer at another address must not burn the
+        // one-time code and only fail when saving.
+        guard !PairingSession.conflicts(
+            address: offer.baseURL,
+            environmentId: before.id ?? offer.labels.environmentId,
+            with: existing) else {
+            throw PairingProblem.duplicateConnection
         }
+        let claimSecret = try await claim(offer: offer, deviceLabel: deviceLabel)
+        let collected = try await collect(
+            offer: offer, claimSecret: claimSecret, deviceLabel: deviceLabel)
 
-        let initialHealth: PairingHealthResult
+        // The computer has issued this device's secret exactly once.
+        // Check it is still the computer that was confirmed before
+        // anything is saved; any doubt discards the secret unsaved.
+        let after: PairingHealth
         do {
-            initialHealth = try await transport.fetchHealth(baseURL: payload.baseURL)
-        } catch is CancellationError {
-            throw CancellationError()
+            after = try await fetchHealth(offer)
+        } catch let problem as PairingProblem where problem == .cancelled {
+            throw problem
         } catch {
-            throw PairingFlowError.requestFailed
+            throw PairingProblem.finishedButNotSaved
         }
-        guard initialHealth.ok,
-              let initialIdentity = initialHealth.identity,
-              labels(payload.labels, match: initialIdentity) else {
-            throw PairingFlowError.identityMismatchBeforeClaim
+        guard identity(after, matches: offer.labels),
+              before.id == nil || after.id == before.id else {
+            throw PairingProblem.identityChangedAfterApproval
         }
-        try Task.checkCancellation()
-        guard now().timeIntervalSince1970 < TimeInterval(payload.expiresAt) else {
-            throw PairingFlowError.expired
-        }
-
-        let claimResponse: PairingHTTPResponse
-        do {
-            claimResponse = try await transport.claim(
-                baseURL: payload.baseURL,
-                pairingID: payload.pairingID,
-                code: payload.code,
-                deviceLabel: cleanLabel)
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
-            throw PairingFlowError.requestFailed
-        }
-        guard claimResponse.statusCode == 200,
-              let claimSecret = parseClaim(
-                claimResponse.body,
-                expectedPairingID: payload.pairingID) else {
-            throw PairingFlowError.claimRefused
+        // An identity that only appears now is still checked before
+        // anything is saved, so the issued secret is discarded
+        // rather than kept beside a connection that already exists.
+        guard !PairingSession.conflicts(
+            address: offer.baseURL,
+            environmentId: after.id ?? offer.labels.environmentId,
+            with: existing) else {
+            throw PairingProblem.duplicateConnection
         }
 
-        onWaiting()
-        let timeoutAt = now().timeIntervalSince1970 + max(0, maxWaitInterval)
-        let deadline = min(TimeInterval(payload.expiresAt), timeoutAt)
-        var nextDelay = pollInterval
-        while now().timeIntervalSince1970 < deadline {
-            try Task.checkCancellation()
-            let remaining = deadline - now().timeIntervalSince1970
-            do {
-                try await sleep(min(nextDelay, max(0, remaining)))
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                throw PairingFlowError.requestFailed
-            }
-            try Task.checkCancellation()
-            guard now().timeIntervalSince1970 < deadline else {
-                break
-            }
-
-            let response: PairingHTTPResponse
-            do {
-                response = try await transport.collect(
-                    baseURL: payload.baseURL,
-                    pairingID: payload.pairingID,
-                    claimSecret: claimSecret)
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                // Collect is one-time. Never retry a request whose reply was lost.
-                throw PairingFlowError.requestFailed
-            }
-
-            if response.statusCode == 401 {
-                nextDelay = pollInterval
-                onWaiting()
-                continue
-            }
-            if response.statusCode == 429 {
-                nextDelay = max(pollInterval, retryDelay(response.retryAfter))
-                onWaiting()
-                continue
-            }
-            guard response.statusCode == 200,
-                  let collected = parseCollect(
-                    response.body,
-                    expectedLabel: cleanLabel) else {
-                throw PairingFlowError.requestFailed
-            }
-
-            let finalHealth: PairingHealthResult
-            do {
-                finalHealth = try await transport.fetchHealth(baseURL: payload.baseURL)
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                throw PairingFlowError.identityMismatchAfterCollect
-            }
-            guard finalHealth.ok,
-                  let finalIdentity = finalHealth.identity,
-                  finalIdentity == initialIdentity,
-                  labels(payload.labels, match: finalIdentity) else {
-                throw PairingFlowError.identityMismatchAfterCollect
-            }
-            return PairingCompletion(
-                identity: finalIdentity,
-                deviceID: collected.deviceID,
-                deviceLabel: collected.deviceLabel,
-                scope: collected.scope,
-                deviceCredential: collected.credential)
+        var identity: BridgeIdentity?
+        if let id = after.id {
+            // The id is kept even when the computer reports no name,
+            // so later duplicate and mismatch checks can never be
+            // skipped for want of a name.
+            identity = BridgeIdentity(
+                id: id,
+                name: after.name ?? offer.labels.environmentName ?? "My computer",
+                role: after.role)
         }
-        if TimeInterval(payload.expiresAt) <= timeoutAt {
-            throw PairingFlowError.expired
-        }
-        throw PairingFlowError.timedOut
+        return PairingSuccess(
+            address: offer.requestBaseURL,
+            suggestedName: after.name ?? offer.labels.environmentName ?? "My computer",
+            identity: identity,
+            metadata: PairedDeviceMetadata(
+                deviceId: collected.deviceId,
+                label: collected.label,
+                scope: collected.level,
+                authKind: .paired),
+            issuedSecret: collected.issuedSecret)
     }
 
-    private func labels(_ labels: PairingLabels, match identity: BridgeIdentity) -> Bool {
-        if let id = labels.environmentID, id != identity.id { return false }
-        if let name = labels.environmentName, name != identity.name { return false }
-        if let role = labels.environmentRole, role != identity.role { return false }
+    // MARK: Steps
+
+    private struct PairingHealth {
+        var id: String?
+        var name: String?
+        var role: String?
+    }
+
+    private func fetchHealth(_ offer: PairingOffer) async throws -> PairingHealth {
+        let response = try await send(request(offer: offer, path: "/api/health", body: nil))
+        guard response.statusCode == 200,
+              let json = strictObject(response.body),
+              case .bool(true)? = json.field("ok") else {
+            throw response.statusCode == 200
+                ? PairingProblem.unexpectedAnswer : PairingProblem.unreachable
+        }
+        var health = PairingHealth()
+        if let environment = json.field("environment") {
+            guard case .object = environment else {
+                throw PairingProblem.unexpectedAnswer
+            }
+            func present(_ key: String) -> String? {
+                guard let value = environment.field(key)?.stringValue,
+                      !value.isEmpty else {
+                    return nil
+                }
+                return value
+            }
+            health.id = present("id")
+            health.name = present("name")
+            health.role = present("role")
+        }
+        return health
+    }
+
+    private func identity(_ health: PairingHealth, matches labels: PairingLabels) -> Bool {
+        if let expected = labels.environmentId, health.id != expected { return false }
+        if let expected = labels.environmentName, health.name != expected { return false }
+        if let expected = labels.environmentRole, health.role != expected { return false }
         return true
     }
 
-    private func parseClaim(
-        _ data: Data,
-        expectedPairingID: String
-    ) -> String? {
-        guard let fields = exactResponse(
-            data,
-            keys: ["ok", "pairing_id", "claim_secret", "state"]),
-              jsonBoolean(fields["ok"]) == true,
-              fields["pairing_id"] as? String == expectedPairingID,
-              fields["state"] as? String == "claimed",
-              let secret = fields["claim_secret"] as? String,
-              (22...128).contains(secret.utf8.count),
-              secret.utf8.allSatisfy({
-                  (65...90).contains($0) || (97...122).contains($0)
-                      || (48...57).contains($0) || $0 == 45 || $0 == 95
-              }) else {
-            return nil
+    private func claim(offer: PairingOffer, deviceLabel: String) async throws -> String {
+        while true {
+            try checkLive(offer)
+            let response = try await send(request(
+                offer: offer,
+                path: "/api/pairing/claim",
+                body: [
+                    "pairing_id": offer.pairingId,
+                    "code": offer.code,
+                    "device_label": deviceLabel,
+                ]))
+            switch response.statusCode {
+            case 200:
+                // Exactly ok, pairing_id, claim_secret, state="claimed".
+                guard let json = strictObject(response.body),
+                      json.keys == ["ok", "pairing_id", "claim_secret", "state"],
+                      case .bool(true)? = json.field("ok"),
+                      json.field("pairing_id")?.stringValue == offer.pairingId,
+                      json.field("state")?.stringValue == "claimed",
+                      let secret = json.field("claim_secret")?.stringValue,
+                      PairingPayloadParser.isValidTokenText(secret) else {
+                    throw PairingProblem.unexpectedAnswer
+                }
+                return secret
+            case 429:
+                // The bridge rate-limits before the claim itself, so
+                // nothing was claimed; wait as told, inside the
+                // code's life, then ask once more.
+                try await wait(retryDelay(response), offer: offer)
+            case 400:
+                throw PairingProblem.badRequest
+            case 401:
+                throw PairingProblem.refused
+            default:
+                throw PairingProblem.unexpectedAnswer
+            }
         }
-        return secret
+        throw PairingProblem.timedOut
     }
 
-    private func parseCollect(
-        _ data: Data,
-        expectedLabel: String
-    ) -> (deviceID: String, credential: String, deviceLabel: String, scope: String)? {
-        guard let fields = exactResponse(
-            data,
-            keys: ["ok", "device_id", "credential", "label", "scope"]),
-              jsonBoolean(fields["ok"]) == true,
-              let deviceID = fields["device_id"] as? String,
-              deviceID.utf8.count == 32,
-              deviceID.utf8.allSatisfy({
-                  (48...57).contains($0) || (97...102).contains($0)
-              }),
-              let credential = fields["credential"] as? String,
-              (22...128).contains(credential.utf8.count),
-              credential.utf8.allSatisfy({
-                  (65...90).contains($0) || (97...122).contains($0)
-                      || (48...57).contains($0) || $0 == 45 || $0 == 95
-              }),
-              let label = fields["label"] as? String,
-              label == expectedLabel,
-              let scope = fields["scope"] as? String,
-              scope == "read" || scope == "controls" else {
-            return nil
-        }
-        return (deviceID, credential, label, scope)
+    private struct Collected {
+        var deviceId: String
+        var issuedSecret: String
+        var label: String
+        var level: PairedAccessLevel
     }
 
-    private func exactResponse(_ data: Data, keys: Set<String>) -> [String: Any]? {
-        guard data.count <= 4_096 else { return nil }
-        var scanner = JSONDuplicateKeyScanner(data: data)
+    private func collect(
+        offer: PairingOffer,
+        claimSecret: String,
+        deviceLabel: String
+    ) async throws -> Collected {
+        while true {
+            try checkLive(offer)
+            // A lost reply here can mean the one-time secret was
+            // already issued and is gone, so a network failure ends
+            // the flow plainly instead of asking again.
+            let response = try await send(request(
+                offer: offer,
+                path: "/api/pairing/collect",
+                body: [
+                    "pairing_id": offer.pairingId,
+                    "claim_secret": claimSecret,
+                ]))
+            switch response.statusCode {
+            case 200:
+                // Exactly ok, device_id, credential, label, scope.
+                guard let json = strictObject(response.body),
+                      json.keys == ["ok", "device_id", "credential", "label", "scope"],
+                      case .bool(true)? = json.field("ok"),
+                      let deviceId = json.field("device_id")?.stringValue,
+                      PairingPayloadParser.isValidId(deviceId),
+                      let secret = json.field("credential")?.stringValue,
+                      PairingPayloadParser.isValidTokenText(secret),
+                      json.field("label")?.stringValue == deviceLabel,
+                      let levelText = json.field("scope")?.stringValue,
+                      let level = PairedAccessLevel(rawValue: levelText) else {
+                    throw PairingProblem.finishedButNotSaved
+                }
+                return Collected(
+                    deviceId: deviceId,
+                    issuedSecret: secret,
+                    label: deviceLabel,
+                    level: level)
+            case 401:
+                // Still waiting, declined, expired, and already
+                // collected are one indistinguishable answer. While
+                // the code is live this is only "still waiting".
+                try await wait(pollInterval, offer: offer)
+            case 429:
+                try await wait(retryDelay(response), offer: offer)
+            case 400:
+                throw PairingProblem.badRequest
+            default:
+                throw PairingProblem.unexpectedAnswer
+            }
+        }
+        throw PairingProblem.timedOut
+    }
+
+    // MARK: Plumbing
+
+    private func checkLive(_ offer: PairingOffer) throws {
+        if isCancelled() { throw PairingProblem.cancelled }
+        if now() >= offer.expiresAt { throw PairingProblem.timedOut }
+    }
+
+    private func retryDelay(_ response: PairingHTTPResponse) -> TimeInterval {
+        max(1, response.retryAfterSeconds ?? pollInterval)
+    }
+
+    /// Sleeps only if the next ask would still land inside the code's
+    /// life; otherwise the code has run out of time.
+    private func wait(_ seconds: TimeInterval, offer: PairingOffer) async throws {
+        if isCancelled() { throw PairingProblem.cancelled }
+        guard now().addingTimeInterval(seconds) < offer.expiresAt else {
+            throw PairingProblem.timedOut
+        }
         do {
-            try scanner.scan()
+            try await sleep(seconds)
         } catch {
-            return nil
+            throw PairingProblem.cancelled
         }
-        guard let object = try? JSONSerialization.jsonObject(with: data),
-              let fields = object as? [String: Any],
-              Set(fields.keys) == keys else {
-            return nil
-        }
-        return fields
+        if isCancelled() { throw PairingProblem.cancelled }
     }
 
-    private func jsonBoolean(_ value: Any?) -> Bool? {
-        guard let number = value as? NSNumber,
-              CFGetTypeID(number as CFTypeRef) == CFBooleanGetTypeID() else {
-            return nil
+    private func send(_ request: URLRequest) async throws -> PairingHTTPResponse {
+        do {
+            return try await transport.send(request)
+        } catch let problem as PairingProblem {
+            throw problem
+        } catch is CancellationError {
+            throw PairingProblem.cancelled
+        } catch {
+            if isCancelled() { throw PairingProblem.cancelled }
+            throw PairingProblem.unreachable
         }
-        return number.boolValue
     }
 
-    private func retryDelay(_ value: String?) -> TimeInterval {
-        guard let value,
-              !value.isEmpty,
-              value.utf8.allSatisfy({ (48...57).contains($0) }),
-              let seconds = Int(value) else {
-            return pollInterval
+    private func request(
+        offer: PairingOffer,
+        path: String,
+        body: [String: String]?
+    ) -> URLRequest {
+        // The address was checked when the code was read, so this
+        // join always forms a URL; the fallback only satisfies the
+        // compiler and is never sent to.
+        let url = URL(string: offer.requestBaseURL + path)
+            ?? URL(string: "https://invalid.invalid")!
+        var request = URLRequest(url: url)
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        request.timeoutInterval = 10
+        if let body {
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try? JSONSerialization.data(
+                withJSONObject: body, options: [.sortedKeys])
+        } else {
+            request.httpMethod = "GET"
         }
-        return TimeInterval(max(1, seconds))
+        return request
+    }
+
+    private func strictObject(_ data: Data) -> StrictJSON? {
+        guard data.count <= 16_384,
+              PairingPayloadParser.isValidUTF8(data),
+              let json = try? StrictJSONParser.parse(String(decoding: data, as: UTF8.self)),
+              case .object = json else {
+            return nil
+        }
+        return json
+    }
+}
+
+// MARK: - Confirm-first session
+
+/// What the person is shown before anything is sent: which computer,
+/// at which address, and until when the code lives. No secret is in
+/// here.
+struct PairingConfirmation: Equatable {
+    var computerName: String
+    var address: String
+    var expiresAt: Date
+}
+
+/// One connecting attempt. Reading a scanned or typed code never
+/// makes a network call, claims, connects, or replaces a saved
+/// connection; only `confirm`, called from the person's explicit
+/// tap, talks to the computer. The offer — and the one-time code in
+/// it — is dropped when the attempt ends, however it ends.
+final class PairingSession {
+    private let engine: PairingEngine
+    private var offer: PairingOffer?
+    private(set) var confirmation: PairingConfirmation?
+
+    init(engine: PairingEngine = PairingEngine()) {
+        self.engine = engine
+    }
+
+    @discardableResult
+    func submit(
+        text: String,
+        existing: [EnvironmentEntry]
+    ) throws -> PairingConfirmation {
+        offer = nil
+        confirmation = nil
+        // A pasted code may carry a trailing newline; the code itself
+        // is then read strictly, exactly as scanned.
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let checked = try PairingPayloadParser.parse(trimmed, now: engine.now())
+        guard !Self.conflicts(checked, with: existing) else {
+            throw PairingProblem.duplicateConnection
+        }
+        offer = checked
+        let summary = PairingConfirmation(
+            computerName: checked.labels.environmentName ?? "Your computer",
+            address: checked.baseURL,
+            expiresAt: checked.expiresAt)
+        confirmation = summary
+        return summary
+    }
+
+    func confirm(
+        deviceLabel: String,
+        existing: [EnvironmentEntry]
+    ) async throws -> PairingSuccess {
+        guard let offer else { throw PairingProblem.codeMalformed }
+        // A name the person can fix keeps the offer; everything past
+        // this point ends the attempt one way or another.
+        guard let label = PairingPayloadParser.cleanedDeviceLabel(deviceLabel) else {
+            throw PairingProblem.invalidDeviceLabel
+        }
+        self.offer = nil
+        confirmation = nil
+        guard !Self.conflicts(offer, with: existing) else {
+            throw PairingProblem.duplicateConnection
+        }
+        guard engine.now() < offer.expiresAt else {
+            throw PairingProblem.codeExpired
+        }
+        return try await engine.connect(
+            offer: offer, deviceLabel: label, existing: existing)
+    }
+
+    func abandon() {
+        offer = nil
+        confirmation = nil
+    }
+
+    /// A saved connection for the same address or the same computer
+    /// identity blocks connecting: the person removes it first, and
+    /// nothing is ever silently replaced.
+    static func conflicts(_ offer: PairingOffer, with existing: [EnvironmentEntry]) -> Bool {
+        conflicts(
+            address: offer.baseURL,
+            environmentId: offer.labels.environmentId,
+            with: existing)
+    }
+
+    static func conflicts(
+        address: String,
+        environmentId: String?,
+        with existing: [EnvironmentEntry]
+    ) -> Bool {
+        let canonical = canonicalAddress(address)
+        return existing.contains { entry in
+            if canonicalAddress(entry.bridgeUrl) == canonical { return true }
+            if let environmentId,
+               entry.identity?.id == environmentId || entry.id == environmentId {
+                return true
+            }
+            return false
+        }
+    }
+
+    /// One spelling for an address: lower-cased scheme and host, no
+    /// default port, no trailing slash, no query or fragment.
+    static func canonicalAddress(_ value: String) -> String {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard var components = URLComponents(string: trimmed),
+              let scheme = components.scheme?.lowercased(),
+              let host = components.host?.lowercased(), !host.isEmpty else {
+            return trimmed.lowercased()
+        }
+        components.scheme = scheme
+        components.host = host
+        if (scheme == "https" && components.port == 443)
+            || (scheme == "http" && components.port == 80) {
+            components.port = nil
+        }
+        components.query = nil
+        components.fragment = nil
+        while components.path.hasSuffix("/") { components.path.removeLast() }
+        return components.string ?? trimmed.lowercased()
     }
 }

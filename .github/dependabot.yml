@@ -23,7 +23,10 @@ updates:
         patterns:
           - "*"
 
-  # npm — pnpm workspace root (package.json, landed with the Replit link-up).
+  # npm — the pnpm workspace. One block at the root covers every package
+  # (app/, artifacts/*, lib/*, scripts): they share the root pnpm-lock.yaml,
+  # so a block for a sub-directory edits a manifest without the lockfile and
+  # fails the frozen install. Do not add per-package npm blocks.
   - package-ecosystem: "npm"
     directory: "/"
     schedule:
@@ -34,15 +37,11 @@ updates:
     open-pull-requests-limit: 5
     labels:
       - "dependencies"
-
-  # npm — the Mission Control app (app/package.json).
-  - package-ecosystem: "npm"
-    directory: "/app"
-    schedule:
-      interval: "weekly"
-      day: "monday"
-      time: "06:00"
-      timezone: "Etc/UTC"
-    open-pull-requests-limit: 5
-    labels:
-      - "dependencies"
+    ignore:
+      # Version 4 renamed the components this package exports (PanelGroup,
+      # PanelResizeHandle). The only code using them is the stock
+      # ui/resizable.tsx, which nothing in the app imports, so the migration
+      # cannot be checked visually. Take it by hand when that component is
+      # either used or removed.
+      - dependency-name: "react-resizable-panels"
+        update-types: ["version-update:semver-major"]

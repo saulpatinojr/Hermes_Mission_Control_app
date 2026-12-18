@@ -1,677 +1,835 @@
-import Foundation
 import XCTest
 @testable import MissionControl
 
+/// The connecting flow, end to end, with synthetic codes only, an
+/// injected clock, and a stub transport: no real network, no real
+/// waiting, and no code or secret ever printed in a failure (secret
+/// comparisons use XCTAssertTrue, never an equality that would echo
+/// both sides).
 final class PairingFlowTests: XCTestCase {
-    private let fixtureID = String(repeating: "a", count: 32)
-    private let fixtureSecret = String(repeating: "S", count: 32)
-    private let fixtureCode = String(repeating: "C", count: 22)
-    private let fixtureExpiry: Int64 = 1_700_000_120
-    private let fixtureIdentity = BridgeIdentity(
-        id: "computer-fixture",
-        name: "Fixture computer",
-        role: "test")
 
-    func testParserAcceptsValidFixtureWithoutChangingCode() throws {
-        let encoded = payload()
-        let parsed = try PairingPayloadParser.parse(encoded, now: fixtureNow)
-        XCTAssertTrue(parsed.baseURL == "https://bridge.example.test", "Address did not match the fixture.")
-        XCTAssertTrue(parsed.pairingID == fixtureID, "Pairing identifier did not match the fixture.")
-        XCTAssertTrue(parsed.code == fixtureCode, "Pairing code did not match the fixture.")
-        XCTAssertTrue(parsed.expiresAt == fixtureExpiry, "Expiry did not match the fixture.")
-        XCTAssertTrue(parsed.displayName == "Fixture computer", "Computer name did not match the fixture.")
-    }
+    // MARK: Fixtures
 
-    func testParserRefusesForeignVersionMalformedAndTruncatedText() {
-        assertRefused("plain fixture text", as: .foreign)
-        let valid = payload()
-        let remainder = String(valid.dropFirst(PairingPayloadParser.prefix.count))
-        assertRefused("mc-pair:v2:" + remainder, as: .unsupportedVersion)
-        assertRefused("mc-pair:v1:!", as: .malformed)
-        assertRefused(String(valid.dropLast()), as: .malformed)
-    }
+    private let now = Date(timeIntervalSince1970: 1_800_000_000)
+    private let pairingId = "0123456789abcdef0123456789abcdef"
+    private let deviceId = "fedcba9876543210fedcba9876543210"
+    private let code = String(repeating: "A", count: 22)
+    private let claimSecret = String(repeating: "B", count: 43)
+    private let issuedSecret = String(repeating: "C", count: 43)
+    private let labels = "{\"environment_id\":\"env-1\",\"environment_name\":\"Home\",\"environment_role\":\"primary\"}"
 
-    func testParserRefusesOversizedAndExpiredText() {
-        assertRefused(
-            PairingPayloadParser.prefix + String(repeating: "A", count: 2_049),
-            as: .oversized)
-        assertRefused(payload(expiry: 1_699_999_999), as: .expired)
-    }
-
-    func testParserRefusesDuplicateUnknownAndMissingFields() {
-        let duplicateTop = """
-        {"base_url":"https://bridge.example.test","base_url":"https://bridge.example.test",\
-        "pairing_id":"\(fixtureID)","code":"\(fixtureCode)","expires_at":\(fixtureExpiry),"labels":{}}
-        """
-        assertRefused(encodedJSON(duplicateTop), as: .malformed)
-
-        let duplicateLabel = """
-        {"base_url":"https://bridge.example.test","pairing_id":"\(fixtureID)",\
-        "code":"\(fixtureCode)","expires_at":\(fixtureExpiry),\
-        "labels":{"environment_name":"One","environment_name":"Two"}}
-        """
-        assertRefused(encodedJSON(duplicateLabel), as: .malformed)
-
-        assertRefused(payload(extra: ["unexpected": "fixture"]), as: .malformed)
-        for required in ["base_url", "pairing_id", "code", "expires_at", "labels"] {
-            assertRefused(payload(omit: [required]), as: .malformed)
-        }
-        assertRefused(payload(labels: ["unexpected": "fixture"]), as: .malformed)
-        assertRefused(payload(extra: ["base_url": 23]), as: .malformed)
-        assertRefused(payload(extra: ["pairing_id": 23]), as: .malformed)
-        assertRefused(payload(extra: ["code": 23]), as: .malformed)
-        assertRefused(payload(extra: ["labels": ["not": "an object"]]), as: .malformed)
-        assertRefused(payload(expiry: 1.5), as: .malformed)
-        assertRefused(payload(expiry: 1e3), as: .malformed)
-        assertRefused(payload(expiry: true), as: .malformed)
-        assertRefused(payload(expiry: 0), as: .malformed)
-        assertRefused(payload(pairingID: "not-an-id"), as: .malformed)
-        assertRefused(payload(code: "short"), as: .malformed)
-    }
-
-    func testParserRefusesDisallowedAddressFormsAndPlainTextLabels() {
-        for address in [
-            "http://bridge.example.test",
-            "https://user@bridge.example.test",
-            "https://bridge.example.test/?q=fixture",
-            "https://bridge.example.test/#fixture",
-            "https://bridge.example.test:0",
-            "https://192.0.2",
-            "https://computer.123",
-            "https://bridge.example.test/a/../b",
-            "https://bridge.example.test/a//b",
-            "https://[not-ipv6]/",
-        ] {
-            assertRefused(payload(baseURL: address), as: .disallowedAddress)
-        }
-        let validIPv6 = try? PairingPayloadParser.parse(
-            payload(baseURL: "https://[2001:db8::1]:443/base"),
-            now: fixtureNow)
-        XCTAssertTrue(validIPv6 != nil, "A valid bracketed address was refused.")
-        let validIPv4 = try? PairingPayloadParser.parse(
-            payload(baseURL: "https://192.0.2.10"),
-            now: fixtureNow)
-        XCTAssertTrue(validIPv4 != nil, "A valid numeric address was refused.")
-        assertRefused(
-            payload(labels: ["environment_name": "Line\nBreak"]),
-            as: .malformed)
-        assertRefused(
-            payload(labels: ["environment_name": "\u{202e}hidden"]),
-            as: .malformed)
-    }
-
-    func testPreparationRefusesExistingAddressOrComputerBeforeNetwork() throws {
-        let transport = FakePairingTransport(identity: fixtureIdentity)
-        let flow = PairingFlowRunner(transport: transport, now: { fixtureNow })
-        let existing = [
-            ExistingPairingConnection(
-                bridgeURL: "https://BRIDGE.example.test/",
-                environmentID: "other-computer"),
-        ]
-        do {
-            _ = try flow.prepare(
-                payload(),
-                existing: existing)
-            XCTFail("An existing address was accepted.")
-        } catch let error as PairingFlowError {
-            XCTAssertTrue(error == .duplicate, "Duplicate connection was not refused.")
-        }
-        XCTAssertTrue(
-            transport.healthCalls == 0 && transport.claimCalls == 0,
-            "Preparing a duplicate made a network call.")
-        do {
-            _ = try flow.prepare(
-                payload(),
-                existing: [
-                    ExistingPairingConnection(
-                        bridgeURL: "https://another.example.test",
-                        environmentID: "computer-fixture"),
-                ])
-            XCTFail("An existing computer identity was accepted.")
-        } catch let error as PairingFlowError {
-            XCTAssertTrue(error == .duplicate, "Duplicate computer identity was not refused.")
-        }
-    }
-
-    func testPreparationDoesNotMakeNetworkCallsBeforeExplicitConnect() throws {
-        let transport = FakePairingTransport(identity: fixtureIdentity)
-        let flow = PairingFlowRunner(transport: transport, now: { fixtureNow })
-        let prepared = try flow.prepare(
-            payload(),
-            existing: [])
-        XCTAssertTrue(prepared.pairingID == fixtureID, "Preparation returned the wrong fixture.")
-        XCTAssertTrue(
-            transport.healthCalls == 0
-                && transport.claimCalls == 0
-                && transport.collectCalls == 0,
-            "Preparing a code made a network call.")
-    }
-
-    func testIdentityMismatchBeforeClaimStopsTheFlow() async {
-        let other = BridgeIdentity(id: "other-computer", name: "Other computer", role: "test")
-        let transport = FakePairingTransport(identity: other)
-        do {
-            _ = try await runner(transport: transport).run(
-                payload: tryPayload(),
-                deviceLabel: "My phone")
-            XCTFail("A mismatched computer was accepted.")
-        } catch let error as PairingFlowError {
-            XCTAssertTrue(error == .identityMismatchBeforeClaim, "Mismatch was not refused.")
-        } catch {
-            XCTFail("The mismatch produced an unexpected result.")
-        }
-        XCTAssertTrue(
-            transport.healthCalls == 1 && transport.claimCalls == 0,
-            "Claim was sent before identity was confirmed.")
-    }
-
-    func testClaimWaitsThroughGenericRefusalAndCollectsOnce() async {
-        let transport = FakePairingTransport(identity: fixtureIdentity)
-        transport.collectResponses = [
-            response(401, object: ["ok": false]),
-            response(200, object: collectBody(scope: "read")),
-        ]
-        let clock = FixtureClock()
-        var waitingUpdates = 0
-        do {
-            let result = try await runner(transport: transport, clock: clock).run(
-                payload: tryPayload(),
-                deviceLabel: "My phone",
-                onWaiting: { waitingUpdates += 1 })
-            XCTAssertTrue(result.scope == "read", "Read access was not preserved.")
-            XCTAssertTrue(
-                result.deviceID == fixtureID,
-                "The collected device identifier did not match the fixture.")
-        } catch {
-            XCTFail("The approved fixture did not finish.")
-        }
-        XCTAssertTrue(transport.claimCalls == 1, "The request was claimed more than once.")
-        XCTAssertTrue(transport.collectCalls == 2, "Polling did not continue after a generic refusal.")
-        XCTAssertTrue(clock.sleeps == [5, 5], "Polling did not use the bounded interval.")
-        XCTAssertTrue(waitingUpdates >= 2, "Waiting status was not maintained.")
-        XCTAssertTrue(transport.claimedID == fixtureID, "Claim used the wrong fixture identifier.")
-        XCTAssertTrue(transport.claimedCode == fixtureCode, "Claim used the wrong fixture code.")
-        XCTAssertTrue(transport.claimedLabel == "My phone", "Claim used the wrong device label.")
-        XCTAssertTrue(transport.collectedSecret == fixtureSecret, "Collection used the wrong fixture secret.")
-    }
-
-    func testClaimReplyRequiresTheExactBridgeFields() async {
-        let transport = FakePairingTransport(identity: fixtureIdentity)
-        transport.claimResponse = response(200, object: [
-            "ok": true,
-            "pairing_id": fixtureID,
-            "claim_secret": fixtureSecret,
-            "state": "claimed",
-            "scope": "read",
-        ])
-        do {
-            _ = try await runner(transport: transport).run(
-                payload: tryPayload(),
-                deviceLabel: "My phone")
-            XCTFail("A claim reply with extra fields was accepted.")
-        } catch let error as PairingFlowError {
-            XCTAssertTrue(error == .claimRefused, "The unexpected claim reply was not refused.")
-        } catch {
-            XCTFail("The unexpected claim reply produced an unhandled result.")
-        }
-        XCTAssertTrue(transport.claimCalls == 1, "The request was claimed more than once.")
-        XCTAssertTrue(transport.collectCalls == 0, "Collection started after a malformed claim reply.")
-    }
-
-    func testCollectReplyRequiresTheExactBridgeFields() async {
-        let transport = FakePairingTransport(identity: fixtureIdentity)
-        var body = collectBody(scope: "read")
-        body["unexpected"] = "fixture"
-        transport.collectResponses = [response(200, object: body)]
-        do {
-            _ = try await runner(transport: transport).run(
-                payload: tryPayload(),
-                deviceLabel: "My phone")
-            XCTFail("A collect reply with extra fields was accepted.")
-        } catch let error as PairingFlowError {
-            XCTAssertTrue(error == .requestFailed, "The unexpected collect reply was not refused.")
-        } catch {
-            XCTFail("The unexpected collect reply produced an unhandled result.")
-        }
-        XCTAssertTrue(transport.collectCalls == 1, "An unexpected collect reply was retried.")
-        XCTAssertTrue(transport.healthCalls == 1, "Identity was checked after a refused reply.")
-    }
-
-    func testRateLimitRetryAfterIsHonored() async {
-        let transport = FakePairingTransport(identity: fixtureIdentity)
-        transport.collectResponses = [
-            response(429, object: ["ok": false], retryAfter: "11"),
-            response(200, object: collectBody(scope: "controls")),
-        ]
-        let clock = FixtureClock()
-        do {
-            let result = try await runner(transport: transport, clock: clock).run(
-                payload: tryPayload(),
-                deviceLabel: "My phone")
-            XCTAssertTrue(result.scope == "controls", "Change access was not preserved.")
-        } catch {
-            XCTFail("The rate-limited fixture did not finish.")
-        }
-        XCTAssertTrue(clock.sleeps == [5, 11], "The server retry delay was not honored.")
-        XCTAssertTrue(transport.collectCalls == 2, "The rate-limited request was not retried once.")
-    }
-
-    func testExpiryStopsPollingAtTheDeadline() async {
-        let transport = FakePairingTransport(identity: fixtureIdentity)
-        transport.collectResponses = [response(401, object: ["ok": false])]
-        let clock = FixtureClock(expiry: 10)
-        do {
-            _ = try await runner(transport: transport, clock: clock).run(
-                payload: tryPayload(
-                    expiresAt: 110,
-                    now: Date(timeIntervalSince1970: 100)),
-                deviceLabel: "My phone")
-            XCTFail("An expired request was accepted.")
-        } catch let error as PairingFlowError {
-            XCTAssertTrue(error == .expired, "Expiry did not end the flow.")
-        } catch {
-            XCTFail("Expiry produced an unexpected result.")
-        }
-        XCTAssertTrue(transport.collectCalls == 1, "Polling continued after expiry.")
-        XCTAssertTrue(clock.date.timeIntervalSince1970 == 110, "The clock advanced past the deadline.")
-    }
-
-    func testTimeoutBoundsPollingBeforeAnUnusuallyLongExpiry() async {
-        let transport = FakePairingTransport(identity: fixtureIdentity)
-        transport.collectResponses = [response(401, object: ["ok": false])]
-        let clock = FixtureClock()
-        do {
-            _ = try await runner(
-                transport: transport,
-                clock: clock,
-                maxWaitInterval: 10).run(
-                    payload: tryPayload(
-                        expiresAt: 1_700_000_500,
-                        now: Date(timeIntervalSince1970: 100)),
-                    deviceLabel: "My phone")
-            XCTFail("An unusually long wait was not bounded.")
-        } catch let error as PairingFlowError {
-            XCTAssertTrue(error == .timedOut, "The bounded wait did not time out.")
-        } catch {
-            XCTFail("The bounded wait produced an unexpected result.")
-        }
-        XCTAssertTrue(transport.collectCalls == 1, "Polling continued after the timeout.")
-        XCTAssertTrue(clock.date.timeIntervalSince1970 == 110, "The timeout exceeded its bound.")
-    }
-
-    func testCancellationStopsFurtherCollectPolling() async {
-        let transport = FakePairingTransport(identity: fixtureIdentity)
-        transport.collectResponses = [response(401, object: ["ok": false])]
-        let clock = FixtureClock(cancelOnSleep: 2)
-        do {
-            _ = try await runner(transport: transport, clock: clock).run(
-                payload: tryPayload(),
-                deviceLabel: "My phone")
-            XCTFail("Cancellation did not stop the flow.")
-        } catch is CancellationError {
-            // Expected.
-        } catch {
-            XCTFail("Cancellation produced an unexpected result.")
-        }
-        XCTAssertTrue(transport.collectCalls == 1, "Polling continued after cancellation.")
-    }
-
-    func testLostCollectReplyIsNotRetried() async {
-        let transport = FakePairingTransport(identity: fixtureIdentity)
-        transport.collectFails = true
-        do {
-            _ = try await runner(transport: transport).run(
-                payload: tryPayload(),
-                deviceLabel: "My phone")
-            XCTFail("A lost collect reply was accepted.")
-        } catch let error as PairingFlowError {
-            XCTAssertTrue(error == .requestFailed, "The lost reply did not end plainly.")
-        } catch {
-            XCTFail("The lost reply produced an unexpected result.")
-        }
-        XCTAssertTrue(transport.claimCalls == 1, "The request was claimed more than once.")
-        XCTAssertTrue(transport.collectCalls == 1, "A one-time collection was retried.")
-    }
-
-    func testStructuralCollectFailureEndsWithoutRetry() async {
-        let transport = FakePairingTransport(identity: fixtureIdentity)
-        transport.collectResponses = [response(400, object: ["ok": false])]
-        do {
-            _ = try await runner(transport: transport).run(
-                payload: tryPayload(),
-                deviceLabel: "My phone")
-            XCTFail("A structural refusal was accepted.")
-        } catch let error as PairingFlowError {
-            XCTAssertTrue(error == .requestFailed, "The refusal did not end plainly.")
-        } catch {
-            XCTFail("The refusal produced an unexpected result.")
-        }
-        XCTAssertTrue(transport.collectCalls == 1, "A structural refusal was retried.")
-    }
-
-    func testIdentityMismatchAfterCollectDoesNotReturnTheCredential() async {
-        let transport = FakePairingTransport(identity: fixtureIdentity)
-        transport.healthResponses = [
-            PairingHealthResult(ok: true, identity: fixtureIdentity),
-            PairingHealthResult(
-                ok: true,
-                identity: BridgeIdentity(id: "other-computer", name: "Other computer", role: "test")),
-        ]
-        transport.collectResponses = [response(200, object: collectBody(scope: "read"))]
-        do {
-            _ = try await runner(transport: transport).run(
-                payload: tryPayload(),
-                deviceLabel: "My phone")
-            XCTFail("A changed computer identity was accepted.")
-        } catch let error as PairingFlowError {
-            XCTAssertTrue(error == .identityMismatchAfterCollect, "The changed identity was not refused.")
-        } catch {
-            XCTFail("The changed identity produced an unexpected result.")
-        }
-        XCTAssertTrue(transport.collectCalls == 1, "Collection was repeated after identity changed.")
-    }
-
-    func testReadAndControlsAccessFollowTheExistingVerificationGate() {
-        XCTAssertTrue(
-            PairingAccessPolicy.requiresViewOnly(scope: "read")
-                && !PairingAccessPolicy.canVerifyChanges(scope: "read"),
-            "View-only access was not kept view-only.")
-        XCTAssertTrue(
-            !PairingAccessPolicy.requiresViewOnly(scope: "controls")
-                && PairingAccessPolicy.canVerifyChanges(scope: "controls"),
-            "Change access skipped the existing verification gate.")
-    }
-
-    func testPairingRequestsUseOnlyTheirContractFields() {
-        let claim = PairingRequestBody.claim(
-            pairingID: fixtureID,
-            code: fixtureCode,
-            deviceLabel: "My phone")
-        XCTAssertTrue(
-            Set(claim.keys) == Set(["pairing_id", "code", "device_label"]),
-            "Claim request fields did not match the contract.")
-        XCTAssertTrue(
-            claim["pairing_id"] == fixtureID
-                && claim["code"] == fixtureCode
-                && claim["device_label"] == "My phone",
-            "Claim request values did not match the fixture.")
-
-        let collect = PairingRequestBody.collect(
-            pairingID: fixtureID,
-            claimSecret: fixtureSecret)
-        XCTAssertTrue(
-            Set(collect.keys) == Set(["pairing_id", "claim_secret"]),
-            "Collect request fields did not match the contract.")
-        XCTAssertTrue(
-            collect["pairing_id"] == fixtureID
-                && collect["claim_secret"] == fixtureSecret,
-            "Collect request values did not match the fixture.")
-    }
-
-    func testPairedAndLegacyRequestsUseTheirExistingHeaders() throws {
-        let legacy = try BridgeClient.makeReadRequest(
-            baseURLString: "https://bridge.example.test",
-            path: "/api/board",
-            token: fixtureSecret)
-        XCTAssertTrue(
-            legacy.value(forHTTPHeaderField: "X-Bridge-Token") == fixtureSecret,
-            "Legacy request header changed.")
-        XCTAssertTrue(
-            legacy.value(forHTTPHeaderField: "X-Device-Credential") == nil,
-            "Legacy request gained a paired header.")
-
-        let pairedRead = try BridgeClient.makeReadRequest(
-            baseURLString: "https://bridge.example.test",
-            path: "/api/board",
-            token: nil,
-            deviceCredential: fixtureSecret)
-        XCTAssertTrue(
-            pairedRead.value(forHTTPHeaderField: "X-Device-Credential") == fixtureSecret,
-            "Paired read did not use its required header.")
-        XCTAssertTrue(
-            pairedRead.value(forHTTPHeaderField: "X-Bridge-Token") == nil,
-            "Paired read used the legacy header.")
-
-        let pairedWrite = try BridgeClient.makeWriteRequest(
-            baseURLString: "https://bridge.example.test",
-            path: "/api/tasks",
-            token: "",
-            body: [:],
-            deviceCredential: fixtureSecret)
-        XCTAssertTrue(
-            pairedWrite.value(forHTTPHeaderField: "X-Device-Credential") == fixtureSecret,
-            "Paired write did not use its required header.")
-
-        let pairedEvents = try BridgeClient.makeSpineEventsRequest(
-            baseURLString: "https://bridge.example.test",
-            token: "",
-            after: 0,
-            limit: 10,
-            streamID: "fixture-stream",
-            deviceCredential: fixtureSecret)
-        XCTAssertTrue(
-            pairedEvents.value(forHTTPHeaderField: "X-Device-Credential") == fixtureSecret,
-            "Paired activity did not use its required header.")
-        let pairedAddons = try BridgeClient.makeAddonsRequest(
-            baseURLString: "https://bridge.example.test",
-            token: "",
-            deviceCredential: fixtureSecret)
-        XCTAssertTrue(
-            pairedAddons.value(forHTTPHeaderField: "X-Device-Credential") == fixtureSecret,
-            "Paired add-on reads did not use their required header.")
-    }
-
-    func testEventStreamSupportsBothAuthenticationHeaders() throws {
-        let legacy = try EventStreamRequestBuilder.makeStreamRequest(
-            baseURLString: "https://bridge.example.test",
-            token: fixtureSecret,
-            cursor: nil)
-        XCTAssertTrue(
-            legacy.value(forHTTPHeaderField: "X-Bridge-Token") == fixtureSecret,
-            "Legacy live-update header changed.")
-        let paired = try EventStreamRequestBuilder.makeStreamRequest(
-            baseURLString: "https://bridge.example.test",
-            token: fixtureSecret,
-            cursor: nil,
-            authHeaderName: "X-Device-Credential")
-        XCTAssertTrue(
-            paired.value(forHTTPHeaderField: "X-Device-Credential") == fixtureSecret,
-            "Paired live updates did not use the paired header.")
-        XCTAssertTrue(
-            paired.value(forHTTPHeaderField: "X-Bridge-Token") == nil,
-            "Paired live updates used the legacy header.")
-    }
-
-    private var fixtureNow: Date {
-        Date(timeIntervalSince1970: 1_700_000_000)
-    }
-
-    private func payload(
+    private func payloadJSON(
         baseURL: String = "https://bridge.example.test",
-        pairingID: String? = nil,
-        code: String? = nil,
-        expiry: Any = 1_700_000_120,
-        labels: [String: Any] = [
-            "environment_id": "computer-fixture",
-            "environment_name": "Fixture computer",
-            "environment_role": "test",
-        ],
-        omit: Set<String> = [],
-        extra: [String: Any] = [:]
+        id: String? = nil,
+        codeText: String? = nil,
+        expires: String = "1800000120",
+        labelsText: String? = nil
     ) -> String {
-        var object: [String: Any] = [
-            "base_url": baseURL,
-            "pairing_id": pairingID ?? fixtureID,
-            "code": code ?? fixtureCode,
-            "expires_at": expiry,
-            "labels": labels,
-        ]
-        for key in omit { object.removeValue(forKey: key) }
-        for (key, value) in extra { object[key] = value }
-        let data = try! JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
-        return encodedJSON(data)
+        "{\"base_url\":\"\(baseURL)\",\"pairing_id\":\"\(id ?? pairingId)\","
+            + "\"code\":\"\(codeText ?? code)\",\"expires_at\":\(expires),"
+            + "\"labels\":\(labelsText ?? labels)}"
     }
 
-    private func encodedJSON(_ text: String) -> String {
-        encodedJSON(Data(text.utf8))
-    }
-
-    private func encodedJSON(_ data: Data) -> String {
-        let base64 = data.base64EncodedString()
+    private func encode(_ json: String) -> String {
+        var encoded = Data(json.utf8).base64EncodedString()
             .replacingOccurrences(of: "+", with: "-")
             .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "=", with: "")
-        return PairingPayloadParser.prefix + base64
+        while encoded.hasSuffix("=") { encoded.removeLast() }
+        return "mc-pair:v1:" + encoded
     }
 
-    private func assertRefused(
-        _ encoded: String,
-        as expected: PairingFlowError,
-        file: StaticString = #filePath,
-        line: UInt = #line
-    ) {
+    private func validCode(
+        baseURL: String = "https://bridge.example.test",
+        expires: String = "1800000120",
+        labelsText: String? = nil
+    ) -> String {
+        encode(payloadJSON(baseURL: baseURL, expires: expires, labelsText: labelsText))
+    }
+
+    private func expectProblem(_ expected: PairingProblem, _ text: String) {
         do {
-            _ = try PairingPayloadParser.parse(encoded, now: fixtureNow)
-            XCTFail("Invalid fixture was accepted.", file: file, line: line)
-        } catch let error as PairingFlowError {
-            XCTAssertTrue(error == expected, "Fixture refusal reason was unexpected.", file: file, line: line)
+            _ = try PairingPayloadParser.parse(text, now: now)
+            XCTFail("expected the code to be refused")
+        } catch let problem as PairingProblem {
+            XCTAssertEqual(problem, expected)
         } catch {
-            XCTFail("Fixture produced an unexpected error.", file: file, line: line)
+            XCTFail("expected a plain-words problem")
         }
     }
 
-    private func tryPayload(
-        expiresAt: Int64 = 1_700_000_120,
-        now: Date? = nil
-    ) -> PairingPayload {
-        try! PairingPayloadParser.parse(
-            payload(expiry: expiresAt),
-            now: now ?? fixtureNow)
+    // MARK: Reading a code
+
+    func testValidCodeWithLabels() throws {
+        let offer = try PairingPayloadParser.parse(validCode(), now: now)
+        XCTAssertEqual(offer.baseURL, "https://bridge.example.test")
+        XCTAssertEqual(offer.labels.environmentId, "env-1")
+        XCTAssertEqual(offer.labels.environmentName, "Home")
+        XCTAssertEqual(offer.labels.environmentRole, "primary")
+        XCTAssertEqual(offer.expiresAt, Date(timeIntervalSince1970: 1_800_000_120))
+        XCTAssertTrue(offer.code == code)
+        XCTAssertTrue(offer.pairingId == pairingId)
     }
 
-    private func runner(
-        transport: FakePairingTransport,
-        clock: FixtureClock = FixtureClock(),
-        maxWaitInterval: TimeInterval = 600
-    ) -> PairingFlowRunner {
-        PairingFlowRunner(
-            transport: transport,
-            now: { clock.date },
-            sleep: { try await clock.wait($0) },
-            pollInterval: 5,
-            maxWaitInterval: maxWaitInterval)
+    func testValidCodeShapes() throws {
+        for address in [
+            "https://bridge.example.test:8443",
+            "https://bridge.example.test/hermes/",
+            "https://bridge.example.test/a%20b",
+            "https://192.0.2.10:8791",
+            "https://[2001:db8::1]:8791",
+            "https://[::ffff:192.0.2.1]",
+            "https://localhost",
+        ] {
+            let offer = try PairingPayloadParser.parse(
+                validCode(baseURL: address, labelsText: "{}"), now: now)
+            XCTAssertEqual(offer.baseURL, address)
+            XCTAssertTrue(offer.labels.isEmpty)
+        }
     }
 
-    private func response(
-        _ status: Int,
-        object: [String: Any],
-        retryAfter: String? = nil
-    ) -> PairingHTTPResponse {
-        PairingHTTPResponse(
-            statusCode: status,
-            retryAfter: retryAfter,
-            body: try! JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]))
+    func testForeignAndWrongVersion() {
+        expectProblem(.notAPairingCode, "https://example.test/some-qr")
+        expectProblem(.notAPairingCode, "")
+        expectProblem(.unsupportedVersion, "mc-pair:v2:" + String(repeating: "A", count: 40))
+        expectProblem(.unsupportedVersion, "mc-pair:")
     }
 
-    private func collectBody(scope: String) -> [String: Any] {
-        [
-            "ok": true,
-            "device_id": fixtureID,
-            "credential": fixtureSecret,
-            "label": "My phone",
-            "scope": scope,
+    func testMalformedCodes() {
+        expectProblem(.codeMalformed, "mc-pair:v1:")
+        expectProblem(.codeMalformed, "mc-pair:v1:not+base64/url=")
+        expectProblem(.codeMalformed, "mc-pair:v1:A")
+        expectProblem(.codeMalformed, encode("not json"))
+        expectProblem(.codeMalformed, encode("[1,2,3]"))
+        expectProblem(.codeMalformed, encode(payloadJSON() + " extra"))
+        // Truncated in the middle of the JSON.
+        expectProblem(.codeMalformed, String(validCode().dropLast(24)))
+    }
+
+    func testOversizedCode() {
+        expectProblem(
+            .codeTooLarge,
+            "mc-pair:v1:" + String(repeating: "A", count: 2_100))
+    }
+
+    func testDuplicateUnknownAndMissingFields() {
+        let duplicate = "{\"base_url\":\"https://bridge.example.test\","
+            + "\"base_url\":\"https://other.example.test\","
+            + "\"pairing_id\":\"\(pairingId)\",\"code\":\"\(code)\","
+            + "\"expires_at\":1800000120,\"labels\":{}}"
+        expectProblem(.codeMalformed, encode(duplicate))
+        let duplicateLabel = payloadJSON(
+            labelsText: "{\"environment_name\":\"Home\",\"environment_name\":\"Away\"}")
+        expectProblem(.codeMalformed, encode(duplicateLabel))
+        let unknown = String(payloadJSON().dropLast()) + ",\"scope\":\"controls\"}"
+        expectProblem(.codeMalformed, encode(unknown))
+        let missing = "{\"base_url\":\"https://bridge.example.test\","
+            + "\"pairing_id\":\"\(pairingId)\",\"expires_at\":1800000120,\"labels\":{}}"
+        expectProblem(.codeMalformed, encode(missing))
+        expectProblem(
+            .codeMalformed,
+            encode(payloadJSON(labelsText: "{\"owner\":\"someone\"}")))
+        expectProblem(.codeMalformed, encode(payloadJSON(labelsText: "[]")))
+        expectProblem(.codeMalformed, encode(payloadJSON(labelsText: "null")))
+    }
+
+    func testExpiryShapes() {
+        expectProblem(.codeExpired, validCode(expires: "1800000000"))
+        expectProblem(.codeExpired, validCode(expires: "1799999999"))
+        for expires in ["0", "-5", "1800000120.0", "1.8e9", "\"1800000120\"",
+                        "true", "9007199254740992", "01800000120"] {
+            expectProblem(.codeMalformed, encode(payloadJSON(expires: expires)))
+        }
+    }
+
+    func testRefusedAddresses() {
+        for address in [
+            "http://bridge.example.test",
+            "https://user:pass@bridge.example.test",
+            "https://bridge.example.test/?x=1",
+            "https://bridge.example.test/#part",
+            "https://bridge.example.test\\\\path",  // one backslash once the JSON is read
+            "https://bridge.example.test:",
+            "https://bridge.example.test:0443",
+            "https://bridge.example.test:65536",
+            "https://bridge.example.test:0",
+            "https://example.123",
+            "https://example.0x1f",
+            "https://999.1.1.1",
+            "https://192.0.2",
+            "https://01.2.3.4",
+            "https://[bridge.example.test]",
+            "https://[2001:db8:::1]",
+            "https://bridge.example.test//a",
+            "https://bridge.example.test/a/../b",
+            "https://bridge.example.test/%2e%2e",
+            "https://bridge.example.test/a%2fb",
+            "https://bridge.example.test/a%zz",
+            "https://bridge.example.test/a b",
+            "https://-bridge.example.test",
+            "https://bridge-.example.test",
+            "https://bridge..example.test",
+            "HTTPS://bridge.example.test",
+            "https://",
+            "https://bridge.example.test/<script>",
+        ] {
+            expectProblem(.addressNotAllowed, validCode(baseURL: address))
+        }
+    }
+
+    func testBadIdCodeAndLabels() {
+        expectProblem(.codeMalformed, encode(payloadJSON(id: "0123456789ABCDEF0123456789ABCDEF")))
+        expectProblem(.codeMalformed, encode(payloadJSON(id: "abc")))
+        expectProblem(.codeMalformed, encode(payloadJSON(codeText: "short")))
+        expectProblem(
+            .codeMalformed,
+            encode(payloadJSON(codeText: String(repeating: "A", count: 129))))
+        expectProblem(
+            .codeMalformed,
+            encode(payloadJSON(labelsText: "{\"environment_name\":\"  \"}")))
+        expectProblem(
+            .codeMalformed,
+            encode(payloadJSON(
+                labelsText: "{\"environment_name\":\"\(String(repeating: "x", count: 65))\"}")))
+        expectProblem(
+            .codeMalformed,
+            encode(payloadJSON(labelsText: "{\"environment_name\":\"Ho\\u0001me\"}")))
+        expectProblem(
+            .codeMalformed,
+            encode(payloadJSON(labelsText: "{\"environment_name\":\"Ho\\u202eme\"}")))
+    }
+
+    func testProblemMessagesArePlainAndPayloadFree() {
+        let problems: [PairingProblem] = [
+            .notAPairingCode, .unsupportedVersion, .codeTooLarge, .codeMalformed,
+            .addressNotAllowed, .codeExpired, .duplicateConnection,
+            .invalidDeviceLabel, .identityMismatch, .identityChangedAfterApproval,
+            .finishedButNotSaved, .refused, .badRequest, .unreachable,
+            .unexpectedAnswer, .timedOut, .cancelled,
         ]
+        for problem in problems {
+            let message = problem.plainMessage
+            XCTAssertFalse(message.isEmpty)
+            XCTAssertFalse(message.contains(code))
+            for jargon in ["token", "scope", "handshake", "credential", "payload"] {
+                XCTAssertFalse(message.lowercased().contains(jargon))
+            }
+        }
+    }
+
+    func testDeviceLabelRule() {
+        XCTAssertEqual(PairingPayloadParser.cleanedDeviceLabel("  Test phone "), "Test phone")
+        XCTAssertNil(PairingPayloadParser.cleanedDeviceLabel("   "))
+        XCTAssertNil(PairingPayloadParser.cleanedDeviceLabel(String(repeating: "x", count: 65)))
+        XCTAssertNotNil(PairingPayloadParser.cleanedDeviceLabel(String(repeating: "x", count: 64)))
+        XCTAssertNil(PairingPayloadParser.cleanedDeviceLabel("bad\u{202E}name"))
     }
 }
 
-private final class FixtureClock {
-    var date = Date(timeIntervalSince1970: 100)
+// MARK: - Stub transport and clock
+
+private struct StubStep {
+    var response: PairingHTTPResponse?
+
+    static func answer(
+        status: Int, body: String, retryAfter: TimeInterval? = nil
+    ) -> StubStep {
+        StubStep(response: PairingHTTPResponse(
+            statusCode: status, body: Data(body.utf8),
+            retryAfterSeconds: retryAfter))
+    }
+
+    static var networkFailure: StubStep { StubStep(response: nil) }
+}
+
+private final class StubTransport: PairingTransport {
+    private var steps: [StubStep]
+    private(set) var requests: [URLRequest] = []
+
+    init(_ steps: [StubStep]) { self.steps = steps }
+
+    var paths: [String] { requests.map { $0.url?.path ?? "" } }
+
+    func send(_ request: URLRequest) async throws -> PairingHTTPResponse {
+        requests.append(request)
+        guard !steps.isEmpty else { throw URLError(.badServerResponse) }
+        guard let response = steps.removeFirst().response else {
+            throw URLError(.cannotConnectToHost)
+        }
+        return response
+    }
+}
+
+private final class FakeClock {
+    var current: Date
     var sleeps: [TimeInterval] = []
-    var cancelOnSleep: Int?
+    var cancelOnSleep = false
 
-    init(expiry: TimeInterval? = nil, cancelOnSleep: Int? = nil) {
-        if let expiry {
-            date = Date(timeIntervalSince1970: 100)
-            self.expiry = 100 + expiry
-        }
-        self.cancelOnSleep = cancelOnSleep
-    }
-
-    private var expiry: TimeInterval?
-
-    func wait(_ seconds: TimeInterval) async throws {
-        sleeps.append(seconds)
-        if cancelOnSleep == sleeps.count { throw CancellationError() }
-        let next = date.addingTimeInterval(seconds)
-        if let expiry, next.timeIntervalSince1970 > expiry {
-            date = Date(timeIntervalSince1970: expiry)
-        } else {
-            date = next
-        }
-    }
+    init(_ start: Date) { current = start }
 }
 
-private final class FakePairingTransport: PairingTransport {
-    let defaultIdentity: BridgeIdentity
-    var healthResponses: [PairingHealthResult] = []
-    var collectResponses: [PairingHTTPResponse] = []
-    var claimResponse: PairingHTTPResponse
-    var collectFails = false
-    private(set) var healthCalls = 0
-    private(set) var claimCalls = 0
-    private(set) var collectCalls = 0
-    private(set) var claimedID: String?
-    private(set) var claimedCode: String?
-    private(set) var claimedLabel: String?
-    private(set) var collectedSecret: String?
+extension PairingFlowTests {
 
-    init(identity: BridgeIdentity) {
-        defaultIdentity = identity
-        claimResponse = PairingHTTPResponse(
-            statusCode: 200,
-            retryAfter: nil,
-            body: Self.json([
-                "ok": true,
-                "pairing_id": String(repeating: "a", count: 32),
-                "claim_secret": String(repeating: "S", count: 32),
-                "state": "claimed",
-            ]))
-    }
-
-    func fetchHealth(baseURL: String) async throws -> PairingHealthResult {
-        healthCalls += 1
-        if !healthResponses.isEmpty { return healthResponses.removeFirst() }
-        return PairingHealthResult(ok: true, identity: defaultIdentity)
-    }
-
-    func claim(
-        baseURL: String,
-        pairingID: String,
-        code: String,
-        deviceLabel: String
-    ) async throws -> PairingHTTPResponse {
-        claimCalls += 1
-        claimedID = pairingID
-        claimedCode = code
-        claimedLabel = deviceLabel
-        return claimResponse
-    }
-
-    func collect(
-        baseURL: String,
-        pairingID: String,
-        claimSecret: String
-    ) async throws -> PairingHTTPResponse {
-        collectCalls += 1
-        collectedSecret = claimSecret
-        if collectFails { throw URLError(.networkConnectionLost) }
-        guard !collectResponses.isEmpty else {
-            return PairingHTTPResponse(statusCode: 401, retryAfter: nil, body: Data())
+    private func makeSession(
+        _ steps: [StubStep]
+    ) -> (session: PairingSession, transport: StubTransport, clock: FakeClock) {
+        let transport = StubTransport(steps)
+        let clock = FakeClock(now)
+        var engine = PairingEngine()
+        engine.transport = transport
+        engine.now = { clock.current }
+        engine.sleep = { seconds in
+            if clock.cancelOnSleep { throw CancellationError() }
+            clock.sleeps.append(seconds)
+            clock.current = clock.current.addingTimeInterval(seconds)
         }
-        return collectResponses.removeFirst()
+        engine.isCancelled = { false }
+        return (PairingSession(engine: engine), transport, clock)
     }
 
-    private static func json(_ object: [String: Any]) -> Data {
-        try! JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+    private func health(
+        id: String = "env-1", name: String = "Home", role: String = "primary"
+    ) -> StubStep {
+        .answer(status: 200, body: "{\"ok\":true,\"service\":\"mission-control-bridge\","
+            + "\"counts\":{},\"environment\":{\"id\":\"\(id)\",\"name\":\"\(name)\","
+            + "\"role\":\"\(role)\"}}")
+    }
+
+    private var claimOK: StubStep {
+        .answer(status: 200, body: "{\"ok\":true,\"pairing_id\":\"\(pairingId)\","
+            + "\"claim_secret\":\"\(claimSecret)\",\"state\":\"claimed\"}")
+    }
+
+    private func collectOK(scope: String = "read") -> StubStep {
+        .answer(status: 200, body: "{\"ok\":true,\"device_id\":\"\(deviceId)\","
+            + "\"credential\":\"\(issuedSecret)\",\"label\":\"Test phone\","
+            + "\"scope\":\"\(scope)\"}")
+    }
+
+    private var refused: StubStep {
+        .answer(status: 401, body: "{\"ok\":false,\"error\":\"pairing collect refused\"}")
+    }
+
+    private func problem(
+        _ operation: () async throws -> PairingSuccess
+    ) async -> PairingProblem? {
+        do {
+            _ = try await operation()
+            return nil
+        } catch let problem as PairingProblem {
+            return problem
+        } catch {
+            return nil
+        }
+    }
+
+    private func entry(
+        address: String = "https://bridge.example.test",
+        identity: BridgeIdentity? = nil,
+        pairing: PairedDeviceMetadata? = nil
+    ) -> EnvironmentEntry {
+        EnvironmentEntry(
+            id: "local-1", name: "Saved", kind: "bridge", bridgeUrl: address,
+            verifiedCapabilities: nil, identity: identity, pairing: pairing)
+    }
+
+    // MARK: Confirm first
+
+    func testReadingACodeNeverTouchesTheNetwork() throws {
+        let (session, transport, _) = makeSession([])
+        let confirmation = try session.submit(text: validCode() + "\n", existing: [])
+        XCTAssertEqual(confirmation.computerName, "Home")
+        XCTAssertEqual(confirmation.address, "https://bridge.example.test")
+        XCTAssertTrue(transport.requests.isEmpty)
+    }
+
+    func testDuplicateConnectionRefusedBeforeClaiming() {
+        let (session, transport, _) = makeSession([])
+        // Same address, spelled differently.
+        XCTAssertThrowsError(try session.submit(
+            text: validCode(),
+            existing: [entry(address: "https://Bridge.Example.Test:443/")])) { error in
+            XCTAssertEqual(error as? PairingProblem, .duplicateConnection)
+        }
+        // Same computer identity at a different address.
+        XCTAssertThrowsError(try session.submit(
+            text: validCode(),
+            existing: [entry(
+                address: "https://other.example.test",
+                identity: BridgeIdentity(id: "env-1", name: "Home", role: nil))])) { error in
+            XCTAssertEqual(error as? PairingProblem, .duplicateConnection)
+        }
+        XCTAssertTrue(transport.requests.isEmpty)
+    }
+
+    func testFixableDeviceNameKeepsTheOffer() async throws {
+        let (session, transport, _) = makeSession(
+            [health(), claimOK, collectOK(), health()])
+        try session.submit(text: validCode(), existing: [])
+        let failure = await problem {
+            try await session.confirm(deviceLabel: "   ", existing: [])
+        }
+        XCTAssertEqual(failure, .invalidDeviceLabel)
+        XCTAssertTrue(transport.requests.isEmpty)
+        let success = try await session.confirm(deviceLabel: "Test phone", existing: [])
+        XCTAssertEqual(success.metadata.scope, .read)
+    }
+
+    // MARK: Claim, wait, collect
+
+    func testViewOnlyConnectionWaitsOnGenericRefusal() async throws {
+        let (session, transport, clock) = makeSession(
+            [health(), claimOK, refused, refused, collectOK(), health()])
+        try session.submit(text: validCode(), existing: [])
+        let success = try await session.confirm(deviceLabel: "Test phone", existing: [])
+
+        XCTAssertEqual(success.address, "https://bridge.example.test")
+        XCTAssertEqual(success.suggestedName, "Home")
+        XCTAssertEqual(success.identity?.id, "env-1")
+        XCTAssertEqual(success.metadata.deviceId, deviceId)
+        XCTAssertEqual(success.metadata.label, "Test phone")
+        XCTAssertEqual(success.metadata.scope, .read)
+        XCTAssertEqual(success.metadata.authKind, .paired)
+        XCTAssertTrue(success.issuedSecret == issuedSecret)
+        XCTAssertEqual(clock.sleeps, [5, 5])
+        XCTAssertEqual(transport.paths, [
+            "/api/health", "/api/pairing/claim", "/api/pairing/collect",
+            "/api/pairing/collect", "/api/pairing/collect", "/api/health",
+        ])
+
+        // Exactly the frozen request fields, and no sign-in header on
+        // the unauthenticated pairing routes.
+        let claimBody = try XCTUnwrap(transport.requests[1].httpBody)
+        let claimFields = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: claimBody) as? [String: String])
+        XCTAssertEqual(Set(claimFields.keys), ["pairing_id", "code", "device_label"])
+        XCTAssertEqual(claimFields["device_label"], "Test phone")
+        XCTAssertTrue(claimFields["code"] == code)
+        let collectBody = try XCTUnwrap(transport.requests[2].httpBody)
+        let collectFields = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: collectBody) as? [String: String])
+        XCTAssertEqual(Set(collectFields.keys), ["pairing_id", "claim_secret"])
+        for request in transport.requests {
+            XCTAssertNil(request.value(forHTTPHeaderField: "X-Bridge-Token"))
+            XCTAssertNil(request.value(forHTTPHeaderField: "X-Device-Credential"))
+        }
+
+        // The offer is gone: a second confirm cannot collect again.
+        let again = await problem {
+            try await session.confirm(deviceLabel: "Test phone", existing: [])
+        }
+        XCTAssertEqual(again, .codeMalformed)
+        XCTAssertEqual(transport.requests.count, 6)
+    }
+
+    func testChangesApprovedConnection() async throws {
+        let (session, _, _) = makeSession(
+            [health(), claimOK, collectOK(scope: "controls"), health()])
+        try session.submit(text: validCode(), existing: [])
+        let success = try await session.confirm(deviceLabel: "Test phone", existing: [])
+        XCTAssertEqual(success.metadata.scope, .controls)
+    }
+
+    func testIdentityMismatchBeforeClaimSendsNothingElse() async throws {
+        let (session, transport, _) = makeSession([health(id: "env-2")])
+        try session.submit(text: validCode(), existing: [])
+        let failure = await problem {
+            try await session.confirm(deviceLabel: "Test phone", existing: [])
+        }
+        XCTAssertEqual(failure, .identityMismatch)
+        XCTAssertEqual(transport.paths, ["/api/health"])
+    }
+
+    func testMissingIdentityCannotMatchLabels() async throws {
+        let bare = StubStep.answer(status: 200, body: "{\"ok\":true,\"counts\":{}}")
+        let (session, transport, _) = makeSession([bare])
+        try session.submit(text: validCode(), existing: [])
+        let failure = await problem {
+            try await session.confirm(deviceLabel: "Test phone", existing: [])
+        }
+        XCTAssertEqual(failure, .identityMismatch)
+        XCTAssertEqual(transport.requests.count, 1)
+    }
+
+    func testIdentityChangedAfterApprovalSavesNothing() async throws {
+        let (session, _, _) = makeSession(
+            [health(), claimOK, collectOK(), health(id: "env-2")])
+        try session.submit(text: validCode(), existing: [])
+        let failure = await problem {
+            try await session.confirm(deviceLabel: "Test phone", existing: [])
+        }
+        XCTAssertEqual(failure, .identityChangedAfterApproval)
+    }
+
+    func testUnlabelledCodeStillPinsTheComputer() async throws {
+        let (session, _, _) = makeSession(
+            [health(), claimOK, collectOK(), health(id: "env-2", name: "Elsewhere")])
+        try session.submit(text: validCode(labelsText: "{}"), existing: [])
+        let failure = await problem {
+            try await session.confirm(deviceLabel: "Test phone", existing: [])
+        }
+        XCTAssertEqual(failure, .identityChangedAfterApproval)
+    }
+
+    func testRateLimitWaitsAsTold() async throws {
+        let limited = StubStep.answer(
+            status: 429, body: "{\"ok\":false,\"error\":\"too many pairing requests\"}",
+            retryAfter: 17)
+        let (session, _, clock) = makeSession(
+            [health(), limited, claimOK, limited, collectOK(), health()])
+        try session.submit(text: validCode(), existing: [])
+        _ = try await session.confirm(deviceLabel: "Test phone", existing: [])
+        XCTAssertEqual(clock.sleeps, [17, 17])
+    }
+
+    func testWaitingStopsAtExpiry() async throws {
+        let (session, transport, clock) = makeSession(
+            [health(), claimOK, refused, refused, refused])
+        try session.submit(text: validCode(expires: "1800000012"), existing: [])
+        let failure = await problem {
+            try await session.confirm(deviceLabel: "Test phone", existing: [])
+        }
+        XCTAssertEqual(failure, .timedOut)
+        XCTAssertEqual(clock.sleeps, [5, 5])
+        XCTAssertEqual(transport.requests.count, 5)
+    }
+
+    func testCancellationStopsPolling() async throws {
+        let (session, transport, clock) = makeSession([health(), claimOK, refused])
+        clock.cancelOnSleep = true
+        try session.submit(text: validCode(), existing: [])
+        let failure = await problem {
+            try await session.confirm(deviceLabel: "Test phone", existing: [])
+        }
+        XCTAssertEqual(failure, .cancelled)
+        XCTAssertEqual(transport.requests.count, 3)
+    }
+
+    func testRefusalsAndFailuresEndCleanly() async throws {
+        // Claim refused, claim unreadable, computer unreachable.
+        let cases: [([StubStep], PairingProblem)] = [
+            ([health(), refused], .refused),
+            ([health(), .answer(status: 400, body: "{}")], .badRequest),
+            ([.networkFailure], .unreachable),
+            ([health(), claimOK, .answer(status: 400, body: "{}")], .badRequest),
+        ]
+        for (steps, expected) in cases {
+            let (session, _, _) = makeSession(steps)
+            try session.submit(text: validCode(), existing: [])
+            let failure = await problem {
+                try await session.confirm(deviceLabel: "Test phone", existing: [])
+            }
+            XCTAssertEqual(failure, expected)
+        }
+    }
+
+    func testLostCollectReplyIsNeverRetried() async throws {
+        let (session, transport, _) = makeSession(
+            [health(), claimOK, .networkFailure])
+        try session.submit(text: validCode(), existing: [])
+        let failure = await problem {
+            try await session.confirm(deviceLabel: "Test phone", existing: [])
+        }
+        XCTAssertEqual(failure, .unreachable)
+        XCTAssertEqual(transport.requests.count, 3)
+    }
+
+    func testRepliesMustMatchTheFrozenContract() async throws {
+        // Claim replies: state missing, an extra field, wrong state.
+        let badClaims = [
+            "{\"ok\":true,\"pairing_id\":\"\(pairingId)\",\"claim_secret\":\"\(claimSecret)\"}",
+            "{\"ok\":true,\"pairing_id\":\"\(pairingId)\",\"claim_secret\":\"\(claimSecret)\",\"state\":\"claimed\",\"scope\":\"read\"}",
+            "{\"ok\":true,\"pairing_id\":\"\(pairingId)\",\"claim_secret\":\"\(claimSecret)\",\"state\":\"offered\"}",
+            "{\"ok\":false,\"pairing_id\":\"\(pairingId)\",\"claim_secret\":\"\(claimSecret)\",\"state\":\"claimed\"}",
+        ]
+        for body in badClaims {
+            let (session, _, _) = makeSession([health(), .answer(status: 200, body: body)])
+            try session.submit(text: validCode(), existing: [])
+            let failure = await problem {
+                try await session.confirm(deviceLabel: "Test phone", existing: [])
+            }
+            XCTAssertEqual(failure, .unexpectedAnswer)
+        }
+        // A collect reply granting something unknown saves nothing.
+        let (session, _, _) = makeSession(
+            [health(), claimOK, collectOK(scope: "admin")])
+        try session.submit(text: validCode(), existing: [])
+        let failure = await problem {
+            try await session.confirm(deviceLabel: "Test phone", existing: [])
+        }
+        XCTAssertEqual(failure, .finishedButNotSaved)
+    }
+
+    // MARK: Access honesty
+
+    func testViewOnlyCanNeverChangeAnything() {
+        let full = HermesCapabilities.effective(
+            verified: .contractBaseline, identityState: .verified)
+        let viewOnly = HermesCapabilities.applyingPairedAccess(.read, to: full)
+        XCTAssertTrue(viewOnly.requests.read)
+        for action in NativeWriteAction.allCases {
+            XCTAssertFalse(viewOnly.allows(action))
+        }
+        XCTAssertFalse(viewOnly.push.subscribe)
+    }
+
+    func testApprovalForChangesAloneEnablesNothing() {
+        // Fresh entry, nothing verified yet: read posture stands.
+        let fresh = HermesCapabilities.effective(verified: nil, identityState: .verified)
+        let approved = HermesCapabilities.applyingPairedAccess(.controls, to: fresh)
+        for action in NativeWriteAction.allCases {
+            XCTAssertFalse(approved.allows(action))
+        }
+        // After the existing checking and enablement, changes work,
+        // but notifications remain original-connections only.
+        let full = HermesCapabilities.effective(
+            verified: .contractBaseline, identityState: .verified)
+        let enabled = HermesCapabilities.applyingPairedAccess(.controls, to: full)
+        XCTAssertTrue(enabled.allows(.create))
+        XCTAssertFalse(enabled.push.subscribe)
+        // An original connection is untouched.
+        XCTAssertEqual(HermesCapabilities.applyingPairedAccess(nil, to: full), full)
+    }
+
+    // MARK: Headers and stored record
+
+    func testPairedAndLegacyHeaders() throws {
+        let paired = try BridgeClient.makeReadRequest(
+            baseURLString: "https://bridge.example.test", path: "/api/board",
+            token: issuedSecret, authKind: .paired)
+        XCTAssertTrue(paired.value(forHTTPHeaderField: "X-Device-Credential") == issuedSecret)
+        XCTAssertNil(paired.value(forHTTPHeaderField: "X-Bridge-Token"))
+
+        let legacy = try BridgeClient.makeReadRequest(
+            baseURLString: "https://bridge.example.test", path: "/api/board",
+            token: "original-secret")
+        XCTAssertEqual(legacy.value(forHTTPHeaderField: "X-Bridge-Token"), "original-secret")
+        XCTAssertNil(legacy.value(forHTTPHeaderField: "X-Device-Credential"))
+
+        let write = try BridgeClient.makeWriteRequest(
+            baseURLString: "https://bridge.example.test", path: "/api/tasks",
+            token: issuedSecret, body: [:], authKind: .paired)
+        XCTAssertTrue(write.value(forHTTPHeaderField: "X-Device-Credential") == issuedSecret)
+        XCTAssertNil(write.value(forHTTPHeaderField: "X-Bridge-Token"))
+
+        let stream = try EventStreamRequestBuilder.makeStreamRequest(
+            baseURLString: "https://bridge.example.test", token: issuedSecret,
+            cursor: nil, authKind: .paired)
+        XCTAssertTrue(stream.value(forHTTPHeaderField: "X-Device-Credential") == issuedSecret)
+        XCTAssertNil(stream.value(forHTTPHeaderField: "X-Bridge-Token"))
+    }
+
+    func testStoredRecordHoldsOnlyMetadata() throws {
+        let metadata = PairedDeviceMetadata(
+            deviceId: deviceId, label: "Test phone", scope: .read, authKind: .paired)
+        let paired = entry(pairing: metadata)
+        XCTAssertEqual(paired.authKind, .paired)
+        XCTAssertEqual(entry().authKind, .legacy)
+
+        let registry = EnvironmentRegistry(version: 1, activeId: nil, environments: [paired])
+        let data = try JSONEncoder().encode(registry)
+        XCTAssertFalse(String(decoding: data, as: UTF8.self).contains(issuedSecret))
+        let decoded = try JSONDecoder().decode(EnvironmentRegistry.self, from: data)
+        XCTAssertEqual(decoded.environments.first?.pairing, metadata)
+    }
+
+    func testRegistrySavedBeforePairingStillLoads() throws {
+        let old = "{\"version\":1,\"activeId\":null,\"environments\":["
+            + "{\"id\":\"local-1\",\"name\":\"Saved\",\"kind\":\"bridge\","
+            + "\"bridgeUrl\":\"https://bridge.example.test\"}]}"
+        let decoded = try JSONDecoder().decode(
+            EnvironmentRegistry.self, from: Data(old.utf8))
+        XCTAssertEqual(decoded.environments.count, 1)
+        XCTAssertNil(decoded.environments.first?.pairing)
+        XCTAssertEqual(decoded.environments.first?.authKind, .legacy)
+    }
+
+    // MARK: Redirects are never followed
+
+    func testRedirectGuardDecisions() throws {
+        XCTAssertNil(RedirectGuard.redirectDecision())
+        XCTAssertTrue(RedirectGuard.refusesRedirects(for: .paired))
+        XCTAssertFalse(RedirectGuard.refusesRedirects(for: .legacy))
+
+        let asked = URL(string: "https://bridge.example.test/api/board")
+        XCTAssertTrue(RedirectGuard.finalURLMatches(requested: asked, final: asked))
+        XCTAssertFalse(RedirectGuard.finalURLMatches(
+            requested: asked,
+            final: URL(string: "https://elsewhere.example.test/api/board")))
+        XCTAssertFalse(RedirectGuard.finalURLMatches(
+            requested: asked,
+            final: URL(string: "https://bridge.example.test/api/other")))
+        XCTAssertFalse(RedirectGuard.finalURLMatches(requested: asked, final: nil))
+        XCTAssertFalse(RedirectGuard.finalURLMatches(requested: nil, final: asked))
+
+        // The live-updates transport sees only the request, so an
+        // approved device is recognised by its header alone.
+        let paired = try EventStreamRequestBuilder.makeStreamRequest(
+            baseURLString: "https://bridge.example.test", token: issuedSecret,
+            cursor: nil, authKind: .paired)
+        XCTAssertTrue(RedirectGuard.refusesRedirects(for: paired))
+        let legacy = try EventStreamRequestBuilder.makeStreamRequest(
+            baseURLString: "https://bridge.example.test", token: "original-secret",
+            cursor: nil)
+        XCTAssertFalse(RedirectGuard.refusesRedirects(for: legacy))
+    }
+
+    func testRedirectAnswerNeverClaimsOrCollects() async throws {
+        // A refused redirect surfaces its 3xx answer itself.
+        let moved = StubStep.answer(status: 302, body: "{}")
+        let (first, firstTransport, _) = makeSession([moved])
+        try first.submit(text: validCode(), existing: [])
+        let healthFailure = await problem {
+            try await first.confirm(deviceLabel: "Test phone", existing: [])
+        }
+        XCTAssertEqual(healthFailure, .unreachable)
+        XCTAssertEqual(firstTransport.paths, ["/api/health"])
+
+        let (second, secondTransport, _) = makeSession(
+            [health(), .answer(status: 307, body: "{}")])
+        try second.submit(text: validCode(), existing: [])
+        let claimFailure = await problem {
+            try await second.confirm(deviceLabel: "Test phone", existing: [])
+        }
+        XCTAssertEqual(claimFailure, .unexpectedAnswer)
+        XCTAssertEqual(secondTransport.paths, ["/api/health", "/api/pairing/claim"])
+    }
+
+    // MARK: A known computer is refused before claiming
+
+    func testIdentityReportedByHealthBlocksClaiming() async throws {
+        // The code names no computer, and the address is an alias:
+        // only the health answer reveals this is a saved connection.
+        let saved = entry(
+            address: "https://other.example.test",
+            identity: BridgeIdentity(id: "env-1", name: "Home", role: nil))
+        let (session, transport, _) = makeSession([health()])
+        try session.submit(text: validCode(labelsText: "{}"), existing: [saved])
+        let failure = await problem {
+            try await session.confirm(deviceLabel: "Test phone", existing: [saved])
+        }
+        XCTAssertEqual(failure, .duplicateConnection)
+        XCTAssertEqual(transport.paths, ["/api/health"])
+    }
+
+    func testEmptyHealthNameStillPinsAndBlocksTheIdentity() async throws {
+        let nameless = health(name: "")
+        let saved = entry(
+            address: "https://other.example.test",
+            identity: BridgeIdentity(id: "env-1", name: "Home", role: nil))
+        let (blocked, blockedTransport, _) = makeSession([nameless])
+        try blocked.submit(text: validCode(labelsText: "{}"), existing: [saved])
+        let failure = await problem {
+            try await blocked.confirm(deviceLabel: "Test phone", existing: [saved])
+        }
+        XCTAssertEqual(failure, .duplicateConnection)
+        XCTAssertEqual(blockedTransport.paths, ["/api/health"])
+
+        // With nothing saved, the id is kept even without a name, so
+        // later checks cannot be skipped for want of one.
+        let (session, _, _) = makeSession(
+            [nameless, claimOK, collectOK(), nameless])
+        try session.submit(text: validCode(labelsText: "{}"), existing: [])
+        let success = try await session.confirm(deviceLabel: "Test phone", existing: [])
+        XCTAssertEqual(success.identity?.id, "env-1")
+        XCTAssertEqual(success.identity?.name, "My computer")
+    }
+
+    func testIdentityAppearingAfterApprovalIsNotSaved() async throws {
+        let bare = StubStep.answer(status: 200, body: "{\"ok\":true,\"counts\":{}}")
+        let saved = entry(
+            address: "https://other.example.test",
+            identity: BridgeIdentity(id: "env-1", name: "Home", role: nil))
+        let (session, _, _) = makeSession([bare, claimOK, collectOK(), health()])
+        try session.submit(text: validCode(labelsText: "{}"), existing: [saved])
+        let failure = await problem {
+            try await session.confirm(deviceLabel: "Test phone", existing: [saved])
+        }
+        XCTAssertEqual(failure, .duplicateConnection)
+    }
+
+    // MARK: Viewing-only documents, and notifications
+
+    func testViewOnlyChecksGainDocumentsAndNothingElse() {
+        let report = NativeReadVerificationReport(
+            environmentID: "local-1",
+            results: NativeReadProbe.allCases.map {
+                NativeReadProbeResult(probe: $0, outcome: .passed("ok"))
+            })
+        let metadata = PairedDeviceMetadata(
+            deviceId: deviceId, label: "Test phone", scope: .read, authKind: .paired)
+        let enabled = NativeCapabilityPosture.enable(
+            entry(pairing: metadata), report: report, verifiedAt: "2026-12-15T00:00:00Z")
+        let stored = enabled.verifiedCapabilities?.flags
+        XCTAssertEqual(stored?.outputs.list, true)
+        XCTAssertEqual(stored?.outputs.preview, true)
+        XCTAssertEqual(stored?.push.subscribe, false)
+        for action in NativeWriteAction.allCases {
+            XCTAssertEqual(stored?.allows(action), false)
+        }
+
+        // Effective, with the identity verified: documents show,
+        // changes and notifications stay off.
+        let effective = HermesCapabilities.applyingPairedAccess(
+            .read,
+            to: HermesCapabilities.effective(
+                verified: stored, identityState: .verified))
+        XCTAssertTrue(effective.outputs.list)
+        XCTAssertTrue(effective.outputs.preview)
+        XCTAssertFalse(effective.outputs.approve)
+        XCTAssertFalse(effective.push.subscribe)
+        for action in NativeWriteAction.allCases {
+            XCTAssertFalse(effective.allows(action))
+        }
+
+        // An unverified identity still hides documents, as for every
+        // connection.
+        let unverified = HermesCapabilities.effective(
+            verified: stored, identityState: .unverified)
+        XCTAssertFalse(unverified.outputs.list)
+        XCTAssertFalse(unverified.outputs.preview)
+
+        // Approval for changes keeps its existing path, without
+        // notifications.
+        let controls = PairedDeviceMetadata(
+            deviceId: deviceId, label: "Test phone", scope: .controls, authKind: .paired)
+        let controlsEnabled = NativeCapabilityPosture.enable(
+            entry(pairing: controls), report: report, verifiedAt: "2026-12-15T00:00:00Z")
+        XCTAssertEqual(controlsEnabled.verifiedCapabilities?.flags.allows(.create), true)
+        XCTAssertEqual(controlsEnabled.verifiedCapabilities?.flags.outputs.list, true)
+        XCTAssertEqual(controlsEnabled.verifiedCapabilities?.flags.push.subscribe, false)
+    }
+
+    func testApprovedDeviceNeverReachesTheNotificationRoute() throws {
+        let register = NativePushRegistrationBody(
+            deviceToken: "synthetic-device-token", platform: .ios,
+            topic: "example.test", preferences: NativePushNotificationPreferences(),
+            showTaskNames: false)
+        let unregister = NativePushUnregistrationBody(
+            deviceToken: "synthetic-device-token", platform: .ios, topic: "example.test")
+
+        // Neither direction is even built for an approved device.
+        let builds: [() throws -> URLRequest] = [
+            { try NativePushRegistrationClient.makeRegisterRequest(
+                baseURLString: "https://bridge.example.test",
+                bridgeToken: self.issuedSecret, body: register, authKind: .paired) },
+            { try NativePushRegistrationClient.makeUnregisterRequest(
+                baseURLString: "https://bridge.example.test",
+                bridgeToken: self.issuedSecret, body: unregister, authKind: .paired) },
+        ]
+        for build in builds {
+            XCTAssertThrowsError(try build()) { error in
+                guard case NativePushRegistrationError.unsupported = error else {
+                    return XCTFail("expected notifications to be unsupported")
+                }
+            }
+        }
+
+        // An original connection is unchanged.
+        let legacy = try NativePushRegistrationClient.makeUnregisterRequest(
+            baseURLString: "https://bridge.example.test",
+            bridgeToken: "original-secret", body: unregister)
+        XCTAssertEqual(legacy.httpMethod, "DELETE")
+        XCTAssertEqual(legacy.value(forHTTPHeaderField: "X-Bridge-Token"), "original-secret")
+        XCTAssertNil(legacy.value(forHTTPHeaderField: "X-Device-Credential"))
     }
 }

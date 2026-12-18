@@ -48,7 +48,9 @@ function DefaultFallback({ error, resetError }: ErrorFallbackProps) {
         </p>
         {import.meta.env.DEV ? (
           <details className="mt-4 text-left">
-            <summary className="cursor-pointer text-sm text-gray-700">Details</summary>
+            <summary className="cursor-pointer text-sm text-gray-700">
+              Details
+            </summary>
             <pre className="mt-2 overflow-x-auto rounded bg-gray-100 p-3 text-xs text-gray-800">
               {error.message || String(error)}
             </pre>

@@ -46,6 +46,9 @@ final class AppState: ObservableObject {
         }
     }
     @Published private(set) var bridgeIdentity: BridgeIdentity?
+    /// How the connection's contract version compares with this app's, from the
+    /// last answered health check; nil until one is answered for this connection.
+    @Published private(set) var bridgeProtocol: BridgeProtocolStatus?
     @Published private(set) var fetchedAt: String?
     @Published private(set) var statusDetail: String = "No tasks have loaded yet."
     @Published private(set) var isRefreshing = false
@@ -169,8 +172,8 @@ final class AppState: ObservableObject {
         var environmentID: String
         var bridgeURL: String
         var token: String
-        var authHeaderName: String
         var identityID: String?
+        var authKind: BridgeAuthKind
     }
 
     private struct NativeReadConfiguration: Equatable {
@@ -178,6 +181,7 @@ final class AppState: ObservableObject {
         var bridgeURL: String
         var token: String
         var identityID: String
+        var authKind: BridgeAuthKind
     }
 
     private enum EventStreamConnectionResult {
@@ -245,6 +249,10 @@ final class AppState: ObservableObject {
 
     var verificationBlocker: String? {
         guard let entry = activeEnvironment else { return "Choose an agent connection first." }
+        // Viewing-only is not a blocker here: the checks below only
+        // read, and what they can turn on for a viewing-only device
+        // is documents, never changes (the approved level is applied
+        // to the stored and the effective set alike).
         if connection != .live { return "Connect to your agents first. Current status: \(connection.label)." }
         if identityState == .mismatch { return "The connection reports a different identity from the one saved here." }
         if identityState != .verified { return "The connection hasn’t confirmed an identity." }
@@ -253,17 +261,15 @@ final class AppState: ObservableObject {
             return "This device hasn’t saved the matching connection identity yet. Check the connection first."
         }
         guard hasToken(for: entry.id) else {
-            return "Save this connection’s access token in Settings."
+            return entry.pairing == nil
+                ? "Save this connection’s access token in Settings."
+                : "This device’s approval is no longer saved here. Remove this connection and connect again."
         }
         return nil
     }
 
     var canStartCapabilityVerification: Bool {
         guard let entry = activeEnvironment, entry.verifiedCapabilities == nil else { return false }
-        if entry.authKind == .paired
-            && !PairingAccessPolicy.canVerifyChanges(scope: entry.pairingScope) {
-            return false
-        }
         return NativeCapabilityPosture.canStartVerification(
             source: source,
             connection: connection,
@@ -277,10 +283,6 @@ final class AppState: ObservableObject {
               entry.verifiedCapabilities == nil,
               let report = readVerificationReport,
               report.environmentID == entry.id else { return false }
-        if entry.authKind == .paired
-            && !PairingAccessPolicy.canVerifyChanges(scope: entry.pairingScope) {
-            return false
-        }
         return NativeCapabilityPosture.canEnable(
             report: report,
             source: source,
@@ -305,25 +307,15 @@ final class AppState: ObservableObject {
         var effective = HermesCapabilities.effective(
             verified: entry.verifiedCapabilities?.flags,
             identityState: identityState)
-        if entry.authKind == .paired
-            && PairingAccessPolicy.requiresViewOnly(scope: entry.pairingScope) {
-            effective.requests.create = false
-            effective.requests.comment = false
-            effective.requests.reassign = false
-            effective.requests.block = false
-            effective.requests.unblock = false
-            effective.requests.complete = false
-            effective.requests.archive = false
-            effective.execution.cancel = false
-            effective.execution.stop = false
-            effective.outputs.approve = false
-            effective.push.subscribe = false
-        }
         if identityState != .verified {
             effective.outputs.list = false
             effective.outputs.preview = false
         }
-        return effective
+        // What the computer approved for this device is the ceiling:
+        // viewing-only stays viewing-only, and approval for changes
+        // still needs the checking and explicit enablement above.
+        return HermesCapabilities.applyingPairedAccess(
+            entry.pairing?.scope, to: effective)
     }
 
     var canOpenRecordedActivity: Bool {
@@ -397,6 +389,7 @@ final class AppState: ObservableObject {
         clearScopedContent()
         identityState = .unverified
         bridgeIdentity = nil
+        bridgeProtocol = nil
         if let cached = store.loadCachedBoard(environmentId: id) {
             if requests != cached.requests { requests = cached.requests }
             fetchedAt = cached.fetchedAt
@@ -430,61 +423,35 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// Saves a paired phone connection only after the pairing flow has
-    /// checked the computer identity a second time.
-    @discardableResult
-    func addPairedEnvironment(
-        bridgeURL: String,
-        identity: BridgeIdentity,
-        deviceID: String,
-        deviceLabel: String,
-        scope: String,
-        deviceCredential: String
-    ) -> Bool {
-        guard (scope == "read" || scope == "controls"),
-              let normalizedURL = try? normalizeBridgeURL(bridgeURL) else {
-            return false
-        }
-        let existing = registry.environments.map {
-            ExistingPairingConnection(
-                bridgeURL: $0.bridgeUrl,
-                environmentID: $0.identity?.id)
-        }
-        do {
-            try PairingDuplicateCheck.validate(
-                baseURL: bridgeURL,
-                environmentID: identity.id,
-                existing: existing)
-        } catch {
-            return false
-        }
-        let environmentID = UUID().uuidString
-        guard KeychainStore.setPairedDeviceCredential(
-            deviceCredential,
-            for: environmentID) else {
-            return false
+    /// Saves a connection the computer approved for this device, in
+    /// read posture: approval for changes still needs the existing
+    /// checking and explicit enablement, and viewing-only can never
+    /// be raised here. The issued secret goes straight to the
+    /// Keychain before the record exists; the record holds only the
+    /// non-secret metadata. Returns the new entry's id, or nil when
+    /// a connection for that computer already exists or the secret
+    /// could not be stored — in which case nothing is saved.
+    func addPairedEnvironment(_ success: PairingSuccess) -> String? {
+        guard !PairingSession.conflicts(
+            address: success.address,
+            environmentId: success.identity?.id,
+            with: registry.environments) else {
+            return nil
         }
         let entry = EnvironmentEntry(
-            id: environmentID,
-            name: identity.name,
+            id: UUID().uuidString,
+            name: success.suggestedName,
             kind: "bridge",
-            bridgeUrl: normalizedURL,
-            authKind: .paired,
-            pairedDeviceID: deviceID,
-            pairedDeviceLabel: deviceLabel,
-            pairingScope: scope,
+            bridgeUrl: success.address,
             verifiedCapabilities: nil,
-            identity: identity)
-        let previousRegistry = registry
+            identity: success.identity,
+            pairing: success.metadata)
+        guard KeychainStore.setToken(success.issuedSecret, for: entry.id) else {
+            return nil
+        }
         registry.environments.append(entry)
         store.saveRegistry(registry)
-        guard store.loadRegistry().entry(id: environmentID) != nil else {
-            registry = previousRegistry
-            KeychainStore.removePairedDeviceCredential(for: environmentID)
-            return false
-        }
-        selectEnvironment(id: environmentID)
-        return true
+        return entry.id
     }
 
     /// Edits an environment. Changing the URL or token drops the
@@ -492,6 +459,14 @@ final class AppState: ObservableObject {
     /// endpoint has earned nothing yet (mirrors the web client).
     func updateEnvironment(id: String, name: String, bridgeUrl: String, token: String?) {
         guard let index = registry.environments.firstIndex(where: { $0.id == id }) else { return }
+        if registry.environments[index].pairing != nil {
+            // A connection the computer approved keeps the address and
+            // the secret it was issued; only its name here can change.
+            // A different address means removing it and connecting again.
+            registry.environments[index].name = name
+            store.saveRegistry(registry)
+            return
+        }
         var entry = registry.environments[index]
         let currentToken = KeychainStore.token(for: id) ?? ""
         let endpointChanged = bridgeUrl != entry.bridgeUrl
@@ -508,13 +483,6 @@ final class AppState: ObservableObject {
         }
         entry.name = name
         entry.bridgeUrl = bridgeUrl
-        if entry.authKind == .paired && (endpointChanged || token != nil) {
-            KeychainStore.removePairedDeviceCredential(for: id)
-            entry.authKind = nil
-            entry.pairedDeviceID = nil
-            entry.pairedDeviceLabel = nil
-            entry.pairingScope = nil
-        }
         if endpointChanged {
             eventStreamCursors.clear(environmentID: id)
             authBlockedEnvironmentIDs.remove(id)
@@ -531,6 +499,7 @@ final class AppState: ObservableObject {
                 clearArgonReadData()
                 identityState = .unverified
                 bridgeIdentity = nil
+                bridgeProtocol = nil
                 connection = .offline
                 if !requests.isEmpty { requests = [] }
                 fetchedAt = nil
@@ -599,7 +568,6 @@ final class AppState: ObservableObject {
         if registry.activeId == id { registry.activeId = nil }
         store.saveRegistry(registry)
         KeychainStore.removeToken(for: id)
-        KeychainStore.removePairedDeviceCredential(for: id)
         store.clearCachedBoard(environmentId: id)
         clearWriteFeedback()
         if source == .environment(id: id) {
@@ -608,49 +576,9 @@ final class AppState: ObservableObject {
     }
 
     func hasToken(for environmentId: String) -> Bool {
-        !(requestCredential(for: environmentId) ?? "")
+        !(KeychainStore.token(for: environmentId) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .isEmpty
-    }
-
-    private func requestCredential(for environmentID: String) -> String? {
-        guard let entry = registry.entry(id: environmentID) else { return nil }
-        if entry.authKind == .paired {
-            return KeychainStore.pairedDeviceCredential(for: environmentID)
-        }
-        return KeychainStore.token(for: environmentID)
-    }
-
-    private func bridgeClient(for entry: EnvironmentEntry) throws -> BridgeClient {
-        guard entry.authKind == .paired else {
-            return try BridgeClient(bridgeUrl: entry.bridgeUrl)
-        }
-        guard let pairedCredential = KeychainStore.pairedDeviceCredential(for: entry.id),
-              !pairedCredential.isEmpty else {
-            throw BridgeError.invalidRequest("Saved phone access is unavailable.")
-        }
-        return try BridgeClient(
-            bridgeUrl: entry.bridgeUrl,
-            deviceCredential: pairedCredential)
-    }
-
-    private func bridgeClient(
-        environmentID: String,
-        bridgeURL: String
-    ) throws -> BridgeClient {
-        guard let entry = registry.entry(id: environmentID) else {
-            return try BridgeClient(bridgeUrl: bridgeURL)
-        }
-        guard entry.authKind == .paired else {
-            return try BridgeClient(bridgeUrl: bridgeURL)
-        }
-        guard let pairedCredential = KeychainStore.pairedDeviceCredential(for: environmentID),
-              !pairedCredential.isEmpty else {
-            throw BridgeError.invalidRequest("Saved phone access is unavailable.")
-        }
-        return try BridgeClient(
-            bridgeUrl: bridgeURL,
-            deviceCredential: pairedCredential)
     }
 
     func setAppearance(_ appearance: AppAppearance) {
@@ -661,8 +589,10 @@ final class AppState: ObservableObject {
     var canEnablePushFromSettings: Bool {
         guard let entry = activeEnvironment,
               case .environment(let environmentID) = source else { return false }
-        return entry.authKind != .paired
-            && environmentID == entry.id
+        // The bridge sends notifications only to connections added
+        // the original way, never to an approved device.
+        return environmentID == entry.id
+            && entry.pairing == nil
             && connection == .live
             && identityState == .verified
             && hasToken(for: entry.id)
@@ -676,6 +606,9 @@ final class AppState: ObservableObject {
         guard let entry = activeEnvironment else {
             return "Add and select an agent connection before turning on notifications."
         }
+        if entry.pairing != nil {
+            return "Notifications aren’t available for a connection the computer approved for this device."
+        }
         if connection != .live || identityState != .verified || !hasToken(for: entry.id) {
             return "Connect to this agent connection and confirm it before turning on notifications."
         }
@@ -687,6 +620,9 @@ final class AppState: ObservableObject {
     }
 
     func pushRegistrationState(for environmentID: String) -> NativePushRegistrationState {
+        if registry.entry(id: environmentID)?.pairing != nil {
+            return .unsupported
+        }
         let settings = pushConnectionSettings(for: environmentID)
         if pushRegistrationStates[environmentID] == .turningOff {
             return .turningOff
@@ -741,6 +677,13 @@ final class AppState: ObservableObject {
     }
 
     func setPushConnectionEnabled(_ enabled: Bool, environmentID: String) async {
+        // Notifications are original-connections only: an approved
+        // device can neither turn them on nor be unregistered over
+        // the network, so any stale local flag is simply forgotten.
+        if registry.entry(id: environmentID)?.pairing != nil {
+            forgetPushLocally(environmentID: environmentID)
+            return
+        }
         var settings = pushConnectionSettings(for: environmentID)
         guard settings.enabled != enabled else { return }
         let mayBeRegistered = settings.hasConfirmedRegistration
@@ -896,14 +839,14 @@ final class AppState: ObservableObject {
               canStartCapabilityVerification else { return }
         let scope = entry.id
         let bridgeUrl = entry.bridgeUrl
-        let token = (requestCredential(for: scope) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let token = (KeychainStore.token(for: scope) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !token.isEmpty else { return }
         isVerifyingReads = true
         defer { isVerifyingReads = false }
 
         let client: BridgeClient
         do {
-            client = try bridgeClient(for: entry)
+            client = try BridgeClient(bridgeUrl: bridgeUrl, authKind: entry.authKind)
         } catch {
             let skipped = NativeProbeOutcome.skipped(
                 "Couldn’t check the connection address, so no request was sent: \(errorText(error))")
@@ -1064,7 +1007,7 @@ final class AppState: ObservableObject {
               let current = registry.entry(id: environmentID) else { return false }
         return current.bridgeUrl == bridgeUrl
             && current.identity?.id == identityID
-            && (requestCredential(for: environmentID) ?? "")
+            && (KeychainStore.token(for: environmentID) ?? "")
                 .trimmingCharacters(in: .whitespacesAndNewlines) == token
     }
 
@@ -1157,14 +1100,15 @@ final class AppState: ObservableObject {
               bridgeIdentity?.id == identityID,
               capabilities.requests.read,
               !requiresOutputList || capabilities.outputs.list else { return nil }
-        let token = (requestCredential(for: environmentID) ?? "")
+        let token = (KeychainStore.token(for: environmentID) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !token.isEmpty else { return nil }
         return NativeReadConfiguration(
             environmentID: environmentID,
             bridgeURL: entry.bridgeUrl,
             token: token,
-            identityID: identityID)
+            identityID: identityID,
+            authKind: entry.authKind)
     }
 
     private func isCurrentNativeRead(
@@ -1244,9 +1188,9 @@ final class AppState: ObservableObject {
         isLoadingAgents = true
         defer { isLoadingAgents = false }
         do {
-            let client = try bridgeClient(for: entry)
+            let client = try BridgeClient(bridgeUrl: entry.bridgeUrl, authKind: entry.authKind)
             let fetched = try await client.listAgents(
-                token: requestCredential(for: entry.id) ?? "",
+                token: KeychainStore.token(for: entry.id) ?? "",
                 requests: requests)
             guard currentScope == scope else { return }
             let stamp = nowStamp()
@@ -1296,9 +1240,9 @@ final class AppState: ObservableObject {
         isLoadingOutputs = true
         defer { isLoadingOutputs = false }
         do {
-            let client = try bridgeClient(for: entry)
+            let client = try BridgeClient(bridgeUrl: entry.bridgeUrl, authKind: entry.authKind)
             let fetched = try await client.listBoardOutputs(
-                token: requestCredential(for: entry.id) ?? "",
+                token: KeychainStore.token(for: entry.id) ?? "",
                 tasks: requests,
                 runsByTask: taskDetailStates.mapValues(\.runs),
                 limit: 100)
@@ -1336,9 +1280,9 @@ final class AppState: ObservableObject {
         isLoadingOutputs = true
         defer { isLoadingOutputs = false }
         do {
-            let client = try bridgeClient(for: entry)
+            let client = try BridgeClient(bridgeUrl: entry.bridgeUrl, authKind: entry.authKind)
             let page = try await client.listBoardOutputs(
-                token: requestCredential(for: entry.id) ?? "",
+                token: KeychainStore.token(for: entry.id) ?? "",
                 tasks: requests,
                 runsByTask: taskDetailStates.mapValues(\.runs),
                 limit: 100,
@@ -1386,11 +1330,11 @@ final class AppState: ObservableObject {
             return
         }
         do {
-            let client = try bridgeClient(for: entry)
+            let client = try BridgeClient(bridgeUrl: entry.bridgeUrl, authKind: entry.authKind)
             let content = try await client.getOutputContent(
                 taskID: taskID,
                 outputID: outputID,
-                token: requestCredential(for: entry.id) ?? "")
+                token: KeychainStore.token(for: entry.id) ?? "")
             guard currentScope == entry.id, capabilities.outputs.preview else { return }
             cacheOutputTextSummary(content, key: key)
             outputContents[key] = content
@@ -1427,9 +1371,7 @@ final class AppState: ObservableObject {
         let generation = pressureGeneration
         pressureLoadState = .loading
         do {
-            let client = try bridgeClient(
-                environmentID: configuration.environmentID,
-                bridgeURL: configuration.bridgeURL)
+            let client = try BridgeClient(bridgeUrl: configuration.bridgeURL, authKind: configuration.authKind)
             let pressure = try await client.fetchPressure(token: configuration.token)
             guard isCurrentNativeRead(
                 configuration,
@@ -1485,9 +1427,7 @@ final class AppState: ObservableObject {
 
         addonsLoadState = .loading
         do {
-            let client = try bridgeClient(
-                environmentID: configuration.environmentID,
-                bridgeURL: configuration.bridgeURL)
+            let client = try BridgeClient(bridgeUrl: configuration.bridgeURL, authKind: configuration.authKind)
             let snapshot = try await client.fetchAddons(token: configuration.token)
             try Task.checkCancellation()
             guard isCurrentNativeRead(
@@ -1565,9 +1505,7 @@ final class AppState: ObservableObject {
 
         recordedActivityLoadState = .loading
         do {
-            let client = try bridgeClient(
-                environmentID: configuration.environmentID,
-                bridgeURL: configuration.bridgeURL)
+            let client = try BridgeClient(bridgeUrl: configuration.bridgeURL, authKind: configuration.authKind)
             var didResync = false
             while true {
                 try Task.checkCancellation()
@@ -1676,9 +1614,7 @@ final class AppState: ObservableObject {
         outputProvenanceRequestGenerations[key] = requestGeneration
         outputProvenanceStates[key] = .loading
         do {
-            let client = try bridgeClient(
-                environmentID: configuration.environmentID,
-                bridgeURL: configuration.bridgeURL)
+            let client = try BridgeClient(bridgeUrl: configuration.bridgeURL, authKind: configuration.authKind)
             let provenance = try await client.getOutputProvenance(
                 taskID: taskID,
                 outputID: outputID,
@@ -1775,9 +1711,9 @@ final class AppState: ObservableObject {
         isLoadingNotifications = true
         defer { isLoadingNotifications = false }
         do {
-            let client = try bridgeClient(for: entry)
+            let client = try BridgeClient(bridgeUrl: entry.bridgeUrl, authKind: entry.authKind)
             let page = try await client.listBoardEvents(
-                token: requestCredential(for: entry.id) ?? "",
+                token: KeychainStore.token(for: entry.id) ?? "",
                 limit: 50)
             guard currentScope == scope else { return }
             if boardEvents != page.events { boardEvents = page.events }
@@ -1813,9 +1749,9 @@ final class AppState: ObservableObject {
         isLoadingNotifications = true
         defer { isLoadingNotifications = false }
         do {
-            let client = try bridgeClient(for: entry)
+            let client = try BridgeClient(bridgeUrl: entry.bridgeUrl, authKind: entry.authKind)
             let page = try await client.listBoardEvents(
-                token: requestCredential(for: environmentID) ?? "",
+                token: KeychainStore.token(for: environmentID) ?? "",
                 limit: 50,
                 before: before)
             guard currentScope == scope else { return }
@@ -1921,7 +1857,7 @@ final class AppState: ObservableObject {
 
         let client: BridgeClient
         do {
-            client = try bridgeClient(for: entry)
+            client = try BridgeClient(bridgeUrl: entry.bridgeUrl, authKind: entry.authKind)
         } catch {
             state.detailFeed = NativeFeedState(status: cached == nil ? .offline : .cached, fetchedAt: cached?.fetchedAt, error: errorText(error))
             state.isLoading = false
@@ -1932,7 +1868,7 @@ final class AppState: ObservableObject {
         do {
             let detail = try await client.getTaskDetail(
                 requestID,
-                token: requestCredential(for: entry.id) ?? "")
+                token: KeychainStore.token(for: entry.id) ?? "")
             guard currentScope == scope else { return }
             guard let detail else {
                 store.removeCached(bucket: "task-detail", scope: scope, item: requestID)
@@ -1951,7 +1887,7 @@ final class AppState: ObservableObject {
                 error: errorText(error))
         }
 
-        let token = requestCredential(for: entry.id) ?? ""
+        let token = KeychainStore.token(for: entry.id) ?? ""
         let runsTask = Task { try await client.listRuns(taskID: requestID, token: token) }
         let commentsTask = Task { try await client.listTaskComments(taskID: requestID, token: token) }
         let eventsTask: Task<HermesTaskEventPage, Error>? = capabilities.execution.events
@@ -2038,10 +1974,10 @@ final class AppState: ObservableObject {
               case .environment(let scope) = source,
               let entry = activeEnvironment else { return }
         do {
-            let client = try bridgeClient(for: entry)
+            let client = try BridgeClient(bridgeUrl: entry.bridgeUrl, authKind: entry.authKind)
             let page = try await client.listTaskEvents(
                 taskID: requestID,
-                token: requestCredential(for: entry.id) ?? "",
+                token: KeychainStore.token(for: entry.id) ?? "",
                 limit: 25,
                 before: before)
             guard currentScope == scope else { return }
@@ -2133,18 +2069,16 @@ final class AppState: ObservableObject {
             writeError = writeReadinessMessage
             return
         }
-        let token = requestCredential(for: entry.id) ?? ""
+        let token = KeychainStore.token(for: entry.id) ?? ""
         guard !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            writeError = entry.authKind == .paired
-                ? "This phone connection is unavailable. Add the connection again before making changes."
-                : "No access token is saved for \(entry.name). Add one in Settings before making changes."
+            writeError = "No access token is saved for \(entry.name). Add one in Settings before making changes."
             return
         }
 
         isWriting = true
         defer { isWriting = false }
         do {
-            let client = try bridgeClient(for: entry)
+            let client = try BridgeClient(bridgeUrl: entry.bridgeUrl, authKind: entry.authKind)
             let successMessage = try await operation(client, token, entry.name)
             guard source == .environment(id: entry.id) else { return }
             await refresh()
@@ -2193,6 +2127,7 @@ final class AppState: ObservableObject {
             connection = .simulated
             identityState = .unverified
             bridgeIdentity = nil
+            bridgeProtocol = nil
             fetchedAt = nil
             statusDetail = "Demo data — not your real board. No agent connection is contacted."
             return
@@ -2230,7 +2165,7 @@ final class AppState: ObservableObject {
 
         let client: BridgeClient
         do {
-            client = try bridgeClient(for: entry)
+            client = try BridgeClient(bridgeUrl: entry.bridgeUrl, authKind: entry.authKind)
         } catch {
             connection = .offline
             statusDetail = "We couldn’t prepare the agent connection. Details: \((error as? BridgeError)?.description ?? error.localizedDescription)"
@@ -2247,7 +2182,7 @@ final class AppState: ObservableObject {
             applyHealth(health, to: entry)
         }
 
-        let token = requestCredential(for: entry.id) ?? ""
+        let token = KeychainStore.token(for: entry.id) ?? ""
         do {
             let board = try await client.fetchBoard(token: token)
             if requests != board { requests = board }
@@ -2276,6 +2211,8 @@ final class AppState: ObservableObject {
     /// different one — that difference is exactly the mismatch state.
     private func applyHealth(_ health: BridgeHealth, to entry: EnvironmentEntry) {
         bridgeIdentity = health.identity
+        let protocolStatus = BridgeProtocolStatus.classify(reported: health.protocolVersion)
+        if bridgeProtocol != protocolStatus { bridgeProtocol = protocolStatus }
         identityState = classifyIdentity(recorded: entry.identity, reported: health.identity)
         if let reported = health.identity, entry.identity == nil,
            let index = registry.environments.firstIndex(where: { $0.id == entry.id }) {
@@ -2318,7 +2255,7 @@ final class AppState: ObservableObject {
             stopNativeLiveUpdates()
             return
         }
-        let cleanToken = (requestCredential(for: environmentID) ?? "")
+        let cleanToken = (KeychainStore.token(for: environmentID) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let eligible = EventStreamSupervisor.canStart(
             isEnvironment: true,
@@ -2347,9 +2284,8 @@ final class AppState: ObservableObject {
                     environmentID: environmentID,
                     bridgeURL: entry.bridgeUrl,
                     token: cleanToken,
-                    authHeaderName: entry.authKind == .paired
-                        ? "X-Device-Credential" : "X-Bridge-Token",
-                    identityID: entry.identity?.id),
+                    identityID: entry.identity?.id,
+                    authKind: entry.authKind),
                 generation: eventStreamGeneration)
             return
         }
@@ -2365,9 +2301,8 @@ final class AppState: ObservableObject {
             environmentID: environmentID,
             bridgeURL: entry.bridgeUrl,
             token: cleanToken,
-            authHeaderName: entry.authKind == .paired
-                ? "X-Device-Credential" : "X-Bridge-Token",
-            identityID: entry.identity?.id)
+            identityID: entry.identity?.id,
+            authKind: entry.authKind)
         streamConfiguration = configuration
         streamCursor = eventStreamCursors.load(
             environmentID: environmentID,
@@ -2431,7 +2366,7 @@ final class AppState: ObservableObject {
                     baseURLString: entry.bridgeUrl,
                     token: configuration.token,
                     cursor: streamCursor,
-                    authHeaderName: configuration.authHeaderName)
+                    authKind: configuration.authKind)
             } catch {
                 transientFailures += 1
                 attempt += 1
@@ -2741,9 +2676,7 @@ final class AppState: ObservableObject {
         defer { isRefetchingStreamChanges = false }
         let client: BridgeClient
         do {
-            client = try bridgeClient(
-                environmentID: configuration.environmentID,
-                bridgeURL: configuration.bridgeURL)
+            client = try BridgeClient(bridgeUrl: configuration.bridgeURL, authKind: configuration.authKind)
             let snapshot = try await client.fetchSpineSnapshot(token: configuration.token)
             guard isCurrentEventStream(configuration, generation: generation) else { return .transient }
             let stamp = nowStamp()
@@ -2972,10 +2905,11 @@ final class AppState: ObservableObject {
               source == .environment(id: configuration.environmentID),
               let entry = registry.entry(id: configuration.environmentID),
               entry.bridgeUrl == configuration.bridgeURL,
+              entry.authKind == configuration.authKind,
               entry.identity?.id == configuration.identityID,
               identityState != .mismatch,
               capabilities.execution.events else { return false }
-        return (requestCredential(for: configuration.environmentID) ?? "")
+        return (KeychainStore.token(for: configuration.environmentID) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines) == configuration.token
     }
 
@@ -3083,6 +3017,18 @@ final class AppState: ObservableObject {
         "\(taskID.utf8.count):\(taskID)\(outputID)"
     }
 
+    /// Clears every local notification flag for a connection that
+    /// cannot send notifications, without any network call.
+    private func forgetPushLocally(environmentID: String) {
+        var settings = pushConnectionSettings(for: environmentID)
+        settings.enabled = false
+        settings.hasConfirmedRegistration = false
+        pushPreferenceStore.saveConnectionSettings(settings, environmentID: environmentID)
+        registeredPushTokens.removeValue(forKey: environmentID)
+        registeredPushSettings.removeValue(forKey: environmentID)
+        pushRegistrationStates[environmentID] = .unsupported
+    }
+
     private func savePushSettings(_ settings: NativePushConnectionSettings, environmentID: String) {
         pushPreferenceStore.saveConnectionSettings(settings, environmentID: environmentID)
         guard settings.enabled else { return }
@@ -3114,6 +3060,10 @@ final class AppState: ObservableObject {
         }
         guard let entry = registry.entry(id: environmentID) else {
             pushRegistrationStates[environmentID] = .needsConnection
+            return
+        }
+        guard entry.pairing == nil else {
+            pushRegistrationStates[environmentID] = .unsupported
             return
         }
         if requireActiveConnection {
@@ -3168,7 +3118,8 @@ final class AppState: ObservableObject {
             try await pushRegistrationClient.register(
                 baseURLString: entry.bridgeUrl,
                 bridgeToken: bridgeToken,
-                body: body)
+                body: body,
+                authKind: entry.authKind)
             var savedSettings = settings
             savedSettings.hasConfirmedRegistration = true
             pushPreferenceStore.saveConnectionSettings(savedSettings, environmentID: environmentID)
@@ -3211,6 +3162,10 @@ final class AppState: ObservableObject {
         for environmentID: String,
         deviceToken: String? = nil
     ) async {
+        if registry.entry(id: environmentID)?.pairing != nil {
+            forgetPushLocally(environmentID: environmentID)
+            return
+        }
         guard let entry = registry.entry(id: environmentID),
               let bridgeToken = KeychainStore.token(for: environmentID) else {
             if pushConnectionSettings(for: environmentID).hasConfirmedRegistration
@@ -3248,6 +3203,16 @@ final class AppState: ObservableObject {
         wasConfirmed: Bool = false
     ) async {
         let environmentID = entry.id
+        // Never send an approved device's issued secret to the
+        // original-connections-only notification route, and never
+        // report a removal failure for a registration that could
+        // not have existed. A removed connection keeps no settings.
+        guard entry.pairing == nil else {
+            registeredPushTokens.removeValue(forKey: environmentID)
+            registeredPushSettings.removeValue(forKey: environmentID)
+            if updateState { forgetPushLocally(environmentID: environmentID) }
+            return
+        }
         guard let topic = Bundle.main.bundleIdentifier, !topic.isEmpty else {
             if updateState { pushRegistrationStates[environmentID] = .removalFailed }
             else { pushNotice = "Couldn’t turn off notifications for a removed connection." }
@@ -3261,7 +3226,8 @@ final class AppState: ObservableObject {
             try await pushRegistrationClient.unregister(
                 baseURLString: entry.bridgeUrl,
                 bridgeToken: bridgeToken,
-                body: body)
+                body: body,
+                authKind: entry.authKind)
             registeredPushTokens.removeValue(forKey: environmentID)
             registeredPushSettings.removeValue(forKey: environmentID)
             if updateState {

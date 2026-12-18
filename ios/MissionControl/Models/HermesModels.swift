@@ -373,4 +373,7 @@ struct BridgeHealth {
     var taskCounts: [String: Int]
     var identity: BridgeIdentity?
     var checkedAt: Date
+    /// The contract version the connection reported, or nil when it reported
+    /// none (a connection that predates the version field).
+    var protocolVersion: Int? = nil
 }

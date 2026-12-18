@@ -20,8 +20,7 @@ database.
 
 | Method | Path | Auth | Behavior |
 |---|---|---|---|
-| GET | `/api/health` | **Public** (no token) | `200 {"ok": true, "service": "mission-control-bridge", "counts": {<status>: n, ...}}`. Counts are computed live from the board. This public contract is deliberate (ADR 0002). |
-| GET | `/` | Token | The Phase 0 spike page: a self-contained HTML board that polls `/api/board` every 5 s and offers a "Nudge dispatcher" button. Its fate (keep behind auth vs remove after Phase 1 acceptance) is decision D-02. |
+| GET | `/api/health` | **Public** (no token) | `200 {"ok": true, "service": "mission-control-bridge", "protocol_version": 1, "counts": {<status>: n, ...}}`. Counts are computed live from the board. `protocol_version` is the contract version (see **Protocol version**). This public contract is deliberate (ADR 0002). |
 | GET | `/api/board` | Token | `200 {"ok": true, "tasks": [...], "counts": {...}, "status_order": [...]}`. Tasks carry `id, title, status, assignee, tenant, created_at`, ordered by `created_at`. Statuses in order: `triage, todo, ready, running, blocked, review, done, archived`. |
 | POST | `/api/dispatch` | Token | Runs the dispatcher (90 s timeout). An optional `Idempotency-Key` makes repeats safe for 10 minutes; the first keyed response says `"idempotent_replay": false`, a replay says `true`. A replay whose result is not yet available returns `409`. Missing keys keep the existing response and behavior. |
 | POST | `/api/tasks` | Token | Phase 2 create (deliverable 15): body `{"title", "assignee", "tenant"?, "idempotency_key"}`. The idempotency key is **mandatory** — a create without one is `400`. Runs `hermes kanban create` with `--idempotency-key`; `201 {"ok": true, "task_id": ...}`. Replaying the same key returns `200` with the original task id and `"idempotent_replay": true` instead of creating a duplicate. |
@@ -291,11 +290,60 @@ replay state to the kanban database.
 - The bridge requires a non-empty `BRIDGE_TOKEN` from its environment. If it
   is unset or empty, every protected route refuses the request, even when the
   caller also sends an empty token.
-- Existing protected routes accept `?token=` or the `X-Bridge-Token` header,
-  with the query value taking precedence. The native push, spine, and Argon
-  routes stay header-only and reject URL tokens.
+- The shared token is accepted in the `X-Bridge-Token` header only, on every
+  route. The query string is never consulted for it: a request whose only
+  credential is `?token=` gets the same `401` as any other failure, and no
+  handler work runs. The native push, spine, and Argon routes additionally
+  answer `400` when a URL token is present, as before.
+- There is no HTML page. `GET /` is not a route: `401` without a token, `404`
+  with the shared token, `403` with a device credential. The Phase 0 spike
+  page that used to live there was the only reason a token could travel in a
+  URL, and both were removed together.
 - A bad token keeps the existing `401 {"ok": false, "error": "unauthorized"}`
-  response. Logs may show only token lengths, never token values.
+  response. The log records that an authentication failed and nothing about
+  either token: no value and no length. Startup logs whether a token is
+  configured, not how long it is.
+
+### Retiring the shared token
+
+The shared token is still the only credential for the push routes and
+remains valid beside per-device credentials, so a leaked shared token
+bypasses device revocation. It can be retired once nothing depends on it:
+
+1. Every client pairs and uses a device credential (the native pairing
+   scanner and the web app's pairing flow both need to ship).
+2. The push routes accept a device credential; they are the last
+   legacy-only routes.
+3. The bridge gains a setting that refuses the shared token, the host turns
+   it on, and the probe confirms the old token returns `401`.
+
+Until then, if the shared token was ever opened in a URL (the removed spike
+page required it), treat it as exposed and rotate it on the host.
+
+## Protocol version
+
+`GET /api/health` carries `protocol_version`, one integer. It lets a client
+tell, before it authenticates, whether the bridge it reached speaks the
+contract the client was built for; the bridge is copied to its host by hand,
+so the app and the bridge can otherwise drift apart silently.
+
+- The number rises by one whenever a change would break a client written for
+  the previous value: a route or field removed, an accepted auth form
+  dropped, a meaning changed. Additive changes leave it alone.
+- Version `1` is the header-only contract described in this document.
+- A bridge older than this change sends no `protocol_version`; a client
+  should read that as "older than 1".
+- The web and native apps read the number on every health check and compare
+  it with the version they were built for (`SUPPORTED_BRIDGE_PROTOCOL` in
+  `app/src/lib/bridge-protocol.ts`, `BridgeProtocolStatus.supportedVersion`
+  in `ios/MissionControl/Models/BridgeProtocol.swift`). They warn and keep
+  working; they do not refuse the connection:
+  - same number: nothing is shown;
+  - no number, or a lower one: "older software" notice, advising an update
+    of the bridge;
+  - a higher one: "newer software" notice, advising an update of the app.
+- When this number is raised, raise the two client constants in the same
+  change, or every client will show the "newer software" notice.
 - **Device credentials (`X-Device-Credential`):** when `X-Device-Credential`
   is sent, it governs the request with no fallback to the legacy token, and
   any `token`, `credential`, or `device_credential` query parameter
@@ -345,15 +393,31 @@ its usual field checks.
 
 Every response carries:
 
-- `Access-Control-Allow-Origin: *`
+- `Access-Control-Allow-Origin: *`, unless an origin allowlist is configured
+  (below)
 - `Access-Control-Allow-Headers: X-Bridge-Token, X-Device-Credential, Content-Type, Last-Event-ID, Idempotency-Key`
 - `Access-Control-Allow-Methods: GET, POST, OPTIONS`
 - `Access-Control-Max-Age: 86400`
 
-`OPTIONS` preflight returns `204` with an empty body. The wildcard origin is
-acceptable only because the service binds loopback + tailnet and every
-non-health route requires the token; it is revisited in the S1-04 hardening
-design.
+`OPTIONS` preflight returns `204` with an empty body.
+
+Set `BRIDGE_ALLOWED_ORIGINS` to a comma-separated list of browser origins
+(for example `https://app.example.com`) to replace the wildcard. The bridge
+then sends `Vary: Origin` and names the caller's origin only when it is on
+the list; a page from any other origin gets no allow header and its browser
+will not let it read the response. Native apps are not browsers and are
+unaffected.
+
+Each entry must be a plain origin: scheme, host and optional port, with no
+path. Anything else is ignored, and a list with no usable entry allows no
+browser origin at all; it does not fall back to the wildcard. The header is
+always written from the configured list, never copied from the request.
+
+The wildcard is still the default, so existing deployments keep working.
+With it, any web page that has learned a token can call a reachable bridge.
+That is tolerable only while the service binds loopback + tailnet; a bridge
+reachable more widely should set the allowlist to the origin the web app is
+served from.
 
 ## Data contract
 
@@ -361,8 +425,12 @@ design.
   SQLite read-only URI (`mode=ro`). The bridge never writes to the database.
 - Writes happen only through the supported Hermes CLI: `POST /api/dispatch`
   → `hermes kanban dispatch`, and the Phase 2 endpoints → the `create`,
-  `comment`, `block`, `unblock`, `assign`, and `archive` verbs (argv form,
-  never a shell string). The one read the write path performs is resolving
+  `comment`, `block`, `unblock`, `assign`, and `archive` verbs. Every one of
+  them, dispatch included, starts the Hermes executable directly with an
+  argument list; no command line is ever handed to a shell. The executable
+  is `BRIDGE_HERMES_BIN` when set, otherwise the first `hermes` on `PATH`,
+  resolved to an absolute path. On Windows a `.cmd` or `.bat` file is
+  refused, because Windows would run it through the command interpreter. The one read the write path performs is resolving
   an idempotency key to its task id, through the same read-only connection.
 - Stop is the single exception to "CLI only", by design and only as a
   fallback: if `reclaim` does not confirm termination, the bridge
@@ -377,16 +445,73 @@ design.
 
 ## Configuration
 
-| Variable | Meaning |
-|---|---|
-| `BRIDGE_TOKEN` | Shared bridge token. Supplied to the process through the environment (the launcher reads it from the user environment); never committed. |
-| `BRIDGE_TAILNET_IP` | The host's tailnet address to bind in addition to loopback. When unset, the bridge binds loopback only. |
-| `BRIDGE_DB` | Full path to the kanban database. Defaults to `%LOCALAPPDATA%\hermes\kanban.db`; the override exists for testing against fixture databases. |
-| `BRIDGE_PAIRING_DB` | Optional path to an existing pairing store for `X-Device-Credential` auth and `/api/pairing/{claim,collect}`. Unset, absent, unreadable, or corrupt stores fail closed (`401`) without creating a file. |
-| `BRIDGE_EXTRA_ROOTS` | Extra allowed roots for the outputs content route (path-separator separated), beyond the kanban store's own workspace/log/attachment roots and each task's recorded workspace. Defaults to the agent work areas (the team tree under the user profile) when unset. The profile root itself is never a root, and the never-served set is still refused inside every root. |
+`settings.py` must be deployed beside `bridge.py` and `doctor.py`; both
+import it to resolve their settings. A bridge copied without it prints
+"Configuration error: settings.py must be deployed beside bridge.py." and
+exits with code 2 instead of starting.
 
-The bridge reads its port from `BRIDGE_PORT`. Non-numeric text silently
-falls back to 8791; use a whole number from 1 to 65535.
+The bridge and its read-only doctor use one JSON settings file. By default,
+the file is in the per-user home folder under
+`.config/mission-control-bridge/bridge.json`. Set `BRIDGE_CONFIG_FILE` to
+select a different file. If that setting is supplied, a missing or unreadable
+file is an error; the bridge does not fall back to another file.
+
+The file accepts only these settings:
+
+| Setting | Meaning |
+|---|---|
+| `database_path` | Kanban database file. A relative value is resolved from the settings file's folder. |
+| `port` | Whole number from 1 to 65535. |
+| `identity` | Optional `id`, `name`, and `role` text labels. These labels describe an environment; they do not prove identity or grant access. |
+| `extra_output_roots` | Optional list of extra output folders. Relative values are resolved from the settings file's folder. |
+
+For each setting, its environment variable takes precedence over the file:
+`BRIDGE_DB`, `BRIDGE_PORT`, `BRIDGE_ENV_ID`, `BRIDGE_ENV_NAME`,
+`BRIDGE_ENV_ROLE`, and `BRIDGE_EXTRA_ROOTS`. Blank database, port, and
+identity values act as unset values. An empty extra-roots value also acts as
+unset: without a settings file, the existing default agent work areas remain;
+with a settings file, its listed roots are used, or no extra roots are added
+when the list is omitted.
+
+Without a settings file, existing defaults and environment parsing remain in
+place. The Windows database default keeps the bridge's existing Hermes data
+layout; the default layout on macOS and Linux is unknown. Database discovery
+checks that the selected item exists, is a file, and can be opened read-only.
+Without a settings file, a non-numeric `BRIDGE_PORT` keeps the existing
+fallback to 8791 and the doctor flags it. With a settings file, an invalid
+non-empty port override is an explicit error.
+
+The settings file cannot contain a token, pairing-store location, pairing
+limits, extra bind address, push setting, or any other unsupported setting.
+Malformed JSON, unknown settings, wrong types, and invalid configured values
+stop bridge startup. The doctor reports the same configuration error. The
+bridge still binds to loopback and only adds an extra address supplied through
+`BRIDGE_TAILNET_IP`.
+
+These values remain environment-only: `BRIDGE_TOKEN`, `BRIDGE_PAIRING_DB`,
+`BRIDGE_TAILNET_IP`, `BRIDGE_LOG_ROOT`, `BRIDGE_WORKSPACES_ROOT`,
+`BRIDGE_ATTACH_ROOT`, `BRIDGE_PUSH_DB`, `BRIDGE_VAPID_PUBLIC_KEY`,
+`BRIDGE_SPINE_BUFFER`, `BRIDGE_SPINE_POLL_SECONDS`,
+`BRIDGE_SPINE_HEARTBEAT_SECONDS`, `BRIDGE_SPINE_MAX_STREAMS`,
+`BRIDGE_DEVICE_STREAM_RECHECK_SECONDS`, `BRIDGE_PAIRING_RATE_WINDOW_SECONDS`,
+`BRIDGE_PAIRING_RATE_PER_SOURCE`, `BRIDGE_PAIRING_RATE_GLOBAL`,
+`BRIDGE_PLUGINS_ROOT`, `BRIDGE_HERMES_BIN`, and `BRIDGE_ALLOWED_ORIGINS`.
+`BRIDGE_CONFIG_FILE` selects the settings file;
+`LOCALAPPDATA`, `USERPROFILE`, `HOME`, `HOMEDRIVE`, and `HOMEPATH` support
+per-user defaults. `PATH`, `PATHEXT`, and
+`NoDefaultCurrentDirectoryInExePath` support command lookup. These remain
+environment-only too.
+
+`BRIDGE_HERMES_BIN` is an optional full path to the Hermes executable. Unset,
+the bridge uses the first `hermes` on `PATH`. A missing file, or a batch file
+on Windows, makes write routes answer with an error instead of running
+anything. `BRIDGE_ALLOWED_ORIGINS` is an optional comma-separated list of
+browser origins allowed to call the bridge; unset, any origin is allowed (see
+**CORS**).
+
+The doctor reports the settings file path it used, or that none was found,
+and whether a pairing store is configured. It does not print credentials,
+hashes, or their lengths.
 
 ## Read-only setup check
 
@@ -423,9 +548,38 @@ contents, or identity values.
 
 ## Deployment & recovery
 
+- Files to copy to the host together: `bridge.py` and `settings.py` (both
+  required), `pairing.py` (needed for device-credential auth and pairing),
+  and `doctor.py` (the read-only setup check).
+- `deploy-bridge.ps1` does the copy. Run it on the host from a checkout of
+  this repository:
+
+  ```text
+  powershell -ExecutionPolicy Bypass -File bridge\deploy-bridge.ps1 -Restart -TaskName KodaBridge
+  ```
+
+  It stops before copying anything if a file is missing or does not compile,
+  or if `hermes` is missing or is a `.cmd`/`.bat` file. Otherwise it backs up
+  the current files under `backup\<date-time>` in the bridge folder, copies
+  the four files, confirms each by checksum, runs `doctor.py`, restarts the
+  scheduled task that runs `run-bridge.ps1`, and confirms that
+  `/api/health` reports the expected `protocol_version`. Add `-RotateToken`
+  to replace the shared token: the new token goes to the `BRIDGE_TOKEN` user
+  variable and the clipboard (it is never printed), and the launcher is
+  replaced with the repository copy, which reads the token from that
+  variable. Every client that used the old token needs the new one.
+  `-TaskName` names the scheduled task that runs the bridge; without it the
+  script looks for one task whose action mentions `run-bridge` or the bridge
+  folder.
+  First used on the host on December 18, 2026 (Windows PowerShell 5.1): the
+  copy, backup and doctor steps worked. Three faults found there are fixed
+  (a compile check that failed falsely under 5.1, the script's own folder
+  not found when started with a relative path, and the task search missing
+  a task that starts the bridge through a launcher). The fixed restart
+  search and `-RotateToken` have not been run on the host yet.
 - Started on the host machine by a launcher script (`run-bridge.ps1`),
-  which logs start/exit and the token length (never the token) to
-  `bridge-run.log` beside it.
+  which runs the `bridge.py` beside it and logs start and exit to
+  `bridge-run.log` in the same folder. It logs nothing about the token.
 - Remote access from the mobile client is via **Tailscale Serve**, which
   publishes an HTTPS endpoint on the host's tailnet forwarding to
   `127.0.0.1:8791`.

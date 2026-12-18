@@ -1,6 +1,6 @@
 # Project Hermes — Status
 
-**Updated: December 10, 2026 · Health: AMBER**
+Updated: December 16, 2026 · Health: AMBER
 
 This is the living status page proposed as P-05 in deliverable 07. It
 summarizes the two products at product level; the recovery backlog
@@ -112,13 +112,90 @@ processing or TestFlight availability, which remain unverified;
 on-device performance remains IMPLEMENTED BUT UNVERIFIED; version remains
 0.1.0.
 
+## Pipeline trust (December 16, 2026)
+
+A repository and pipeline review on December 16, 2026 found that checks were
+advisory only: `main` had no protection, 98 of the last 100 commits were
+direct pushes, code scanning covered workflow files alone, every open
+Dependabot npm update failed at install, and the TestFlight job had no
+approval gate. The following landed on `main` in pull request 41 (merge
+commit `bb19874`), **VERIFIED WORKING in CI** on its final head `92d7f0c`
+(CI, CodeQL for three languages, iOS run #82 with iPhone tests, iPad tests
+and both simulator builds, all successful):
+
+- Every action in `ci.yml` and `ios.yml` pinned to a commit; job timeouts,
+  concurrency and read-only token permissions; Node and pnpm pinned in one
+  place.
+- CodeQL analyses Python and JavaScript/TypeScript as well as workflows
+  (Swift is not analysed). This settles the scope half of D-01.
+- Dependabot npm updates run from the workspace root only. **UNVERIFIED**
+  until Dependabot's next run shows an update that installs.
+- iOS: iPhone tests, iPad tests and the simulator builds are separate jobs;
+  each uploads its log and result bundle; XcodeGen is a pinned,
+  checksum-verified release. Of the 14 most recent failed iOS runs before
+  this change, 12 were real compile or assertion failures and 2 were tests
+  stalling on a throwaway `UserDefaults` suite; tests now use an in-memory
+  store. One green run does not establish that the stall is gone.
+- Bridge probe: a random failure (about 1 pairing code in 600) in the
+  test-only QR decoder adapter was reproduced and fixed; 0 failures in 6,000
+  codes afterwards.
+- Release flow: a TestFlight release starts only from an `ios-v<version>` tag
+  on a commit that is on `main`. **IMPLEMENTED BUT UNVERIFIED**: the release
+  jobs cannot run on a pull request, so the first real tag is their first
+  run. The `release-testflight` branch no longer triggers anything.
+
+Still open from that review:
+
+- **Repository settings (owner):** a ruleset requiring a pull request and the
+  passing checks on `main`, the `testflight` environment's required reviewer,
+  and a rule limiting who can create `ios-v*` tags. None can be set from a
+  pull request, and none is in place.
+- **Bridge safety (pull request 42, merge commit `d4608d3`): IMPLEMENTED,
+  NOT DEPLOYED.** Shared token by header only, the Phase 0 page removed, the
+  Hermes command started without a shell, logs without token lengths, an
+  optional origin allowlist, and a `protocol_version` in `/api/health`.
+  Verified by the bridge probes in CI on Linux and by CodeQL's Python
+  analysis; not verified on Windows or on the host. Nothing reaches the host
+  until the bridge file is copied there. Before that: confirm `hermes`
+  resolves to an executable rather than a batch file, and rotate the shared
+  token if it was ever opened in a URL.
+- **Not started:** client checks of `protocol_version`, retiring the shared
+  token, a cross-stack contract test covering bridge, web and native
+  together, and a decision on the Replit-side packages (see the correction
+  below).
+
+**Correction, December 17, 2026.** Earlier versions of this page, and several
+pull request descriptions from December 16 and 17, called
+`artifacts/api-server`, `artifacts/mockup-sandbox`, `lib/db` and `lib/api-*`
+"unused Replit scaffold". That was inferred from the repository and was wrong
+for the API server. Checked against the Replit deployment on December 17:
+
+- The Replit app is published and live. Per `.replit` and
+  `artifacts/api-server/.replit-artifact/artifact.toml`, the deployment
+  builds and runs `artifacts/api-server` in production, and the live site
+  answers its `/api/healthz` route. **VERIFIED WORKING** as a deployed
+  service. It serves only that health route, and the Mission Control app does
+  not call it; board data still reaches the app only through the bridge.
+- `artifacts/mockup-sandbox` is a development-only Replit canvas with no
+  production service.
+- `lib/db` has an empty schema, which `scripts/post-merge.sh` still pushes on
+  every merge in the Replit workspace. `lib/api-*` are the generated clients;
+  the API server's health route is their only consumer.
+- The live build predates the December 16 and 17 changes on `main`: the
+  Replit workspace had not pulled them when checked. The API server's `pino`
+  10 and `pino-http` 11 update was built, started and health-checked locally
+  before merging, but has **not run on Replit**.
+
 ## Open items
 
 - **Owner validations:** iPad and Vision Pro TestFlight installs (iPhone install verified), plus S5-07 on-device control enablement once a build containing it is released; in-app Phase 2/3/4 checks;
   Web Push permission and closed-app delivery; V-02 smart-home plugin test;
   V-03 PWA install and the Phase 1 offline leg.
-- **PARTIAL:** S1-08 repository hygiene — SECURITY.md waits on D-04 contact
-  wording. S1-03 local duplicate-decomposition safeguard is implemented and
+- **PARTIAL:** S1-08 repository hygiene — `LICENSE` (MIT) and the SECURITY.md
+  contact (GitHub private vulnerability reporting, no email, no promised
+  response time) are in place as of December 16, 2026; template leftovers
+  remain. The Replit-side packages are not leftovers: the Replit deployment
+  runs the API server (see the December 17 correction above). S1-03 local duplicate-decomposition safeguard is implemented and
   replay-verified; the atomic claim and uniqueness constraint remain an
   upstream dispatcher fix.
 - **DEFERRED:** S1-02 service startup automation, at the project owner's word.
