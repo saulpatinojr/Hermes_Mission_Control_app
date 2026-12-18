@@ -5,7 +5,7 @@
 .DESCRIPTION
   Run this on the host, from a checkout of the repository:
 
-    powershell -ExecutionPolicy Bypass -File bridge\deploy-bridge.ps1 -Restart
+    powershell -ExecutionPolicy Bypass -File bridge\deploy-bridge.ps1 -Restart -TaskName KodaBridge
 
   In order, it:
     1. checks that the four bridge files are in the source folder and compile;
@@ -36,8 +36,14 @@
   if the old token was ever opened in a web address.
 
 .PARAMETER Restart
-  Windows only. Restarts the scheduled task that runs run-bridge.ps1, then
-  checks /api/health.
+  Windows only. Restarts the scheduled task that runs the bridge, then
+  checks /api/health. The task is found by looking for one whose action
+  mentions run-bridge or the bridge folder; name it with -TaskName if the
+  search finds none or more than one.
+
+.PARAMETER TaskName
+  The scheduled task that runs the bridge, for example KodaBridge. Used
+  with -Restart.
 
 .PARAMETER Force
   Copy the files even if the hermes check fails. Reading tasks still works
@@ -45,10 +51,11 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$SourceDir = $PSScriptRoot,
+    [string]$SourceDir,
     [string]$TargetDir = (Join-Path $HOME 'mission-control-bridge'),
     [switch]$RotateToken,
     [switch]$Restart,
+    [string]$TaskName,
     [switch]$Force
 )
 
@@ -85,7 +92,34 @@ if (($RotateToken -or $Restart) -and -not $OnWindows) {
 
 # --- 1. Source files ---------------------------------------------------------
 Write-Step 'Checking the new bridge files'
-$SourceDir = (Resolve-Path -LiteralPath $SourceDir).Path
+if (-not $SourceDir) {
+    # Default to this script's own folder. When the script is started with a
+    # relative path, Windows PowerShell 5.1 can report that path relative to
+    # a folder the user's profile moved to, so try each starting folder and
+    # keep the one that actually holds the bridge.
+    $scriptPath = $MyInvocation.MyCommand.Path
+    if (-not $scriptPath) { $scriptPath = $PSCommandPath }
+    $candidates = @()
+    if ($scriptPath) {
+        if ([IO.Path]::IsPathRooted($scriptPath)) {
+            $candidates += (Split-Path -Parent $scriptPath)
+        } else {
+            $candidates += (Split-Path -Parent (Join-Path ([Environment]::CurrentDirectory) $scriptPath))
+            $candidates += (Split-Path -Parent (Join-Path (Get-Location).ProviderPath $scriptPath))
+        }
+    }
+    if ($PSScriptRoot) { $candidates += $PSScriptRoot }
+    foreach ($candidate in $candidates) {
+        if (Test-Path -LiteralPath (Join-Path $candidate 'bridge.py') -PathType Leaf) { $SourceDir = $candidate; break }
+    }
+    if (-not $SourceDir) {
+        Stop-Deploy 'Could not find the folder holding bridge.py. Pass it with -SourceDir.'
+    }
+}
+if (-not (Test-Path -LiteralPath $SourceDir -PathType Container)) {
+    Stop-Deploy "The source folder does not exist: $SourceDir"
+}
+$SourceDir = (Resolve-Path -LiteralPath $SourceDir).ProviderPath
 foreach ($name in $BridgeFiles) {
     if (-not (Test-Path -LiteralPath (Join-Path $SourceDir $name) -PathType Leaf)) {
         Stop-Deploy "$name is missing from $SourceDir. All four files are copied together."
@@ -104,7 +138,9 @@ foreach ($candidate in @('python', 'python3')) {
 }
 if (-not $python) { Stop-Deploy 'Python was not found on PATH.' }
 
-$compileCheck = 'import sys; [compile(open(p, encoding="utf-8").read(), p, "exec") for p in sys.argv[1:]]'
+# No double quotes in this Python: Windows PowerShell 5.1 strips them from
+# arguments passed to a program, which turned "utf-8" into a bare name.
+$compileCheck = 'import sys; [compile(open(p, encoding=''utf-8'').read(), p, ''exec'') for p in sys.argv[1:]]'
 $sourcePaths = $BridgeFiles | ForEach-Object { Join-Path $SourceDir $_ }
 & $python -c $compileCheck @sourcePaths
 if ($LASTEXITCODE -ne 0) { Stop-Deploy 'A bridge file does not compile. Nothing was copied.' }
@@ -198,11 +234,30 @@ if ($configuredPort -match '^\d+$') { $port = [int]$configuredPort }
 
 if ($Restart) {
     Write-Step 'Restarting the bridge'
-    $tasks = @(Get-ScheduledTask | Where-Object {
-        @($_.Actions | Where-Object { "$($_.Execute) $($_.Arguments)" -match 'run-bridge\.ps1' }).Count -gt 0
-    })
-    if ($tasks.Count -ne 1) {
-        Stop-Deploy "Found $($tasks.Count) scheduled tasks that run run-bridge.ps1 (expected one). The files are in place; restart the bridge by hand."
+    if ($TaskName) {
+        $tasks = @(Get-ScheduledTask | Where-Object { $_.TaskName -eq $TaskName })
+        if ($tasks.Count -ne 1) {
+            Stop-Deploy "Found $($tasks.Count) scheduled tasks named '$TaskName' (expected one). The files are in place; restart the bridge by hand."
+        }
+    } else {
+        # The task may run run-bridge.ps1 directly or through a launcher (for
+        # example a .vbs started by wscript), so match on the launcher name or
+        # the bridge folder. Not every kind of task action has a program and
+        # arguments, so read those properties only where they exist.
+        $folderName = Split-Path -Leaf $TargetDir
+        $tasks = @(Get-ScheduledTask | Where-Object {
+            $text = ''
+            foreach ($action in @($_.Actions)) {
+                foreach ($property in @('Execute', 'Arguments', 'WorkingDirectory')) {
+                    $found = $action.PSObject.Properties[$property]
+                    if ($found -and $found.Value) { $text += " $($found.Value)" }
+                }
+            }
+            $text -and ($text.ToLower().Contains('run-bridge') -or $text.ToLower().Contains($folderName.ToLower()))
+        })
+        if ($tasks.Count -ne 1) {
+            Stop-Deploy "Found $($tasks.Count) scheduled tasks that run the bridge (expected one). The files are in place; re-run with -Restart -TaskName <task name>, or restart the bridge by hand."
+        }
     }
     $task = $tasks[0]
     Stop-ScheduledTask -TaskName $task.TaskName -TaskPath $task.TaskPath

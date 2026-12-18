@@ -555,7 +555,7 @@ contents, or identity values.
   this repository:
 
   ```text
-  powershell -ExecutionPolicy Bypass -File bridge\deploy-bridge.ps1 -Restart
+  powershell -ExecutionPolicy Bypass -File bridge\deploy-bridge.ps1 -Restart -TaskName KodaBridge
   ```
 
   It stops before copying anything if a file is missing or does not compile,
@@ -568,9 +568,15 @@ contents, or identity values.
   variable and the clipboard (it is never printed), and the launcher is
   replaced with the repository copy, which reads the token from that
   variable. Every client that used the old token needs the new one.
-  The copy, backup, checks and result steps are tested with PowerShell on
-  Linux; the Windows-only steps (`-Restart`, `-RotateToken`) have not been
-  run on the host yet.
+  `-TaskName` names the scheduled task that runs the bridge; without it the
+  script looks for one task whose action mentions `run-bridge` or the bridge
+  folder.
+  First used on the host on December 18, 2026 (Windows PowerShell 5.1): the
+  copy, backup and doctor steps worked. Three faults found there are fixed
+  (a compile check that failed falsely under 5.1, the script's own folder
+  not found when started with a relative path, and the task search missing
+  a task that starts the bridge through a launcher). The fixed restart
+  search and `-RotateToken` have not been run on the host yet.
 - Started on the host machine by a launcher script (`run-bridge.ps1`),
   which runs the `bridge.py` beside it and logs start and exit to
   `bridge-run.log` in the same folder. It logs nothing about the token.
