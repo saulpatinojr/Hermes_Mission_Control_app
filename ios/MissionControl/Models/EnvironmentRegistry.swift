@@ -9,6 +9,11 @@ struct EnvironmentEntry: Codable, Identifiable, Equatable {
     var name: String
     var kind: String // always "bridge" in this version
     var bridgeUrl: String
+    /// Missing on older entries means they keep using the legacy header.
+    var authKind: EnvironmentAuthKind? = nil
+    var pairedDeviceID: String? = nil
+    var pairedDeviceLabel: String? = nil
+    var pairingScope: String? = nil
     /// Capabilities this environment has itself earned, with the time
     /// they were recorded. Absent → the environment is in read posture.
     var verifiedCapabilities: VerifiedCapabilities?
@@ -21,6 +26,10 @@ struct EnvironmentEntry: Codable, Identifiable, Equatable {
         var flags: HermesCapabilities
         var verifiedAt: String
     }
+}
+
+enum EnvironmentAuthKind: String, Codable, Equatable {
+    case paired
 }
 
 /// The versioned on-device registry, mirroring `hermes.environments.v1`.

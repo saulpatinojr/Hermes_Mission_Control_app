@@ -338,12 +338,20 @@ enum EventStreamRequestBuilder {
     static func makeStreamRequest(
         baseURLString: String,
         token: String,
-        cursor: EventStreamCursor?
+        cursor: EventStreamCursor?,
+        authHeaderName: String = "X-Bridge-Token"
     ) throws -> URLRequest {
         let normalized = try normalizeBridgeURL(baseURLString)
         let cleanToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard authHeaderName == "X-Bridge-Token"
+                || authHeaderName == "X-Device-Credential" else {
+            throw BridgeError.invalidRequest("A valid connection method is required.")
+        }
         guard !cleanToken.isEmpty else {
-            throw BridgeError.invalidRequest("A bridge token is required for live updates.")
+            let message = authHeaderName == "X-Device-Credential"
+                ? "Saved phone access is unavailable."
+                : "A bridge token is required for live updates."
+            throw BridgeError.invalidRequest(message)
         }
         guard var components = URLComponents(string: normalized) else {
             throw BridgeError.invalidURL("Bridge URL could not be parsed.")
@@ -362,7 +370,7 @@ enum EventStreamRequestBuilder {
         request.httpMethod = "GET"
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
-        request.setValue(cleanToken, forHTTPHeaderField: "X-Bridge-Token")
+        request.setValue(cleanToken, forHTTPHeaderField: authHeaderName)
         request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         request.timeoutInterval = 45
         if let cursor {

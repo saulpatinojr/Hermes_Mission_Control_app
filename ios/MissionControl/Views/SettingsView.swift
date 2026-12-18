@@ -8,6 +8,7 @@ struct SettingsView: View {
     @State private var editorTarget: EditorTarget?
     @State private var pendingRemoval: EnvironmentEntry?
     @State private var isEnableConfirmationPresented = false
+    @State private var isPairingPresented = false
 
     private enum EditorTarget: Identifiable {
         case add
@@ -62,7 +63,9 @@ struct SettingsView: View {
                             value: NativeStatusPresentation.derive(
                                 connection: state.connection,
                                 eventStream: state.eventStreamState).badgeTitle)
-                        LabeledContent("Access token", value: state.hasToken(for: entry.id) ? "Saved" : "Not saved")
+                        LabeledContent(
+                            entry.authKind == .paired ? "Phone access" : "Access token",
+                            value: state.hasToken(for: entry.id) ? "Saved" : "Not saved")
 
                         prerequisiteRow("Connected to your agents", passed: state.connection == .live)
                         prerequisiteRow(
@@ -167,8 +170,10 @@ struct SettingsView: View {
                             HStack {
                                 Text(entry.name)
                                 Spacer()
+                            if entry.authKind != .paired {
                                 Button("Edit") { editorTarget = .edit(entry) }
                                     .buttonStyle(.borderless)
+                            }
                                 Button(role: .destructive) {
                                     pendingRemoval = entry
                                 } label: {
@@ -176,7 +181,7 @@ struct SettingsView: View {
                                 }
                                 .buttonStyle(.borderless)
                             }
-                            Text(state.hasToken(for: entry.id) ? "Access token saved" : "No access token saved")
+                            Text(connectionAccessLabel(for: entry))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                             if let identity = entry.identity {
@@ -189,6 +194,11 @@ struct SettingsView: View {
                                     .foregroundStyle(.secondary)
                             }
                         }
+                    }
+                    Button {
+                        isPairingPresented = true
+                    } label: {
+                        Label("Connect with a code", systemImage: "qrcode.viewfinder")
                     }
                     Button {
                         editorTarget = .add
@@ -215,6 +225,10 @@ struct SettingsView: View {
                     EnvironmentEditorView(entry: entry)
                 }
             }
+            .sheet(isPresented: $isPairingPresented) {
+                PairingFlowView()
+                    .environmentObject(state)
+            }
             .confirmationDialog(
                 "Remove this connection?",
                 isPresented: Binding(
@@ -228,7 +242,9 @@ struct SettingsView: View {
                 }
                 Button("Close", role: .cancel) { pendingRemoval = nil }
             } message: { entry in
-                Text("Its saved access token and saved board are deleted. If it is selected, the app returns to Demo.")
+                Text(entry.authKind == .paired
+                    ? "Its saved phone access and saved board are deleted. If it is selected, the app returns to Demo."
+                    : "Its saved access token and saved board are deleted. If it is selected, the app returns to Demo.")
             }
             .confirmationDialog(
                 "Allow changes for \(state.activeEnvironmentName)?",
@@ -299,6 +315,15 @@ struct SettingsView: View {
                 }
             }
         }
+    }
+
+    private func connectionAccessLabel(for entry: EnvironmentEntry) -> String {
+        if entry.authKind == .paired {
+            return state.hasToken(for: entry.id)
+                ? "Connected with a code"
+                : "Phone connection unavailable"
+        }
+        return state.hasToken(for: entry.id) ? "Access token saved" : "No access token saved"
     }
 }
 

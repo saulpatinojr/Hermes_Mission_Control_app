@@ -150,9 +150,11 @@ enum BridgeReadRoute {
 /// write routes. Every mutation requires the environment's Keychain token.
 struct BridgeClient {
     let baseURLString: String
+    private let deviceCredential: String?
 
-    init(bridgeUrl: String) throws {
+    init(bridgeUrl: String, deviceCredential: String? = nil) throws {
         baseURLString = try normalizeBridgeURL(bridgeUrl)
+        self.deviceCredential = deviceCredential
     }
 
     /// Pure request builder used by the live POST methods and contract
@@ -162,14 +164,17 @@ struct BridgeClient {
         baseURLString: String,
         path: String,
         token: String,
-        body: [String: Any]
+        body: [String: Any],
+        deviceCredential: String? = nil
     ) throws -> URLRequest {
         let normalized = try normalizeBridgeURL(baseURLString)
         guard let url = URL(string: normalized + path) else {
             throw BridgeError.invalidURL("Bridge URL could not be parsed.")
         }
         let trimmedToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedToken.isEmpty else {
+        let trimmedDeviceCredential = deviceCredential?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !(trimmedDeviceCredential ?? trimmedToken).isEmpty else {
             throw BridgeError.invalidRequest("A bridge token is required for writes.")
         }
 
@@ -177,7 +182,13 @@ struct BridgeClient {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue(trimmedToken, forHTTPHeaderField: "X-Bridge-Token")
+        if let trimmedDeviceCredential {
+            request.setValue(
+                trimmedDeviceCredential,
+                forHTTPHeaderField: "X-Device-Credential")
+        } else {
+            request.setValue(trimmedToken, forHTTPHeaderField: "X-Bridge-Token")
+        }
         request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         request.timeoutInterval = 20
         request.httpBody = try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
@@ -189,7 +200,8 @@ struct BridgeClient {
     static func makeReadRequest(
         baseURLString: String,
         path: String,
-        token: String?
+        token: String?,
+        deviceCredential: String? = nil
     ) throws -> URLRequest {
         let normalized = try normalizeBridgeURL(baseURLString)
         guard let url = URL(string: normalized + path) else {
@@ -200,7 +212,13 @@ struct BridgeClient {
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         request.timeoutInterval = 20
-        if let token, !token.trimmingCharacters(in: .whitespaces).isEmpty {
+        if let deviceCredential {
+            let clean = deviceCredential.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !clean.isEmpty else {
+                throw BridgeError.invalidRequest("Saved phone access is unavailable.")
+            }
+            request.setValue(clean, forHTTPHeaderField: "X-Device-Credential")
+        } else if let token, !token.trimmingCharacters(in: .whitespaces).isEmpty {
             request.setValue(
                 token.trimmingCharacters(in: .whitespaces),
                 forHTTPHeaderField: "X-Bridge-Token")
@@ -213,37 +231,53 @@ struct BridgeClient {
         token: String,
         after: Int64,
         limit: Int,
-        streamID: String
+        streamID: String,
+        deviceCredential: String? = nil
     ) throws -> URLRequest {
         guard after >= 0, !streamID.isEmpty else {
             throw BridgeError.invalidRequest("A valid activity cursor is required.")
         }
         let trimmedToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedToken.isEmpty else {
+        let trimmedDeviceCredential = deviceCredential?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !(trimmedDeviceCredential ?? trimmedToken).isEmpty else {
             throw BridgeError.invalidRequest("A bridge token is required for recorded activity.")
         }
         return try makeReadRequest(
             baseURLString: baseURLString,
             path: BridgeReadRoute.spineEvents(after: after, limit: limit, streamID: streamID),
-            token: trimmedToken)
+            token: trimmedToken,
+            deviceCredential: trimmedDeviceCredential)
     }
 
-    static func makeAddonsRequest(baseURLString: String, token: String) throws -> URLRequest {
+    static func makeAddonsRequest(
+        baseURLString: String,
+        token: String,
+        deviceCredential: String? = nil
+    ) throws -> URLRequest {
         let trimmedToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedToken.isEmpty else {
+        let trimmedDeviceCredential = deviceCredential?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !(trimmedDeviceCredential ?? trimmedToken).isEmpty else {
             throw BridgeError.invalidRequest("A bridge token is required for add-on details.")
         }
         return try makeReadRequest(
             baseURLString: baseURLString,
             path: BridgeReadRoute.addons,
-            token: trimmedToken)
+            token: trimmedToken,
+            deviceCredential: trimmedDeviceCredential)
     }
 
-    private func fetchJSON(path: String, token: String?) async throws -> Any {
+    private func fetchJSON(
+        path: String,
+        token: String?,
+        allowsDeviceCredential: Bool = true
+    ) async throws -> Any {
         let request = try Self.makeReadRequest(
             baseURLString: baseURLString,
             path: path,
-            token: token)
+            token: token,
+            deviceCredential: allowsDeviceCredential ? deviceCredential : nil)
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse else {
             throw BridgeError.malformed("Bridge response was not an HTTP response.")
@@ -251,7 +285,8 @@ struct BridgeClient {
         let payload: Any? = try? JSONSerialization.jsonObject(with: data)
         guard (200..<300).contains(http.statusCode) else {
             var detail: String?
-            if let record = payload as? [String: Any] {
+            if deviceCredential == nil,
+               let record = payload as? [String: Any] {
                 detail = record["error"] as? String
             }
             throw BridgeError.http(status: http.statusCode, detail: detail)
@@ -267,7 +302,8 @@ struct BridgeClient {
             baseURLString: baseURLString,
             path: path,
             token: token,
-            body: body)
+            body: body,
+            deviceCredential: deviceCredential)
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse else {
             throw BridgeError.malformed("Bridge response was not an HTTP response.")
@@ -276,8 +312,13 @@ struct BridgeClient {
         let payload = try? JSONSerialization.jsonObject(with: data)
         guard (200..<300).contains(http.statusCode) else {
             let record = payload as? [String: Any]
-            let detail = record?["error"] as? String
-                ?? (record?["stop"] as? [String: Any])?["reason"] as? String
+            let detail: String?
+            if deviceCredential == nil {
+                detail = record?["error"] as? String
+                    ?? (record?["stop"] as? [String: Any])?["reason"] as? String
+            } else {
+                detail = nil
+            }
             throw BridgeError.http(status: http.statusCode, detail: detail)
         }
         guard let payload, let record = payload as? [String: Any] else {
@@ -397,7 +438,10 @@ struct BridgeClient {
 
     /// `GET /api/health` — public by design (counts + identity only).
     func fetchHealth() async throws -> BridgeHealth {
-        let payload = try await fetchJSON(path: "/api/health", token: nil)
+        let payload = try await fetchJSON(
+            path: "/api/health",
+            token: nil,
+            allowsDeviceCredential: false)
         guard let record = payload as? [String: Any] else {
             throw BridgeError.malformed("Bridge health response is not an object.")
         }
@@ -447,14 +491,16 @@ struct BridgeClient {
             token: token,
             after: after,
             limit: limit,
-            streamID: streamID)
+            streamID: streamID,
+            deviceCredential: deviceCredential)
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse else {
             throw BridgeError.malformed("Bridge response was not an HTTP response.")
         }
         let payload: Any? = try? JSONSerialization.jsonObject(with: data)
         guard (200..<300).contains(http.statusCode) else {
-            throw BridgeError.http(status: http.statusCode, detail: Self.errorDetail(payload))
+            let detail = deviceCredential == nil ? Self.errorDetail(payload) : nil
+            throw BridgeError.http(status: http.statusCode, detail: detail)
         }
         guard let payload else {
             throw BridgeError.malformed("Bridge activity response was not valid JSON.")
@@ -509,14 +555,18 @@ struct BridgeClient {
     }
 
     func fetchAddons(token: String) async throws -> NativeAddonsSnapshot {
-        let request = try Self.makeAddonsRequest(baseURLString: baseURLString, token: token)
+        let request = try Self.makeAddonsRequest(
+            baseURLString: baseURLString,
+            token: token,
+            deviceCredential: deviceCredential)
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse else {
             throw BridgeError.malformed("Bridge response was not an HTTP response.")
         }
         let payload: Any? = try? JSONSerialization.jsonObject(with: data)
         guard (200..<300).contains(http.statusCode) else {
-            throw BridgeError.http(status: http.statusCode, detail: Self.errorDetail(payload))
+            let detail = deviceCredential == nil ? Self.errorDetail(payload) : nil
+            throw BridgeError.http(status: http.statusCode, detail: detail)
         }
         guard let payload else {
             throw BridgeError.malformed("Bridge add-on response was not valid JSON.")

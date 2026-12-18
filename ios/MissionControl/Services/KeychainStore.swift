@@ -6,6 +6,7 @@ import Security
 /// touch UserDefaults, files, or logs.
 enum KeychainStore {
     static let service = "com.hybridcloudworks.missioncontrol.bridge-token"
+    static let pairedDeviceCredentialService = "com.hybridcloudworks.missioncontrol.paired-device"
     static let pushDeviceTokenService = "com.hybridcloudworks.missioncontrol.push-device-token"
 
     static func token(for environmentId: String) -> String? {
@@ -36,6 +37,21 @@ enum KeychainStore {
 
     static func removeToken(for environmentId: String) {
         SecItemDelete(baseQuery(environmentId) as CFDictionary)
+    }
+
+    static func pairedDeviceCredential(for environmentId: String) -> String? {
+        read(service: pairedDeviceCredentialService, account: environmentId)
+    }
+
+    @discardableResult
+    static func setPairedDeviceCredential(_ value: String, for environmentId: String) -> Bool {
+        set(value, service: pairedDeviceCredentialService, account: environmentId)
+    }
+
+    static func removePairedDeviceCredential(for environmentId: String) {
+        SecItemDelete(baseQuery(
+            service: pairedDeviceCredentialService,
+            account: environmentId) as CFDictionary)
     }
 
     static func pushDeviceToken(for topic: String) -> String? {
