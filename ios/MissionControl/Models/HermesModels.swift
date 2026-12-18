@@ -13,14 +13,14 @@ enum HermesRequestStatus: String, Codable, CaseIterable {
 
     var label: String {
         switch self {
-        case .triage: return "Triage"
-        case .todo: return "To Do"
-        case .ready: return "Ready"
-        case .running: return "Running"
-        case .blocked: return "Blocked"
-        case .review: return "Review"
+        case .triage: return "Needs sorting"
+        case .todo: return "Not started"
+        case .ready: return "Ready to start"
+        case .running: return "Working"
+        case .blocked: return "Stuck"
+        case .review: return "Waiting for review"
         case .done: return "Done"
-        case .archived: return "Archived"
+        case .archived: return "Put away"
         }
     }
 
@@ -28,6 +28,31 @@ enum HermesRequestStatus: String, Codable, CaseIterable {
     static let columnOrder: [HermesRequestStatus] = [
         .triage, .todo, .ready, .running, .blocked, .review, .done, .archived,
     ]
+}
+
+enum NativeAgentState: String, Codable, Equatable {
+    case working
+    case blocked
+    case idle
+
+    var label: String {
+        switch self {
+        case .working: "Working"
+        case .blocked: "Blocked"
+        case .idle: "Idle"
+        }
+    }
+}
+
+enum AgentRecentTaskRecord: String, Codable, Equatable {
+    case noTask
+    case available
+    case unavailable
+}
+
+struct AgentRecentTask: Equatable, Codable {
+    var id: String
+    var status: HermesRequestStatus?
 }
 
 /// A board task, mirroring the web client's `HermesRequest` read shape.
@@ -196,6 +221,10 @@ struct HermesAgent: Codable, Equatable, Identifiable {
     var doneCount: Int?
     var failedCount: Int?
     var lastActive: String?
+    var reportedState: NativeAgentState? = nil
+    var recentTask: AgentRecentTask? = nil
+    var recentTaskRecord: AgentRecentTaskRecord? = nil
+    var idleSince: String? = nil
     var id: String { name }
 }
 
@@ -303,9 +332,9 @@ enum IdentityState: String, Codable {
 
     var label: String {
         switch self {
-        case .verified: return "Bridge identity matches this environment"
-        case .mismatch: return "Bridge identity differs; controls are off"
-        case .unverified: return "Bridge identity not reported; configured on this device"
+        case .verified: return "The agent connection matches the one saved here"
+        case .mismatch: return "The agent connection doesn’t match; controls are off"
+        case .unverified: return "The connection hasn’t confirmed its identity"
         }
     }
 }
@@ -329,9 +358,9 @@ enum ConnectionState: String {
 
     var label: String {
         switch self {
-        case .live: return "LIVE"
-        case .cached: return "CACHED"
-        case .offline: return "OFFLINE"
+        case .live: return "Connected"
+        case .cached: return "Saved copy"
+        case .offline: return "Unavailable"
         case .simulated: return "DEMO"
         }
     }
@@ -344,4 +373,7 @@ struct BridgeHealth {
     var taskCounts: [String: Int]
     var identity: BridgeIdentity?
     var checkedAt: Date
+    /// The contract version the connection reported, or nil when it reported
+    /// none (a connection that predates the version field).
+    var protocolVersion: Int? = nil
 }

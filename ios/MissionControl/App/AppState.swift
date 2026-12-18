@@ -1,4 +1,5 @@
 import Foundation
+import UserNotifications
 
 /// App-wide state: the environment registry, the selected data source
 /// (Demo axis or one environment), and the active board's read path.
@@ -11,44 +12,203 @@ import Foundation
 ///   and flags a different id as a mismatch, which disables writes.
 @MainActor
 final class AppState: ObservableObject {
-    @Published private(set) var registry: EnvironmentRegistry
-    @Published private(set) var source: DataSource
+    @Published private(set) var registry: EnvironmentRegistry {
+        didSet {
+            if oldValue != registry { invalidateOfficeScreenModel() }
+        }
+    }
+    @Published private(set) var source: DataSource {
+        didSet {
+            if oldValue != source {
+                invalidateRosterScreenModel()
+                invalidateOfficeScreenModel()
+            }
+        }
+    }
     @Published private(set) var appearance: AppAppearance
+    @Published private(set) var frequentlyOpenedEnabled = false
+    @Published private(set) var soundsEnabled = false
+    @Published private(set) var frequentlyOpenedRecords: [String: NativeFocusRecord] = [:]
 
-    @Published private(set) var requests: [HermesRequest] = []
+    @Published private(set) var requests: [HermesRequest] = [] {
+        didSet {
+            if oldValue != requests {
+                invalidateRosterScreenModel()
+                invalidateOfficeScreenModel()
+                invalidateBoardScreenModel()
+            }
+        }
+    }
     @Published private(set) var connection: ConnectionState = .offline
-    @Published private(set) var identityState: IdentityState = .unverified
+    @Published private(set) var identityState: IdentityState = .unverified {
+        didSet {
+            if oldValue != identityState { invalidateOfficeScreenModel() }
+        }
+    }
     @Published private(set) var bridgeIdentity: BridgeIdentity?
+    /// How the connection's contract version compares with this app's, from the
+    /// last answered health check; nil until one is answered for this connection.
+    @Published private(set) var bridgeProtocol: BridgeProtocolStatus?
     @Published private(set) var fetchedAt: String?
-    @Published private(set) var statusDetail: String = "No board data has been loaded."
+    @Published private(set) var statusDetail: String = "No tasks have loaded yet."
     @Published private(set) var isRefreshing = false
     @Published private(set) var isWriting = false
     @Published private(set) var writeNotice: String?
     @Published private(set) var writeError: String?
     @Published private(set) var taskDetailStates: [String: NativeTaskDetailState] = [:]
-    @Published private(set) var boardOutputs: [HermesOutput] = []
+    @Published private(set) var boardOutputs: [HermesOutput] = [] {
+        didSet {
+            if oldValue != boardOutputs { invalidateOfficeScreenModel() }
+        }
+    }
     @Published private(set) var outputsNextBefore: String?
-    @Published private(set) var outputsFeed = NativeFeedState(status: .offline, fetchedAt: nil, error: nil)
+    @Published private(set) var outputsFeed = NativeFeedState(status: .offline, fetchedAt: nil, error: nil) {
+        didSet {
+            if hasLoaded(oldValue.status) != hasLoaded(outputsFeed.status) {
+                invalidateOfficeScreenModel()
+            }
+        }
+    }
     @Published private(set) var isLoadingOutputs = false
     @Published private(set) var outputContents: [String: HermesOutputContent] = [:]
+    private(set) var outputTextSummaries: [String: OutputPlainTerms] = [:]
     @Published private(set) var outputErrors: [String: String] = [:]
-    @Published private(set) var boardEvents: [HermesBoardEvent] = []
+    @Published private(set) var outputProvenances: [String: HermesOutputProvenance] = [:]
+    @Published private(set) var outputProvenanceStates: [String: OutputProvenanceLoadState] = [:]
+    @Published private(set) var pressureSnapshot: NativePressureSnapshot?
+    @Published private(set) var pressureLoadState: NativePressureLoadState = .idle
+    @Published private(set) var addonsSnapshot: NativeAddonsSnapshot?
+    @Published private(set) var addonsLoadState: NativeAddonsLoadState = .idle
+    @Published private(set) var addonsFetchedAt: String?
+    @Published private(set) var addonsMessage: String?
+    @Published private(set) var recordedActivityWindow: RecordedActivityWindow?
+    @Published private(set) var recordedActivitySupport: RecordedActivitySupport = .unchecked
+    @Published private(set) var recordedActivityLoadState: RecordedActivityLoadState = .idle
+    @Published private(set) var recordedActivityMessage: String?
+    @Published private(set) var boardEvents: [HermesBoardEvent] = [] {
+        didSet {
+            if oldValue != boardEvents {
+                invalidateOfficeScreenModel()
+                invalidateBoardScreenModel()
+            }
+        }
+    }
     @Published private(set) var notifications: [HermesNotification] = []
     @Published private(set) var notificationsNextBefore: String?
-    @Published private(set) var notificationsFeed = NativeFeedState(status: .offline, fetchedAt: nil, error: nil)
+    @Published private(set) var notificationsFeed = NativeFeedState(status: .offline, fetchedAt: nil, error: nil) {
+        didSet {
+            if hasLoaded(oldValue.status) != hasLoaded(notificationsFeed.status) {
+                invalidateOfficeScreenModel()
+                invalidateBoardScreenModel()
+            }
+        }
+    }
     @Published private(set) var notificationsUnreadCount = 0
     @Published private(set) var isLoadingNotifications = false
-    @Published private(set) var agents: [HermesAgent] = []
+    @Published private(set) var pushPermissionState: NativePushPermissionState = .notAsked
+    @Published private(set) var pushDeviceEnabled = false
+    @Published private(set) var pushRegistrationStates: [String: NativePushRegistrationState] = [:]
+    @Published private(set) var pendingPushDestination: NativePushTapDestination?
+    @Published private(set) var pushNotice: String?
+    @Published private(set) var agents: [HermesAgent] = [] {
+        didSet {
+            if oldValue != agents {
+                invalidateRosterScreenModel()
+                invalidateOfficeScreenModel()
+            }
+        }
+    }
     @Published private(set) var agentsFeed = NativeFeedState(status: .offline, fetchedAt: nil, error: nil)
     @Published private(set) var isLoadingAgents = false
     @Published private(set) var isVerifyingReads = false
     @Published private(set) var readVerificationReport: NativeReadVerificationReport?
+    @Published private(set) var eventStreamState: EventStreamState = .off
+    private(set) var eventStreamStateAssignmentCount = 0
 
     private let store = RegistryStore()
     private let appearanceStore: AppearancePreferenceStore
+    private let localFeatureStore: NativeLocalFeatureStore
+    private let pushPreferenceStore: NativePushPreferenceStore
+    private let pushRegistrationClient = NativePushRegistrationClient()
     private let notificationCursors = NotificationCursorStore()
+    private let eventStreamCursors = EventStreamCursorStore()
+    private let eventStreamTransport: EventStreamTransport
+    private var rosterDataRevision: UInt64 = 0
+    private var officeDataRevision: UInt64 = 0
+    private var boardDataRevision: UInt64 = 0
+    private var rosterModelCache = RevisionedModelCache<UInt64, AgentRosterScreenModel>()
+    private var officeModelCache = RevisionedModelCache<UInt64, NativeOfficeScreenModel>()
+    private var boardModelCache = RevisionedModelCache<NativeBoardModelCacheKey, NativeBoardScreenModel>()
+    private var eventStreamTask: Task<Void, Never>?
+    private var fallbackRefreshTask: Task<Void, Never>?
+    private var quietBoardRefreshTask: Task<Void, Never>?
+    private var eventBatchFlushTask: Task<Void, Never>?
+    private var eventRefetchTask: Task<Void, Never>?
+    private var eventStreamGeneration = 0
+    private var pressureGeneration = 0
+    private var addonsGeneration = 0
+    private var outputProvenanceGeneration = 0
+    private var recordedActivityGeneration = 0
+    private var outputProvenanceRequestGenerations: [String: Int] = [:]
+    private var applicationIsActive = false
+    private var pushDeviceToken: String?
+    private var registeredPushTokens: [String: String] = [:]
+    private var registeredPushSettings: [String: NativePushConnectionSettings] = [:]
+    private var healthReceivedEnvironmentID: String?
+    private var authBlockedEnvironmentIDs: Set<String> = []
+    private var unsupportedEnvironmentIDs: Set<String> = []
+    private var streamConfiguration: EventStreamConfiguration?
+    private var streamCursor: EventStreamCursor?
+    private var lastAppliedStreamSequence: Int64?
+    private var pendingStreamMessages: [EventStreamMessage] = []
+    private var dirtyStreamSurfaces: Set<EventStreamDirtySurface> = []
+    private var streamHelloReceived = false
+    private var streamActivityReceived = false
+    private var streamResyncRequested = false
+    private var cancelCurrentStream: (() -> Void)?
+    private var isRefetchingStreamChanges = false
 
-    init() {
+    private struct EventStreamConfiguration: Equatable {
+        var environmentID: String
+        var bridgeURL: String
+        var token: String
+        var identityID: String?
+        var authKind: BridgeAuthKind
+    }
+
+    private struct NativeReadConfiguration: Equatable {
+        var environmentID: String
+        var bridgeURL: String
+        var token: String
+        var identityID: String
+        var authKind: BridgeAuthKind
+    }
+
+    private enum EventStreamConnectionResult {
+        case closed(successfullyStreamed: Bool)
+        case resync
+        case unsupported
+        case unauthorized
+        case transient
+        case stopped
+    }
+
+    private enum EventStreamSnapshotResult {
+        case applied
+        case unsupported
+        case unauthorized
+        case transient
+    }
+
+    init(
+        eventStreamTransport: EventStreamTransport = URLSessionEventStreamTransport(),
+        localFeatureStore: NativeLocalFeatureStore = NativeLocalFeatureStore(),
+        pushPreferenceStore: NativePushPreferenceStore = NativePushPreferenceStore()
+    ) {
+        self.eventStreamTransport = eventStreamTransport
+        self.localFeatureStore = localFeatureStore
+        self.pushPreferenceStore = pushPreferenceStore
+        self.pushDeviceEnabled = pushPreferenceStore.deviceEnabled
         let appearanceStore = AppearancePreferenceStore()
         self.appearanceStore = appearanceStore
         self.appearance = appearanceStore.load()
@@ -56,10 +216,23 @@ final class AppState: ObservableObject {
         self.registry = registry
         let saved = store.loadDataSource()
         // A saved environment source whose entry is gone falls back to Demo.
+        let selectedSource: DataSource
         if case .environment(let id) = saved, registry.entry(id: id) != nil {
-            self.source = saved
+            selectedSource = saved
         } else {
-            self.source = .demo
+            selectedSource = .demo
+        }
+        self.source = selectedSource
+        let environmentID = NativeLocalFeatureScope.environmentID(for: selectedSource)
+        let featurePreferences = localFeatureStore.preferences(environmentID: environmentID)
+        self.frequentlyOpenedEnabled = featurePreferences.frequentlyOpenedEnabled
+        self.soundsEnabled = false
+        localFeatureStore.setSoundsEnabled(false)
+        self.frequentlyOpenedRecords = environmentID.map {
+            localFeatureStore.records(environmentID: $0)
+        } ?? [:]
+        if let topic = Bundle.main.bundleIdentifier {
+            self.pushDeviceToken = KeychainStore.pushDeviceToken(for: topic)
         }
     }
 
@@ -75,16 +248,22 @@ final class AppState: ObservableObject {
     }
 
     var verificationBlocker: String? {
-        guard let entry = activeEnvironment else { return "Choose a bridge environment first." }
-        if connection != .live { return "Connect to the bridge first. It is currently \(connection.label)." }
-        if identityState == .mismatch { return "The bridge reports a different identity than the one saved here." }
-        if identityState != .verified { return "The bridge hasn't shared an identity we can check." }
+        guard let entry = activeEnvironment else { return "Choose an agent connection first." }
+        // Viewing-only is not a blocker here: the checks below only
+        // read, and what they can turn on for a viewing-only device
+        // is documents, never changes (the approved level is applied
+        // to the stored and the effective set alike).
+        if connection != .live { return "Connect to your agents first. Current status: \(connection.label)." }
+        if identityState == .mismatch { return "The connection reports a different identity from the one saved here." }
+        if identityState != .verified { return "The connection hasn’t confirmed an identity." }
         guard let identity = entry.identity,
               bridgeIdentity?.id == identity.id else {
-            return "This device hasn't saved the matching bridge identity yet. Check the connection first."
+            return "This device hasn’t saved the matching connection identity yet. Check the connection first."
         }
         guard hasToken(for: entry.id) else {
-            return "Save this environment's bridge token in Settings."
+            return entry.pairing == nil
+                ? "Save this connection’s access token in Settings."
+                : "This device’s approval is no longer saved here. Remove this connection and connect again."
         }
         return nil
     }
@@ -132,7 +311,17 @@ final class AppState: ObservableObject {
             effective.outputs.list = false
             effective.outputs.preview = false
         }
-        return effective
+        // What the computer approved for this device is the ceiling:
+        // viewing-only stays viewing-only, and approval for changes
+        // still needs the checking and explicit enablement above.
+        return HermesCapabilities.applyingPairedAccess(
+            entry.pairing?.scope, to: effective)
+    }
+
+    var canOpenRecordedActivity: Bool {
+        source != .demo
+            && capabilities.execution.events
+            && recordedActivitySupport != .unsupported
     }
 
     func canWrite(_ action: NativeWriteAction) -> Bool {
@@ -148,27 +337,27 @@ final class AppState: ObservableObject {
 
     var writeReadinessMessage: String {
         if source == .demo {
-            return "Demo data is view-only. No changes go to a bridge."
+            return "Demo data is read-only. No changes go to your agents."
         }
         if identityState == .mismatch {
-            return "The bridge reports a different identity than the one saved here. Controls are off."
+            return "The connection reports a different identity from the one saved here. Changes aren’t allowed."
         }
         if identityState != .verified {
-            return "The bridge identity hasn't been confirmed, so controls are off."
+            return "The connection identity hasn’t been confirmed, so changes aren’t allowed."
         }
         if connection != .live {
-            return "Changes need a LIVE connection. The bridge is currently \(connection.label)."
+            return "Changes need a connected agent. Current status: \(connection.label)."
         }
         if isWriting {
-            return "A write is in progress."
+            return "A change is being sent."
         }
         if isRefreshing {
-            return "Writes are paused while the board refreshes."
+            return "Changes are paused while the work board refreshes."
         }
         if activeEnvironment?.verifiedCapabilities == nil {
-            return "This board is view-only until you turn on controls."
+            return "You can view this work board, but not change it until you allow changes."
         }
-        return "This action isn't available for this environment."
+        return "This action isn’t available for this connection."
     }
 
     func clearWriteFeedback() {
@@ -179,6 +368,7 @@ final class AppState: ObservableObject {
     // MARK: - Source selection
 
     func selectDemo() {
+        stopNativeLiveUpdates()
         source = .demo
         readVerificationReport = nil
         clearWriteFeedback()
@@ -189,6 +379,7 @@ final class AppState: ObservableObject {
 
     func selectEnvironment(id: String) {
         guard let entry = registry.entry(id: id) else { return }
+        stopNativeLiveUpdates()
         source = .environment(id: id)
         readVerificationReport = nil
         registry.activeId = id
@@ -198,13 +389,14 @@ final class AppState: ObservableObject {
         clearScopedContent()
         identityState = .unverified
         bridgeIdentity = nil
+        bridgeProtocol = nil
         if let cached = store.loadCachedBoard(environmentId: id) {
-            requests = cached.requests
+            if requests != cached.requests { requests = cached.requests }
             fetchedAt = cached.fetchedAt
             connection = .cached
             statusDetail = "Showing the last board saved for \(entry.name)."
         } else {
-            requests = []
+            if !requests.isEmpty { requests = [] }
             fetchedAt = nil
             connection = .offline
             statusDetail = "We couldn't reach \(entry.name), and no board has been saved yet."
@@ -231,28 +423,85 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// Saves a connection the computer approved for this device, in
+    /// read posture: approval for changes still needs the existing
+    /// checking and explicit enablement, and viewing-only can never
+    /// be raised here. The issued secret goes straight to the
+    /// Keychain before the record exists; the record holds only the
+    /// non-secret metadata. Returns the new entry's id, or nil when
+    /// a connection for that computer already exists or the secret
+    /// could not be stored — in which case nothing is saved.
+    func addPairedEnvironment(_ success: PairingSuccess) -> String? {
+        guard !PairingSession.conflicts(
+            address: success.address,
+            environmentId: success.identity?.id,
+            with: registry.environments) else {
+            return nil
+        }
+        let entry = EnvironmentEntry(
+            id: UUID().uuidString,
+            name: success.suggestedName,
+            kind: "bridge",
+            bridgeUrl: success.address,
+            verifiedCapabilities: nil,
+            identity: success.identity,
+            pairing: success.metadata)
+        guard KeychainStore.setToken(success.issuedSecret, for: entry.id) else {
+            return nil
+        }
+        registry.environments.append(entry)
+        store.saveRegistry(registry)
+        return entry.id
+    }
+
     /// Edits an environment. Changing the URL or token drops the
     /// recorded identity and the verified capability set — the new
     /// endpoint has earned nothing yet (mirrors the web client).
     func updateEnvironment(id: String, name: String, bridgeUrl: String, token: String?) {
         guard let index = registry.environments.firstIndex(where: { $0.id == id }) else { return }
+        if registry.environments[index].pairing != nil {
+            // A connection the computer approved keeps the address and
+            // the secret it was issued; only its name here can change.
+            // A different address means removing it and connecting again.
+            registry.environments[index].name = name
+            store.saveRegistry(registry)
+            return
+        }
         var entry = registry.environments[index]
         let currentToken = KeychainStore.token(for: id) ?? ""
         let endpointChanged = bridgeUrl != entry.bridgeUrl
             || (token != nil && token != currentToken)
+        let previousEntry = entry
+        let previousPushDeviceToken = pushDeviceToken
+        let shouldUnregisterOldPush = endpointChanged
+            && pushConnectionSettings(for: id).enabled
+            && previousPushDeviceToken != nil
+        if endpointChanged {
+            registeredPushTokens.removeValue(forKey: id)
+            registeredPushSettings.removeValue(forKey: id)
+            pushRegistrationStates[id] = .needsConnection
+        }
         entry.name = name
         entry.bridgeUrl = bridgeUrl
         if endpointChanged {
+            eventStreamCursors.clear(environmentID: id)
+            authBlockedEnvironmentIDs.remove(id)
+            unsupportedEnvironmentIDs.remove(id)
+            if source == .environment(id: id) {
+                stopNativeLiveUpdates()
+            }
             entry.identity = nil
             entry.verifiedCapabilities = nil
             readVerificationReport = nil
             store.clearCachedBoard(environmentId: id)
             clearWriteFeedback()
             if source == .environment(id: id) {
+                clearArgonReadData()
                 identityState = .unverified
                 bridgeIdentity = nil
+                bridgeProtocol = nil
                 connection = .offline
-                requests = []
+                if !requests.isEmpty { requests = [] }
                 fetchedAt = nil
             }
         }
@@ -266,11 +515,55 @@ final class AppState: ObservableObject {
             }
         }
         if source == .environment(id: id) {
-            Task { await refresh() }
+            Task {
+                if shouldUnregisterOldPush, let previousPushDeviceToken {
+                    await unregisterPush(
+                        entry: previousEntry,
+                        bridgeToken: currentToken,
+                        deviceToken: previousPushDeviceToken,
+                        updateState: true)
+                }
+                await refresh()
+            }
+        } else if shouldUnregisterOldPush, let previousPushDeviceToken {
+            Task {
+                await unregisterPush(
+                    entry: previousEntry,
+                    bridgeToken: currentToken,
+                    deviceToken: previousPushDeviceToken,
+                    updateState: true)
+            }
         }
     }
 
     func removeEnvironment(id: String) {
+        let pushWasRegistered = pushConnectionSettings(for: id).hasConfirmedRegistration
+            || registeredPushTokens[id] != nil
+        if let entry = registry.entry(id: id),
+           let bridgeToken = KeychainStore.token(for: id),
+           let deviceToken = pushDeviceToken {
+            Task {
+                await unregisterPush(
+                    entry: entry,
+                    bridgeToken: bridgeToken,
+                    deviceToken: deviceToken,
+                    updateState: false,
+                    wasConfirmed: pushWasRegistered)
+            }
+        } else if pushWasRegistered {
+            pushNotice = "Couldn’t turn off notifications for a removed connection."
+        }
+        pushPreferenceStore.removeConnectionSettings(environmentID: id)
+        registeredPushTokens.removeValue(forKey: id)
+        registeredPushSettings.removeValue(forKey: id)
+        pushRegistrationStates.removeValue(forKey: id)
+        localFeatureStore.removeEnvironmentData(environmentID: id)
+        eventStreamCursors.clear(environmentID: id)
+        authBlockedEnvironmentIDs.remove(id)
+        unsupportedEnvironmentIDs.remove(id)
+        if source == .environment(id: id) {
+            stopNativeLiveUpdates()
+        }
         registry.environments.removeAll { $0.id == id }
         if registry.activeId == id { registry.activeId = nil }
         store.saveRegistry(registry)
@@ -293,6 +586,251 @@ final class AppState: ObservableObject {
         appearanceStore.save(appearance)
     }
 
+    var canEnablePushFromSettings: Bool {
+        guard let entry = activeEnvironment,
+              case .environment(let environmentID) = source else { return false }
+        // The bridge sends notifications only to connections added
+        // the original way, never to an approved device.
+        return environmentID == entry.id
+            && entry.pairing == nil
+            && connection == .live
+            && identityState == .verified
+            && hasToken(for: entry.id)
+    }
+
+    var pushEnablementMessage: String? {
+        guard !pushDeviceEnabled else { return nil }
+        if source == .demo {
+            return "Select and connect to an agent connection first. Demo never sends notifications."
+        }
+        guard let entry = activeEnvironment else {
+            return "Add and select an agent connection before turning on notifications."
+        }
+        if entry.pairing != nil {
+            return "Notifications aren’t available for a connection the computer approved for this device."
+        }
+        if connection != .live || identityState != .verified || !hasToken(for: entry.id) {
+            return "Connect to this agent connection and confirm it before turning on notifications."
+        }
+        return nil
+    }
+
+    func pushConnectionSettings(for environmentID: String) -> NativePushConnectionSettings {
+        pushPreferenceStore.connectionSettings(environmentID: environmentID)
+    }
+
+    func pushRegistrationState(for environmentID: String) -> NativePushRegistrationState {
+        if registry.entry(id: environmentID)?.pairing != nil {
+            return .unsupported
+        }
+        let settings = pushConnectionSettings(for: environmentID)
+        if pushRegistrationStates[environmentID] == .turningOff {
+            return .turningOff
+        }
+        if pushRegistrationStates[environmentID] == .removalFailed
+            || settings.hasConfirmedRegistration && !pushDeviceEnabled {
+            return .removalFailed
+        }
+        if source == .demo, settings.enabled { return .demo }
+        guard pushDeviceEnabled, settings.enabled else { return .off }
+        guard pushPermissionState == .allowed else { return .needsDevicePermission }
+        return pushRegistrationStates[environmentID] ?? .needsConnection
+    }
+
+    func refreshPushPermissionState() async {
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        pushPermissionState = NativePushPermissionState(authorizationStatus: settings.authorizationStatus)
+        if pushPermissionState != .allowed, pushDeviceEnabled, source != .demo {
+            await setPushDeviceEnabled(false)
+        }
+    }
+
+    func setPushDeviceEnabled(_ enabled: Bool) async {
+        guard enabled else {
+            pushPreferenceStore.setDeviceEnabled(false)
+            pushDeviceEnabled = false
+            await unregisterPushForEveryConnection()
+            return
+        }
+        guard canEnablePushFromSettings else { return }
+
+        await refreshPushPermissionState()
+        if pushPermissionState == .notAsked {
+            let allowed = (try? await UNUserNotificationCenter.current()
+                .requestAuthorization(options: [.alert])) ?? false
+            await refreshPushPermissionState()
+            guard allowed, pushPermissionState == .allowed else { return }
+        }
+        guard pushPermissionState == .allowed else { return }
+
+        pushPreferenceStore.setDeviceEnabled(true)
+        pushDeviceEnabled = true
+        guard NativePushAppDelegate.registerForRemoteNotifications() else {
+            if let entry = activeEnvironment {
+                pushRegistrationStates[entry.id] = .failed
+            }
+            return
+        }
+        if let entry = activeEnvironment, pushDeviceToken != nil {
+            await registerPush(for: entry.id, force: true, requireActiveConnection: true)
+        }
+    }
+
+    func setPushConnectionEnabled(_ enabled: Bool, environmentID: String) async {
+        // Notifications are original-connections only: an approved
+        // device can neither turn them on nor be unregistered over
+        // the network, so any stale local flag is simply forgotten.
+        if registry.entry(id: environmentID)?.pairing != nil {
+            forgetPushLocally(environmentID: environmentID)
+            return
+        }
+        var settings = pushConnectionSettings(for: environmentID)
+        guard settings.enabled != enabled else { return }
+        let mayBeRegistered = settings.hasConfirmedRegistration
+            || registeredPushTokens[environmentID] != nil
+        settings.enabled = enabled
+        pushPreferenceStore.saveConnectionSettings(settings, environmentID: environmentID)
+        guard enabled else {
+            if mayBeRegistered { pushRegistrationStates[environmentID] = .turningOff }
+            await unregisterPush(for: environmentID)
+            return
+        }
+        guard pushDeviceEnabled, pushPermissionState == .allowed else {
+            pushRegistrationStates[environmentID] = .needsDevicePermission
+            return
+        }
+        guard source == .environment(id: environmentID),
+              connection == .live,
+              identityState == .verified else {
+            pushRegistrationStates[environmentID] = .needsConnection
+            return
+        }
+        if pushDeviceToken == nil {
+            guard NativePushAppDelegate.registerForRemoteNotifications() else {
+                pushRegistrationStates[environmentID] = .failed
+                return
+            }
+            pushRegistrationStates[environmentID] = .settingUp
+            return
+        }
+        await registerPush(for: environmentID, force: true, requireActiveConnection: true)
+    }
+
+    func setPushKindEnabled(
+        _ enabled: Bool,
+        kind: NativePushNotificationKind,
+        environmentID: String
+    ) {
+        var settings = pushConnectionSettings(for: environmentID)
+        guard settings.preferences.isEnabled(for: kind) != enabled else { return }
+        settings.preferences.setEnabled(enabled, for: kind)
+        savePushSettings(settings, environmentID: environmentID)
+    }
+
+    func setPushTaskNamesEnabled(_ enabled: Bool, environmentID: String) {
+        var settings = pushConnectionSettings(for: environmentID)
+        guard settings.showTaskNames != enabled else { return }
+        settings.showTaskNames = enabled
+        savePushSettings(settings, environmentID: environmentID)
+    }
+
+    func setPushApprovalTimeSensitive(_ enabled: Bool, environmentID: String) {
+        var settings = pushConnectionSettings(for: environmentID)
+        guard settings.preferences.timeSensitiveApproval != enabled else { return }
+        settings.preferences.timeSensitiveApproval = enabled
+        savePushSettings(settings, environmentID: environmentID)
+    }
+
+    func receivePushDeviceToken(_ token: String) async {
+        let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let topic = Bundle.main.bundleIdentifier,
+              KeychainStore.setPushDeviceToken(trimmed, for: topic) else {
+            for entry in registry.environments where pushConnectionSettings(for: entry.id).enabled {
+                pushRegistrationStates[entry.id] = .failed
+            }
+            return
+        }
+
+        let previousToken = pushDeviceToken
+        pushDeviceToken = trimmed
+        if let previousToken, previousToken != trimmed {
+            for entry in registry.environments where (
+                pushConnectionSettings(for: entry.id).hasConfirmedRegistration
+                    || registeredPushTokens[entry.id] != nil) {
+                await unregisterPush(for: entry.id, deviceToken: previousToken)
+            }
+        }
+
+        guard pushDeviceEnabled, pushPermissionState == .allowed else {
+            return
+        }
+        guard source != .demo else {
+            for entry in registry.environments where pushConnectionSettings(for: entry.id).enabled {
+                pushRegistrationStates[entry.id] = .needsConnection
+            }
+            return
+        }
+        for entry in registry.environments where pushConnectionSettings(for: entry.id).enabled {
+            guard pushRegistrationStates[entry.id] != .removalFailed else { continue }
+            await registerPush(for: entry.id, force: true, requireActiveConnection: false)
+        }
+    }
+
+    func receivePushRegistrationFailure() {
+        guard let entry = activeEnvironment else { return }
+        pushRegistrationStates[entry.id] = .failed
+    }
+
+    func handlePushNotificationTap(_ payload: NativePushPayload?) {
+        pendingPushDestination = NativePushTapDestination(payload: payload)
+    }
+
+    func clearPendingPushDestination() {
+        pendingPushDestination = nil
+    }
+
+    func clearPushNotice() {
+        pushNotice = nil
+    }
+
+    func setFrequentlyOpenedEnabled(_ enabled: Bool) {
+        guard let environmentID = NativeLocalFeatureScope.environmentID(for: source) else {
+            frequentlyOpenedEnabled = false
+            frequentlyOpenedRecords = [:]
+            return
+        }
+        localFeatureStore.setFrequentlyOpenedEnabled(enabled, environmentID: environmentID)
+        frequentlyOpenedEnabled = enabled
+        frequentlyOpenedRecords = localFeatureStore.records(environmentID: environmentID)
+    }
+
+    func recordFrequentlyOpenedFocus(_ target: NativeFocusTarget) {
+        guard frequentlyOpenedEnabled,
+              let environmentID = NativeLocalFeatureScope.environmentID(for: source) else { return }
+        if let updated = localFeatureStore.recordFocus(
+            target,
+            environmentID: environmentID,
+            at: nowStamp(),
+            isEnabled: frequentlyOpenedEnabled,
+            currentRecords: frequentlyOpenedRecords) {
+            frequentlyOpenedRecords = updated
+        }
+    }
+
+    func focusRecord(for target: NativeFocusTarget) -> NativeFocusRecord? {
+        guard frequentlyOpenedEnabled,
+              NativeLocalFeatureScope.environmentID(for: source) != nil else { return nil }
+        return frequentlyOpenedRecords[target.storageKey]
+    }
+
+    func turnOffAndForgetLocalFeatures() {
+        localFeatureStore.turnOffAndForget()
+        frequentlyOpenedEnabled = false
+        soundsEnabled = false
+        frequentlyOpenedRecords = [:]
+    }
+
     /// Runs only read routes for a currently LIVE, identity-matched
     /// environment. Write endpoints are never contacted here.
     func verifyReadsForEnablement() async {
@@ -308,10 +846,10 @@ final class AppState: ObservableObject {
 
         let client: BridgeClient
         do {
-            client = try BridgeClient(bridgeUrl: bridgeUrl)
+            client = try BridgeClient(bridgeUrl: bridgeUrl, authKind: entry.authKind)
         } catch {
             let skipped = NativeProbeOutcome.skipped(
-                "No read request was sent because the bridge URL could not be used: \(errorText(error))")
+                "Couldn’t check the connection address, so no request was sent: \(errorText(error))")
             readVerificationReport = NativeReadVerificationReport(
                 environmentID: scope,
                 results: NativeReadProbe.allCases.map { NativeReadProbeResult(probe: $0, outcome: skipped) })
@@ -327,13 +865,13 @@ final class AppState: ObservableObject {
             if health.ok && health.identity?.id == expectedIdentityID && identityState == .verified {
                 probeResults.append(.init(
                     probe: .identity,
-                    outcome: .passed("Health identity matches the identity recorded for this environment.")))
+                    outcome: .passed("The connection identity matches the one saved here.")))
             } else {
                 let detail = identityState == .mismatch
-                    ? "The bridge reports a different identity."
+                    ? "The connection reports a different identity."
                     : (health.identity == nil
-                       ? "Health did not include an environment identity."
-                       : "Health did not verify against the recorded identity.")
+                       ? "The connection did not report an identity."
+                       : "The connection identity did not match the one saved here.")
                 probeResults.append(.init(probe: .identity, outcome: .failed(detail)))
             }
         } catch {
@@ -348,13 +886,13 @@ final class AppState: ObservableObject {
             guard capabilityVerificationConfigurationIsCurrent(
                 environmentID: scope, bridgeUrl: bridgeUrl, token: token, identityID: expectedIdentityID) else { return }
             probeRequests = fetched
-            requests = fetched
+            if requests != fetched { requests = fetched }
             connection = .live
             let stamp = nowStamp()
             fetchedAt = stamp
             store.saveCachedBoard(environmentId: scope, requests: fetched, fetchedAt: stamp)
             statusDetail = "The board for \(entry.name) is up to date."
-            probeResults.append(.init(probe: .board, outcome: .passed("The board route returned a valid response.")))
+            probeResults.append(.init(probe: .board, outcome: .passed("The work board loaded.")))
         } catch {
             guard capabilityVerificationConfigurationIsCurrent(
                 environmentID: scope, bridgeUrl: bridgeUrl, token: token, identityID: expectedIdentityID) else { return }
@@ -365,9 +903,9 @@ final class AppState: ObservableObject {
             let fetched = try await client.listAgents(token: token, requests: probeRequests)
             guard capabilityVerificationConfigurationIsCurrent(
                 environmentID: scope, bridgeUrl: bridgeUrl, token: token, identityID: expectedIdentityID) else { return }
-            agents = fetched
+            if agents != fetched { agents = fetched }
             agentsFeed = NativeFeedState(status: .live, fetchedAt: nowStamp(), error: nil)
-            probeResults.append(.init(probe: .agents, outcome: .passed("The agents route returned a valid response.")))
+            probeResults.append(.init(probe: .agents, outcome: .passed("The agent list loaded.")))
         } catch {
             guard capabilityVerificationConfigurationIsCurrent(
                 environmentID: scope, bridgeUrl: bridgeUrl, token: token, identityID: expectedIdentityID) else { return }
@@ -378,7 +916,7 @@ final class AppState: ObservableObject {
             _ = try await client.listBoardEvents(token: token, limit: 1)
             guard capabilityVerificationConfigurationIsCurrent(
                 environmentID: scope, bridgeUrl: bridgeUrl, token: token, identityID: expectedIdentityID) else { return }
-            probeResults.append(.init(probe: .events, outcome: .passed("One board-events page loaded.")))
+            probeResults.append(.init(probe: .events, outcome: .passed("Recent activity loaded.")))
         } catch {
             guard capabilityVerificationConfigurationIsCurrent(
                 environmentID: scope, bridgeUrl: bridgeUrl, token: token, identityID: expectedIdentityID) else { return }
@@ -393,7 +931,7 @@ final class AppState: ObservableObject {
                 limit: 1)
             guard capabilityVerificationConfigurationIsCurrent(
                 environmentID: scope, bridgeUrl: bridgeUrl, token: token, identityID: expectedIdentityID) else { return }
-            probeResults.append(.init(probe: .outputs, outcome: .passed("One output-list page loaded.")))
+            probeResults.append(.init(probe: .outputs, outcome: .passed("The document list loaded.")))
         } catch {
             guard capabilityVerificationConfigurationIsCurrent(
                 environmentID: scope, bridgeUrl: bridgeUrl, token: token, identityID: expectedIdentityID) else { return }
@@ -412,16 +950,19 @@ final class AppState: ObservableObject {
             verifiedAt: nowStamp())
         store.saveRegistry(registry)
         if !report.eventsAvailable {
-            boardEvents = []
-            notifications = []
+            if !boardEvents.isEmpty { boardEvents = [] }
+            if !notifications.isEmpty { notifications = [] }
             notificationsNextBefore = nil
             notificationsUnreadCount = 0
-            notificationsFeed = NativeFeedState(status: .capabilityOff, fetchedAt: nil, error: nil)
+            let disabledFeed = NativeFeedState(status: .capabilityOff, fetchedAt: nil, error: nil)
+            if notificationsFeed != disabledFeed { notificationsFeed = disabledFeed }
         }
         if !report.outputsAvailable {
-            boardOutputs = []
+            if !boardOutputs.isEmpty { boardOutputs = [] }
             outputsNextBefore = nil
-            outputsFeed = NativeFeedState(status: .capabilityOff, fetchedAt: nil, error: nil)
+            let disabledFeed = NativeFeedState(status: .capabilityOff, fetchedAt: nil, error: nil)
+            if outputsFeed != disabledFeed { outputsFeed = disabledFeed }
+            outputTextSummaries = [:]
             outputContents = [:]
             outputErrors = [:]
         }
@@ -440,6 +981,9 @@ final class AppState: ObservableObject {
                 taskDetailStates[requestID] = detail
             }
         }
+        if report.eventsAvailable, source == .environment(id: report.environmentID) {
+            startEventStreamIfEligible(forceProbe: true)
+        }
     }
 
     func returnToReadOnly() {
@@ -447,6 +991,10 @@ final class AppState: ObservableObject {
               let index = registry.environments.firstIndex(where: { $0.id == entry.id }) else { return }
         registry.environments[index] = NativeCapabilityPosture.revoke(registry.environments[index])
         store.saveRegistry(registry)
+        clearArgonReadData()
+        if source == .environment(id: entry.id), !capabilities.execution.events {
+            stopNativeLiveUpdates()
+        }
     }
 
     private func capabilityVerificationConfigurationIsCurrent(
@@ -468,91 +1016,242 @@ final class AppState: ObservableObject {
         return activeEnvironment?.id ?? "demo"
     }
 
-    private func clearScopedContent() {
-        taskDetailStates = [:]
-        boardOutputs = []
-        outputsNextBefore = nil
-        outputsFeed = NativeFeedState(status: .offline, fetchedAt: nil, error: nil)
-        outputContents = [:]
-        outputErrors = [:]
-        boardEvents = []
-        notifications = []
-        notificationsNextBefore = nil
-        notificationsFeed = NativeFeedState(status: .offline, fetchedAt: nil, error: nil)
-        notificationsUnreadCount = 0
-        agents = []
-        agentsFeed = NativeFeedState(status: .offline, fetchedAt: nil, error: nil)
+    var rosterScreenDerivationCount: Int { rosterModelCache.derivationCount }
+    var officeScreenDerivationCount: Int { officeModelCache.derivationCount }
+    var boardScreenDerivationCount: Int { boardModelCache.derivationCount }
+
+    func rosterScreenModel() -> AgentRosterScreenModel {
+        let currentAgents = agents
+        let currentRequests = requests
+        let isDemo = source == .demo
+        return rosterModelCache.value(for: rosterDataRevision) {
+            AgentRosterScreenModel.derive(
+                agents: currentAgents,
+                requests: currentRequests,
+                isDemo: isDemo)
+        }
     }
 
-    func loadAgents() async {
+    func officeScreenModel() -> NativeOfficeScreenModel {
+        let roster = rosterScreenModel()
+        let currentRequests = requests
+        let currentEvents = boardEvents
+        let currentOutputs = boardOutputs
+        let currentOutputTextSummaries = outputTextSummaries
+        let currentSourceIsDemo = source == .demo
+        let eventsLoaded = !currentSourceIsDemo && hasLoaded(notificationsFeed.status)
+        let outputsLoaded = !currentSourceIsDemo && hasLoaded(outputsFeed.status)
+        let outputsAllowed = capabilities.outputs.list
+        return officeModelCache.value(for: officeDataRevision) {
+            NativeOfficeScreenModel.derive(
+                roster: roster,
+                requests: currentRequests,
+                events: eventsLoaded ? currentEvents : [],
+                outputs: currentOutputs,
+                eventsLoaded: eventsLoaded,
+                outputsLoaded: outputsLoaded,
+                outputsAllowed: outputsAllowed,
+                isDemo: currentSourceIsDemo,
+                outputTextSummaries: currentOutputTextSummaries)
+        }
+    }
+
+    func boardScreenModel(filters: BoardTaskFilters) -> NativeBoardScreenModel {
+        let key = NativeBoardModelCacheKey(revision: boardDataRevision, filters: filters)
+        let currentRequests = requests
+        let currentEvents = boardEvents
+        let eventsAvailable: Bool
+        switch notificationsFeed.status {
+        case .live, .cached, .demo: eventsAvailable = true
+        case .offline, .capabilityOff: eventsAvailable = false
+        }
+        return boardModelCache.value(for: key) {
+            NativeBoardScreenModel.derive(
+                requests: currentRequests,
+                events: currentEvents,
+                eventsAvailable: eventsAvailable,
+                filters: filters)
+        }
+    }
+
+    private func hasLoaded(_ status: NativeFeedStatus) -> Bool {
+        status == .live || status == .cached || status == .demo
+    }
+
+    private func invalidateRosterScreenModel() {
+        rosterDataRevision &+= 1
+    }
+
+    private func invalidateOfficeScreenModel() {
+        officeDataRevision &+= 1
+    }
+
+    private func invalidateBoardScreenModel() {
+        boardDataRevision &+= 1
+    }
+
+    private func nativeReadConfiguration(requiresOutputList: Bool) -> NativeReadConfiguration? {
+        guard case .environment(let environmentID) = source,
+              let entry = registry.entry(id: environmentID),
+              connection == .live,
+              identityState == .verified,
+              healthReceivedEnvironmentID == environmentID,
+              let identityID = entry.identity?.id,
+              bridgeIdentity?.id == identityID,
+              capabilities.requests.read,
+              !requiresOutputList || capabilities.outputs.list else { return nil }
+        let token = (KeychainStore.token(for: environmentID) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !token.isEmpty else { return nil }
+        return NativeReadConfiguration(
+            environmentID: environmentID,
+            bridgeURL: entry.bridgeUrl,
+            token: token,
+            identityID: identityID,
+            authKind: entry.authKind)
+    }
+
+    private func isCurrentNativeRead(
+        _ configuration: NativeReadConfiguration,
+        generation: Int,
+        currentGeneration: Int,
+        requiresOutputList: Bool
+    ) -> Bool {
+        generation == currentGeneration
+            && nativeReadConfiguration(requiresOutputList: requiresOutputList) == configuration
+    }
+
+    private func clearArgonReadData() {
+        pressureGeneration += 1
+        pressureSnapshot = nil
+        pressureLoadState = .idle
+        clearAddons()
+        outputProvenanceGeneration += 1
+        outputProvenanceRequestGenerations = [:]
+        outputProvenances = [:]
+        outputProvenanceStates = [:]
+        clearRecordedActivityWindow()
+    }
+
+    private func clearScopedContent() {
+        refreshLocalFeatureScope()
+        clearArgonReadData()
+        taskDetailStates = [:]
+        if !boardOutputs.isEmpty { boardOutputs = [] }
+        outputsNextBefore = nil
+        let offlineOutputs = NativeFeedState(status: .offline, fetchedAt: nil, error: nil)
+        if outputsFeed != offlineOutputs { outputsFeed = offlineOutputs }
+        outputTextSummaries = [:]
+        outputContents = [:]
+        outputErrors = [:]
+        if !boardEvents.isEmpty { boardEvents = [] }
+        if !notifications.isEmpty { notifications = [] }
+        notificationsNextBefore = nil
+        let offlineEvents = NativeFeedState(status: .offline, fetchedAt: nil, error: nil)
+        if notificationsFeed != offlineEvents { notificationsFeed = offlineEvents }
+        notificationsUnreadCount = 0
+        if !agents.isEmpty { agents = [] }
+        let offlineAgents = NativeFeedState(status: .offline, fetchedAt: nil, error: nil)
+        if agentsFeed != offlineAgents { agentsFeed = offlineAgents }
+    }
+
+    private func refreshLocalFeatureScope() {
+        let environmentID = NativeLocalFeatureScope.environmentID(for: source)
+        let preferences = localFeatureStore.preferences(environmentID: environmentID)
+        frequentlyOpenedEnabled = preferences.frequentlyOpenedEnabled
+        soundsEnabled = false
+        frequentlyOpenedRecords = environmentID.map {
+            localFeatureStore.records(environmentID: $0)
+        } ?? [:]
+    }
+
+    func loadAgents(force: Bool = false) async {
         if source == .demo {
-            agents = DemoBoard.agents
-            agentsFeed = NativeFeedState(status: .demo, fetchedAt: nil, error: nil)
+            if agents != DemoBoard.agents { agents = DemoBoard.agents }
+            let demoFeed = NativeFeedState(status: .demo, fetchedAt: nil, error: nil)
+            if agentsFeed != demoFeed { agentsFeed = demoFeed }
             return
         }
         guard let entry = activeEnvironment else { return }
         let scope = entry.id
-        let cached = store.loadCached(NativeAgentsCache.self, bucket: "agents", scope: scope)
-        if let cached {
-            agents = cached.agents
-            agentsFeed = NativeFeedState(status: .cached, fetchedAt: cached.fetchedAt, error: nil)
+        let feedWasLive = currentScope == scope && agentsFeed.status == .live
+        if !force && feedWasLive { return }
+        guard !isLoadingAgents else { return }
+        let cached = feedWasLive
+            ? nil
+            : store.loadCached(NativeAgentsCache.self, bucket: "agents", scope: scope)
+        if !feedWasLive, let cached {
+            if agents != cached.agents { agents = cached.agents }
+            let cachedFeed = NativeFeedState(status: .cached, fetchedAt: cached.fetchedAt, error: nil)
+            if agentsFeed != cachedFeed { agentsFeed = cachedFeed }
         }
         isLoadingAgents = true
         defer { isLoadingAgents = false }
         do {
-            let client = try BridgeClient(bridgeUrl: entry.bridgeUrl)
+            let client = try BridgeClient(bridgeUrl: entry.bridgeUrl, authKind: entry.authKind)
             let fetched = try await client.listAgents(
                 token: KeychainStore.token(for: entry.id) ?? "",
                 requests: requests)
             guard currentScope == scope else { return }
             let stamp = nowStamp()
-            agents = fetched
-            agentsFeed = NativeFeedState(status: .live, fetchedAt: stamp, error: nil)
+            if agents != fetched { agents = fetched }
+            let liveFeed = NativeFeedState(status: .live, fetchedAt: stamp, error: nil)
+            if agentsFeed != liveFeed { agentsFeed = liveFeed }
             store.saveCached(NativeAgentsCache(agents: fetched, fetchedAt: stamp), bucket: "agents", scope: scope)
         } catch {
             guard currentScope == scope else { return }
-            agentsFeed = NativeFeedState(
-                status: cached == nil ? .offline : .cached,
-                fetchedAt: cached?.fetchedAt,
+            let failedFeed = NativeFeedState(
+                status: cached == nil && !feedWasLive ? .offline : .cached,
+                fetchedAt: cached?.fetchedAt ?? (feedWasLive ? agentsFeed.fetchedAt : nil),
                 error: errorText(error))
+            if agentsFeed != failedFeed { agentsFeed = failedFeed }
         }
     }
 
-    func loadBoardOutputs() async {
+    func loadBoardOutputs(force: Bool = false) async {
         if source == .demo {
-            boardOutputs = DemoBoard.outputs
+            if boardOutputs != DemoBoard.outputs { boardOutputs = DemoBoard.outputs }
             outputsNextBefore = nil
-            outputsFeed = NativeFeedState(status: .demo, fetchedAt: nil, error: nil)
+            let demoFeed = NativeFeedState(status: .demo, fetchedAt: nil, error: nil)
+            if outputsFeed != demoFeed { outputsFeed = demoFeed }
             return
         }
         guard let entry = activeEnvironment else { return }
         guard capabilities.outputs.list else {
-            boardOutputs = []
+            if !boardOutputs.isEmpty { boardOutputs = [] }
             outputsNextBefore = nil
-            outputsFeed = NativeFeedState(status: .capabilityOff, fetchedAt: nil, error: nil)
+            let disabledFeed = NativeFeedState(status: .capabilityOff, fetchedAt: nil, error: nil)
+            if outputsFeed != disabledFeed { outputsFeed = disabledFeed }
             return
         }
         let scope = entry.id
-        let cached = store.loadCached(NativeOutputsCache.self, bucket: "outputs", scope: scope)
-        if let cached {
-            boardOutputs = cached.outputs
+        let feedWasLive = currentScope == scope && outputsFeed.status == .live
+        if !force && feedWasLive { return }
+        guard !isLoadingOutputs else { return }
+        let cached = feedWasLive
+            ? nil
+            : store.loadCached(NativeOutputsCache.self, bucket: "outputs", scope: scope)
+        if !feedWasLive, let cached {
+            if boardOutputs != cached.outputs { boardOutputs = cached.outputs }
             outputsNextBefore = cached.nextBefore
-            outputsFeed = NativeFeedState(status: .cached, fetchedAt: cached.fetchedAt, error: nil)
+            let cachedFeed = NativeFeedState(status: .cached, fetchedAt: cached.fetchedAt, error: nil)
+            if outputsFeed != cachedFeed { outputsFeed = cachedFeed }
         }
         isLoadingOutputs = true
         defer { isLoadingOutputs = false }
         do {
-            let client = try BridgeClient(bridgeUrl: entry.bridgeUrl)
+            let client = try BridgeClient(bridgeUrl: entry.bridgeUrl, authKind: entry.authKind)
             let fetched = try await client.listBoardOutputs(
                 token: KeychainStore.token(for: entry.id) ?? "",
                 tasks: requests,
                 runsByTask: taskDetailStates.mapValues(\.runs),
                 limit: 100)
             guard currentScope == scope, capabilities.outputs.list else { return }
-            boardOutputs = fetched.outputs
+            if boardOutputs != fetched.outputs { boardOutputs = fetched.outputs }
             outputsNextBefore = fetched.nextBefore
             let stamp = nowStamp()
-            outputsFeed = NativeFeedState(status: .live, fetchedAt: stamp, error: nil)
+            let liveFeed = NativeFeedState(status: .live, fetchedAt: stamp, error: nil)
+            if outputsFeed != liveFeed { outputsFeed = liveFeed }
             store.saveCached(
                 NativeOutputsCache(outputs: fetched.outputs, nextBefore: fetched.nextBefore, fetchedAt: stamp),
                 bucket: "outputs",
@@ -560,13 +1259,15 @@ final class AppState: ObservableObject {
         } catch {
             guard currentScope == scope else { return }
             guard capabilities.outputs.list else {
-                outputsFeed = NativeFeedState(status: .capabilityOff, fetchedAt: nil, error: nil)
+                let disabledFeed = NativeFeedState(status: .capabilityOff, fetchedAt: nil, error: nil)
+                if outputsFeed != disabledFeed { outputsFeed = disabledFeed }
                 return
             }
-            outputsFeed = NativeFeedState(
-                status: cached == nil ? .offline : .cached,
-                fetchedAt: cached?.fetchedAt,
+            let failedFeed = NativeFeedState(
+                status: cached == nil && !feedWasLive ? .offline : .cached,
+                fetchedAt: cached?.fetchedAt ?? (feedWasLive ? outputsFeed.fetchedAt : nil),
                 error: errorText(error))
+            if outputsFeed != failedFeed { outputsFeed = failedFeed }
         }
     }
 
@@ -579,7 +1280,7 @@ final class AppState: ObservableObject {
         isLoadingOutputs = true
         defer { isLoadingOutputs = false }
         do {
-            let client = try BridgeClient(bridgeUrl: entry.bridgeUrl)
+            let client = try BridgeClient(bridgeUrl: entry.bridgeUrl, authKind: entry.authKind)
             let page = try await client.listBoardOutputs(
                 token: KeychainStore.token(for: entry.id) ?? "",
                 tasks: requests,
@@ -587,7 +1288,7 @@ final class AppState: ObservableObject {
                 limit: 100,
                 before: before)
             guard currentScope == scope, capabilities.outputs.list else { return }
-            boardOutputs.append(contentsOf: page.outputs)
+            if !page.outputs.isEmpty { boardOutputs.append(contentsOf: page.outputs) }
             outputsNextBefore = page.nextBefore
             let stamp = nowStamp()
             outputsFeed = NativeFeedState(status: .live, fetchedAt: stamp, error: nil)
@@ -597,9 +1298,10 @@ final class AppState: ObservableObject {
                 scope: scope)
         } catch {
             guard capabilities.outputs.list else {
-                boardOutputs = []
+                if !boardOutputs.isEmpty { boardOutputs = [] }
                 outputsNextBefore = nil
-                outputsFeed = NativeFeedState(status: .capabilityOff, fetchedAt: nil, error: nil)
+                let disabledFeed = NativeFeedState(status: .capabilityOff, fetchedAt: nil, error: nil)
+                if outputsFeed != disabledFeed { outputsFeed = disabledFeed }
                 return
             }
             outputsFeed.error = errorText(error)
@@ -614,25 +1316,27 @@ final class AppState: ObservableObject {
         guard let output, output.available else { return }
         if source == .demo {
             let content = DemoBoard.outputContent(taskID: taskID, outputID: outputID)
+            cacheOutputTextSummary(content, key: key)
             outputContents[key] = content
             if content.missing { markOutputMissing(taskID: taskID, outputID: outputID) }
             return
         }
         guard capabilities.outputs.preview else {
-            outputErrors[key] = "Output previews are not enabled for this environment."
+            outputErrors[key] = "Document previews aren’t turned on for this connection."
             return
         }
         guard connection == .live, let entry = activeEnvironment else {
-            outputErrors[key] = "The bridge is not LIVE. Refresh the connection before loading this preview."
+            outputErrors[key] = "Connect to your agents before loading this preview."
             return
         }
         do {
-            let client = try BridgeClient(bridgeUrl: entry.bridgeUrl)
+            let client = try BridgeClient(bridgeUrl: entry.bridgeUrl, authKind: entry.authKind)
             let content = try await client.getOutputContent(
                 taskID: taskID,
                 outputID: outputID,
                 token: KeychainStore.token(for: entry.id) ?? "")
             guard currentScope == entry.id, capabilities.outputs.preview else { return }
+            cacheOutputTextSummary(content, key: key)
             outputContents[key] = content
             outputErrors[key] = nil
             if content.missing { markOutputMissing(taskID: taskID, outputID: outputID) }
@@ -646,52 +1350,379 @@ final class AppState: ObservableObject {
         outputContents[outputContentKey(taskID: taskID, outputID: outputID)]
     }
 
+    func outputTextSummary(taskID: String, outputID: String) -> OutputPlainTerms? {
+        outputTextSummaries[outputContentKey(taskID: taskID, outputID: outputID)]
+    }
+
     func outputContentError(taskID: String, outputID: String) -> String? {
         outputErrors[outputContentKey(taskID: taskID, outputID: outputID)]
     }
 
-    func loadBoardEvents() async {
+    func loadPressure(force: Bool = false) async {
+        guard pressureLoadState != .loading else { return }
+        guard let configuration = nativeReadConfiguration(requiresOutputList: false) else {
+            pressureGeneration += 1
+            if pressureSnapshot != nil { pressureSnapshot = nil }
+            pressureLoadState = .idle
+            return
+        }
+        if !force && pressureLoadState == .loaded { return }
+        pressureGeneration += 1
+        let generation = pressureGeneration
+        pressureLoadState = .loading
+        do {
+            let client = try BridgeClient(bridgeUrl: configuration.bridgeURL, authKind: configuration.authKind)
+            let pressure = try await client.fetchPressure(token: configuration.token)
+            guard isCurrentNativeRead(
+                configuration,
+                generation: generation,
+                currentGeneration: pressureGeneration,
+                requiresOutputList: false) else {
+                if generation == pressureGeneration, pressureLoadState == .loading {
+                    pressureLoadState = .idle
+                }
+                return
+            }
+            if pressureSnapshot != pressure { pressureSnapshot = pressure }
+            pressureLoadState = .loaded
+        } catch {
+            guard isCurrentNativeRead(
+                configuration,
+                generation: generation,
+                currentGeneration: pressureGeneration,
+                requiresOutputList: false) else {
+                if generation == pressureGeneration, pressureLoadState == .loading {
+                    pressureLoadState = .idle
+                }
+                return
+            }
+            if pressureSnapshot != nil { pressureSnapshot = nil }
+            switch NativePressureReadFailure.classify(statusCode: bridgeHTTPStatus(error) ?? 0) {
+            case .unsupported:
+                pressureLoadState = .unsupported
+            case .unauthorized:
+                pressureLoadState = .unauthorized
+            case .transient:
+                pressureLoadState = .failed
+            }
+        }
+    }
+
+    func loadAddons(forceRefresh: Bool = false) async {
+        guard addonsLoadState != .loading,
+              addonsLoadState != .unsupported else { return }
+        guard forceRefresh || addonsLoadState == .idle else { return }
+        guard source != .demo else { return }
+
+        addonsGeneration += 1
+        let generation = addonsGeneration
+        addonsSnapshot = nil
+        addonsFetchedAt = nil
+        addonsMessage = nil
+        guard let configuration = nativeReadConfiguration(requiresOutputList: false) else {
+            addonsLoadState = .unavailable
+            addonsMessage = "Checking installed tools needs a connected agent, a matching identity, and permission to read."
+            return
+        }
+
+        addonsLoadState = .loading
+        do {
+            let client = try BridgeClient(bridgeUrl: configuration.bridgeURL, authKind: configuration.authKind)
+            let snapshot = try await client.fetchAddons(token: configuration.token)
+            try Task.checkCancellation()
+            guard isCurrentNativeRead(
+                configuration,
+                generation: generation,
+                currentGeneration: addonsGeneration,
+                requiresOutputList: false) else {
+                if generation == addonsGeneration, addonsLoadState == .loading {
+                    addonsLoadState = .idle
+                }
+                return
+            }
+            addonsSnapshot = snapshot
+            addonsFetchedAt = nowStamp()
+            addonsLoadState = .loaded
+        } catch {
+            if Task.isCancelled {
+                if generation == addonsGeneration, addonsLoadState == .loading {
+                    addonsLoadState = .idle
+                }
+                return
+            }
+            guard isCurrentNativeRead(
+                configuration,
+                generation: generation,
+                currentGeneration: addonsGeneration,
+                requiresOutputList: false) else {
+                if generation == addonsGeneration, addonsLoadState == .loading {
+                    addonsLoadState = .idle
+                }
+                return
+            }
+            switch NativeAddonsFailure.classify(statusCode: bridgeHTTPStatus(error) ?? 0) {
+            case .unsupported:
+                addonsLoadState = .unsupported
+                addonsMessage = "This connection doesn’t provide installed tool details."
+            case .unauthorized:
+                addonsLoadState = .unauthorized
+                addonsMessage = "This connection didn’t allow installed tool details."
+            case .transient:
+                addonsLoadState = .failed
+                addonsMessage = "Couldn't load installed tool details."
+            }
+        }
+    }
+
+    private func clearAddons() {
+        addonsGeneration += 1
+        addonsSnapshot = nil
+        addonsLoadState = .idle
+        addonsFetchedAt = nil
+        addonsMessage = nil
+    }
+
+    func loadRecordedActivityWindow() async {
+        guard recordedActivityLoadState != .loading else { return }
+        guard recordedActivitySupport != .unsupported else {
+            recordedActivityLoadState = .unsupported
+            return
+        }
+        guard source != .demo, capabilities.execution.events else {
+            recordedActivityLoadState = .unavailable
+            recordedActivityMessage = "Recent activity isn’t available for this connection."
+            return
+        }
+        recordedActivityGeneration += 1
+        let generation = recordedActivityGeneration
+        recordedActivityWindow = nil
+        recordedActivityMessage = nil
+        guard let configuration = nativeReadConfiguration(requiresOutputList: false) else {
+            recordedActivityLoadState = .unavailable
+            recordedActivityMessage = "Connect to your agents to see recent activity."
+            return
+        }
+
+        recordedActivityLoadState = .loading
+        do {
+            let client = try BridgeClient(bridgeUrl: configuration.bridgeURL, authKind: configuration.authKind)
+            var didResync = false
+            while true {
+                try Task.checkCancellation()
+                let snapshot = try await client.fetchSpineSnapshot(token: configuration.token)
+                guard isCurrentRecordedActivityRead(configuration, generation: generation) else { return }
+
+                let windowWidth = Int64(max(1, min(1_000, snapshot.buffer)))
+                let afterOldest = snapshot.oldestSeq > 0 ? snapshot.oldestSeq - 1 : 0
+                let afterRecent = max(0, snapshot.headSeq - windowWidth)
+                let after = max(afterOldest, afterRecent)
+                do {
+                    let page = try await client.fetchSpineEvents(
+                        token: configuration.token,
+                        after: after,
+                        limit: 1_000,
+                        streamID: snapshot.streamId)
+                    guard isCurrentRecordedActivityRead(configuration, generation: generation) else { return }
+                    guard page.streamId == snapshot.streamId,
+                          page.events.allSatisfy({ $0.streamId == snapshot.streamId }) else {
+                        throw BridgeError.http(status: 409, detail: nil)
+                    }
+                    recordedActivityWindow = RecordedActivityWindow.derive(
+                        events: page.events,
+                        streamId: page.streamId)
+                    recordedActivitySupport = .available
+                    recordedActivityLoadState = .loaded
+                    return
+                } catch {
+                    guard isCurrentRecordedActivityRead(configuration, generation: generation) else { return }
+                    if bridgeHTTPStatus(error) == 409, !didResync {
+                        recordedActivityMessage = "That activity is no longer in the recent history available from this connection."
+                        didResync = true
+                        continue
+                    }
+                    throw error
+                }
+            }
+        } catch {
+            guard !Task.isCancelled,
+                  isCurrentRecordedActivityRead(configuration, generation: generation) else { return }
+            switch RecordedActivityFailure.classify(statusCode: bridgeHTTPStatus(error) ?? 0) {
+            case .historyExpired:
+                recordedActivityLoadState = .failed
+                recordedActivityMessage = "That activity is no longer in the recent history available from this connection."
+            case .unsupported:
+                recordedActivitySupport = .unsupported
+                recordedActivityLoadState = .unsupported
+                recordedActivityMessage = "Recent activity isn’t available from this connection."
+            case .unauthorized:
+                recordedActivityLoadState = .unauthorized
+                recordedActivityMessage = "This connection didn’t allow access to recent activity."
+            case .transient:
+                recordedActivityLoadState = .failed
+                recordedActivityMessage = "Couldn't load recent activity."
+            }
+        }
+    }
+
+    func cancelRecordedActivityWindowLoad() {
+        recordedActivityGeneration += 1
+        if recordedActivityLoadState == .loading {
+            recordedActivityLoadState = recordedActivityWindow == nil ? .idle : .loaded
+        }
+    }
+
+    private func isCurrentRecordedActivityRead(
+        _ configuration: NativeReadConfiguration,
+        generation: Int
+    ) -> Bool {
+        generation == recordedActivityGeneration
+            && capabilities.execution.events
+            && isCurrentNativeRead(
+                configuration,
+                generation: generation,
+                currentGeneration: recordedActivityGeneration,
+                requiresOutputList: false)
+    }
+
+    private func clearRecordedActivityWindow() {
+        recordedActivityGeneration += 1
+        recordedActivityWindow = nil
+        recordedActivitySupport = .unchecked
+        recordedActivityLoadState = .idle
+        recordedActivityMessage = nil
+    }
+
+    func loadOutputProvenance(taskID: String, outputID: String) async {
+        let key = outputProvenanceKey(taskID: taskID, outputID: outputID)
+        switch outputProvenanceStates[key] {
+        case .loading, .loaded, .notAvailable:
+            return
+        default:
+            break
+        }
+        let output = boardOutputs.first { $0.id == outputID && $0.taskId == taskID }
+            ?? taskDetailStates[taskID]?.outputs.first { $0.id == outputID }
+        guard output != nil,
+              source != .demo,
+              let configuration = nativeReadConfiguration(requiresOutputList: true) else {
+            outputProvenanceStates[key] = .notAvailable
+            return
+        }
+
+        let scopeGeneration = outputProvenanceGeneration
+        let requestGeneration = (outputProvenanceRequestGenerations[key] ?? 0) + 1
+        outputProvenanceRequestGenerations[key] = requestGeneration
+        outputProvenanceStates[key] = .loading
+        do {
+            let client = try BridgeClient(bridgeUrl: configuration.bridgeURL, authKind: configuration.authKind)
+            let provenance = try await client.getOutputProvenance(
+                taskID: taskID,
+                outputID: outputID,
+                token: configuration.token)
+            guard isCurrentNativeRead(
+                configuration,
+                generation: scopeGeneration,
+                currentGeneration: outputProvenanceGeneration,
+                requiresOutputList: true),
+                outputProvenanceRequestGenerations[key] == requestGeneration else {
+                if scopeGeneration == outputProvenanceGeneration,
+                   outputProvenanceRequestGenerations[key] == requestGeneration,
+                   outputProvenanceStates[key] == .loading {
+                    outputProvenanceStates[key] = .failed
+                }
+                return
+            }
+            if let provenance {
+                outputProvenances[key] = provenance
+                outputProvenanceStates[key] = .loaded
+            } else {
+                outputProvenances[key] = nil
+                outputProvenanceStates[key] = .notAvailable
+            }
+        } catch {
+            guard isCurrentNativeRead(
+                configuration,
+                generation: scopeGeneration,
+                currentGeneration: outputProvenanceGeneration,
+                requiresOutputList: true),
+                outputProvenanceRequestGenerations[key] == requestGeneration else {
+                if scopeGeneration == outputProvenanceGeneration,
+                   outputProvenanceRequestGenerations[key] == requestGeneration,
+                   outputProvenanceStates[key] == .loading {
+                    outputProvenanceStates[key] = .failed
+                }
+                return
+            }
+            outputProvenances[key] = nil
+            let status = bridgeHTTPStatus(error)
+            outputProvenanceStates[key] = status == 401 || status == 403
+                ? .unauthorized
+                : .failed
+        }
+    }
+
+    func outputProvenance(taskID: String, outputID: String) -> HermesOutputProvenance? {
+        outputProvenances[outputProvenanceKey(taskID: taskID, outputID: outputID)]
+    }
+
+    func outputProvenanceState(taskID: String, outputID: String) -> OutputProvenanceLoadState {
+        outputProvenanceStates[outputProvenanceKey(taskID: taskID, outputID: outputID)] ?? .notRequested
+    }
+
+    func loadBoardEvents(force: Bool = false) async {
         if source == .demo {
-            boardEvents = DemoBoard.boardEvents
+            if boardEvents != DemoBoard.boardEvents { boardEvents = DemoBoard.boardEvents }
             notificationsNextBefore = nil
-            notificationsFeed = NativeFeedState(status: .demo, fetchedAt: nil, error: nil)
-            notifications = deriveNotifications(events: boardEvents)
+            let demoFeed = NativeFeedState(status: .demo, fetchedAt: nil, error: nil)
+            if notificationsFeed != demoFeed { notificationsFeed = demoFeed }
+            let demoNotifications = deriveNotifications(events: DemoBoard.boardEvents)
+            if notifications != demoNotifications { notifications = demoNotifications }
             initializeNotificationCursorIfNeeded()
             updateUnreadCount()
             return
         }
         guard let entry = activeEnvironment else { return }
         guard capabilities.execution.events else {
-            boardEvents = []
-            notifications = []
+            if !boardEvents.isEmpty { boardEvents = [] }
+            if !notifications.isEmpty { notifications = [] }
             notificationsNextBefore = nil
             notificationsUnreadCount = 0
-            notificationsFeed = NativeFeedState(status: .capabilityOff, fetchedAt: nil, error: nil)
+            let disabledFeed = NativeFeedState(status: .capabilityOff, fetchedAt: nil, error: nil)
+            if notificationsFeed != disabledFeed { notificationsFeed = disabledFeed }
             return
         }
         let scope = entry.id
-        let cached = store.loadCached(NativeEventsCache.self, bucket: "events", scope: scope)
-        if let cached {
-            boardEvents = cached.events
+        let feedWasLive = currentScope == scope && notificationsFeed.status == .live
+        if !force && feedWasLive { return }
+        guard !isLoadingNotifications else { return }
+        let cached = feedWasLive
+            ? nil
+            : store.loadCached(NativeEventsCache.self, bucket: "events", scope: scope)
+        if !feedWasLive, let cached {
+            if boardEvents != cached.events { boardEvents = cached.events }
             notificationsNextBefore = cached.nextBefore
-            notifications = deriveNotifications(events: cached.events)
-            notificationsFeed = NativeFeedState(status: .cached, fetchedAt: cached.fetchedAt, error: nil)
+            let cachedNotifications = deriveNotifications(events: cached.events)
+            if notifications != cachedNotifications { notifications = cachedNotifications }
+            let cachedFeed = NativeFeedState(status: .cached, fetchedAt: cached.fetchedAt, error: nil)
+            if notificationsFeed != cachedFeed { notificationsFeed = cachedFeed }
             initializeNotificationCursorIfNeeded()
             updateUnreadCount()
         }
         isLoadingNotifications = true
         defer { isLoadingNotifications = false }
         do {
-            let client = try BridgeClient(bridgeUrl: entry.bridgeUrl)
+            let client = try BridgeClient(bridgeUrl: entry.bridgeUrl, authKind: entry.authKind)
             let page = try await client.listBoardEvents(
                 token: KeychainStore.token(for: entry.id) ?? "",
                 limit: 50)
             guard currentScope == scope else { return }
-            boardEvents = page.events
-            notifications = deriveNotifications(events: page.events)
+            if boardEvents != page.events { boardEvents = page.events }
+            let fetchedNotifications = deriveNotifications(events: page.events)
+            if notifications != fetchedNotifications { notifications = fetchedNotifications }
             notificationsNextBefore = page.nextBefore
             let stamp = nowStamp()
-            notificationsFeed = NativeFeedState(status: .live, fetchedAt: stamp, error: nil)
+            let liveFeed = NativeFeedState(status: .live, fetchedAt: stamp, error: nil)
+            if notificationsFeed != liveFeed { notificationsFeed = liveFeed }
             store.saveCached(
                 NativeEventsCache(events: page.events, nextBefore: page.nextBefore, fetchedAt: stamp),
                 bucket: "events",
@@ -700,10 +1731,11 @@ final class AppState: ObservableObject {
             updateUnreadCount()
         } catch {
             guard currentScope == scope else { return }
-            notificationsFeed = NativeFeedState(
-                status: cached == nil ? .offline : .cached,
-                fetchedAt: cached?.fetchedAt,
+            let failedFeed = NativeFeedState(
+                status: cached == nil && !feedWasLive ? .offline : .cached,
+                fetchedAt: cached?.fetchedAt ?? (feedWasLive ? notificationsFeed.fetchedAt : nil),
                 error: errorText(error))
+            if notificationsFeed != failedFeed { notificationsFeed = failedFeed }
         }
     }
 
@@ -717,14 +1749,15 @@ final class AppState: ObservableObject {
         isLoadingNotifications = true
         defer { isLoadingNotifications = false }
         do {
-            let client = try BridgeClient(bridgeUrl: entry.bridgeUrl)
+            let client = try BridgeClient(bridgeUrl: entry.bridgeUrl, authKind: entry.authKind)
             let page = try await client.listBoardEvents(
                 token: KeychainStore.token(for: environmentID) ?? "",
                 limit: 50,
                 before: before)
             guard currentScope == scope else { return }
-            boardEvents.append(contentsOf: page.events)
-            notifications = deriveNotifications(events: boardEvents)
+            if !page.events.isEmpty { boardEvents.append(contentsOf: page.events) }
+            let updatedNotifications = deriveNotifications(events: boardEvents)
+            if notifications != updatedNotifications { notifications = updatedNotifications }
             notificationsNextBefore = page.nextBefore
             let stamp = nowStamp()
             notificationsFeed = NativeFeedState(status: .live, fetchedAt: stamp, error: nil)
@@ -824,7 +1857,7 @@ final class AppState: ObservableObject {
 
         let client: BridgeClient
         do {
-            client = try BridgeClient(bridgeUrl: entry.bridgeUrl)
+            client = try BridgeClient(bridgeUrl: entry.bridgeUrl, authKind: entry.authKind)
         } catch {
             state.detailFeed = NativeFeedState(status: cached == nil ? .offline : .cached, fetchedAt: cached?.fetchedAt, error: errorText(error))
             state.isLoading = false
@@ -941,7 +1974,7 @@ final class AppState: ObservableObject {
               case .environment(let scope) = source,
               let entry = activeEnvironment else { return }
         do {
-            let client = try BridgeClient(bridgeUrl: entry.bridgeUrl)
+            let client = try BridgeClient(bridgeUrl: entry.bridgeUrl, authKind: entry.authKind)
             let page = try await client.listTaskEvents(
                 taskID: requestID,
                 token: KeychainStore.token(for: entry.id) ?? "",
@@ -970,48 +2003,48 @@ final class AppState: ObservableObject {
         environmentID: String
     ) async {
         await performWrite(.create, environmentID: environmentID) { client, token, environmentName in
-            let taskID = try await client.createTask(
+            _ = try await client.createTask(
                 title: title,
                 assignee: assignee,
                 tenant: tenant,
                 idempotencyKey: idempotencyKey,
                 token: token)
-            return "Request \(taskID) created on \(environmentName)."
+            return "Task created for \(environmentName)."
         }
     }
 
     func addComment(taskID: String, text: String, environmentID: String) async {
         await performWrite(.comment, environmentID: environmentID) { client, token, environmentName in
             try await client.addComment(taskID: taskID, text: text, token: token)
-            return "Comment added on \(environmentName)."
+            return "Note added for \(environmentName)."
         }
     }
 
     func holdTask(taskID: String, reason: String, environmentID: String) async {
         await performWrite(.hold, environmentID: environmentID) { client, token, environmentName in
             try await client.holdTask(taskID: taskID, reason: reason, token: token)
-            return "Task held on \(environmentName)."
+            return "Task marked stuck for \(environmentName)."
         }
     }
 
     func approveAndResume(taskID: String, comment: String, environmentID: String) async {
         await performWrite(.approveAndResume, environmentID: environmentID) { client, token, environmentName in
             try await client.approveAndResume(taskID: taskID, comment: comment, token: token)
-            return "Task approved and resumed on \(environmentName)."
+            return "Task approved and continued for \(environmentName)."
         }
     }
 
     func reassignTask(taskID: String, assignee: String, environmentID: String) async {
         await performWrite(.reassign, environmentID: environmentID) { client, token, environmentName in
             try await client.reassignTask(taskID: taskID, assignee: assignee, token: token)
-            return "Task reassigned on \(environmentName)."
+            return "Task assigned to a different agent for \(environmentName)."
         }
     }
 
     func withdrawTask(taskID: String, environmentID: String) async {
         await performWrite(.withdraw, environmentID: environmentID) { client, token, environmentName in
             try await client.withdrawTask(taskID: taskID, token: token)
-            return "Task withdrawn on \(environmentName)."
+            return "Task put away for \(environmentName)."
         }
     }
 
@@ -1029,7 +2062,7 @@ final class AppState: ObservableObject {
     ) async {
         clearWriteFeedback()
         guard activeEnvironment?.id == environmentID else {
-            writeError = "The selected environment changed. Reopen this action before confirming it."
+            writeError = "The selected connection changed. Reopen this action before confirming it."
             return
         }
         guard canWrite(action), let entry = activeEnvironment else {
@@ -1038,14 +2071,14 @@ final class AppState: ObservableObject {
         }
         let token = KeychainStore.token(for: entry.id) ?? ""
         guard !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            writeError = "No bridge token is saved for \(entry.name). Add its token in Settings before writing."
+            writeError = "No access token is saved for \(entry.name). Add one in Settings before making changes."
             return
         }
 
         isWriting = true
         defer { isWriting = false }
         do {
-            let client = try BridgeClient(bridgeUrl: entry.bridgeUrl)
+            let client = try BridgeClient(bridgeUrl: entry.bridgeUrl, authKind: entry.authKind)
             let successMessage = try await operation(client, token, entry.name)
             guard source == .environment(id: entry.id) else { return }
             await refresh()
@@ -1053,7 +2086,7 @@ final class AppState: ObservableObject {
             if connection == .live {
                 writeNotice = successMessage
             } else {
-                writeError = "The bridge accepted the write, but the updated board could not be confirmed: \(statusDetail)"
+                writeError = "The connection accepted the change, but the work board update could not be confirmed: \(statusDetail)"
             }
         } catch {
             guard source == .environment(id: entry.id) else { return }
@@ -1063,40 +2096,81 @@ final class AppState: ObservableObject {
 
     // MARK: - Read path
 
-    func refresh() async {
+    func setApplicationIsActive(_ active: Bool) async {
+        guard applicationIsActive != active else { return }
+        applicationIsActive = active
+        if active {
+            await refreshPushPermissionState()
+            if source != .demo, pushDeviceEnabled, pushPermissionState == .allowed {
+                _ = NativePushAppDelegate.registerForRemoteNotifications()
+            }
+            if source != .demo, !pushDeviceEnabled,
+               registry.environments.contains(where: {
+                   pushConnectionSettings(for: $0.id).hasConfirmedRegistration
+               }) {
+                await unregisterPushForEveryConnection()
+            }
+            await refresh()
+        } else {
+            stopNativeLiveUpdates()
+        }
+    }
+
+    func refresh(tryEventStream: Bool = true) async {
         switch source {
         case .demo:
-            requests = DemoBoard.requests
-            agents = DemoBoard.agents
-            agentsFeed = NativeFeedState(status: .demo, fetchedAt: nil, error: nil)
+            stopNativeLiveUpdates()
+            if requests != DemoBoard.requests { requests = DemoBoard.requests }
+            if agents != DemoBoard.agents { agents = DemoBoard.agents }
+            let demoAgentsFeed = NativeFeedState(status: .demo, fetchedAt: nil, error: nil)
+            if agentsFeed != demoAgentsFeed { agentsFeed = demoAgentsFeed }
             connection = .simulated
             identityState = .unverified
             bridgeIdentity = nil
+            bridgeProtocol = nil
             fetchedAt = nil
-            statusDetail = "Demo data — not your real board. No bridge is contacted."
+            statusDetail = "Demo data — not your real board. No agent connection is contacted."
             return
         case .environment(let id):
             guard let entry = registry.entry(id: id) else {
-                requests = []
+                stopNativeLiveUpdates()
+                if !requests.isEmpty { requests = [] }
                 connection = .offline
-                statusDetail = "This environment was removed. Choose another source in Settings."
+                statusDetail = "This connection was removed. Choose Demo or another connection in Settings."
                 return
             }
             await refreshEnvironment(entry)
+            if connection == .live {
+                let pushSettings = pushConnectionSettings(for: id)
+                if pushSettings.hasConfirmedRegistration
+                    && (!pushDeviceEnabled || !pushSettings.enabled) {
+                    await unregisterPush(for: id)
+                } else {
+                    await registerPush(
+                        for: id,
+                        force: pushRegistrationStates[id] == .removalFailed,
+                        requireActiveConnection: true)
+                }
+            }
+            if tryEventStream {
+                startEventStreamIfEligible(forceProbe: true)
+            }
         }
     }
 
     private func refreshEnvironment(_ entry: EnvironmentEntry) async {
+        healthReceivedEnvironmentID = nil
         isRefreshing = true
         defer { isRefreshing = false }
 
         let client: BridgeClient
         do {
-            client = try BridgeClient(bridgeUrl: entry.bridgeUrl)
+            client = try BridgeClient(bridgeUrl: entry.bridgeUrl, authKind: entry.authKind)
         } catch {
             connection = .offline
-            statusDetail = "We couldn't prepare the bridge connection. Details: \((error as? BridgeError)?.description ?? error.localizedDescription)"
-            requests = store.loadCachedBoard(environmentId: entry.id)?.requests ?? []
+            statusDetail = "We couldn’t prepare the agent connection. Details: \((error as? BridgeError)?.description ?? error.localizedDescription)"
+            let cachedRequests = store.loadCachedBoard(environmentId: entry.id)?.requests ?? []
+            if requests != cachedRequests { requests = cachedRequests }
             if !requests.isEmpty { connection = .cached }
             return
         }
@@ -1104,13 +2178,14 @@ final class AppState: ObservableObject {
         // Health first: the identity handshake rides on it, and it is
         // unauthenticated by design.
         if let health = try? await client.fetchHealth() {
+            healthReceivedEnvironmentID = entry.id
             applyHealth(health, to: entry)
         }
 
         let token = KeychainStore.token(for: entry.id) ?? ""
         do {
             let board = try await client.fetchBoard(token: token)
-            requests = board
+            if requests != board { requests = board }
             connection = .live
             let stamp = ISO8601DateFormatter().string(from: Date())
             fetchedAt = stamp
@@ -1119,14 +2194,14 @@ final class AppState: ObservableObject {
         } catch {
             let detail = (error as? BridgeError)?.description ?? error.localizedDescription
             if let cached = store.loadCachedBoard(environmentId: entry.id) {
-                requests = cached.requests
+                if requests != cached.requests { requests = cached.requests }
                 fetchedAt = cached.fetchedAt
                 connection = .cached
-                statusDetail = "We couldn't reach the bridge. Showing the last board we saved. Details: \(detail)"
+                statusDetail = "Couldn't reach your agents. Showing the last saved work board. Details: \(detail)"
             } else {
-                requests = []
+                if !requests.isEmpty { requests = [] }
                 connection = .offline
-                statusDetail = "We couldn't reach the bridge, and no saved board is available. Details: \(detail)"
+                statusDetail = "Couldn't reach your agents, and no saved work board is available. Details: \(detail)"
             }
         }
     }
@@ -1136,6 +2211,8 @@ final class AppState: ObservableObject {
     /// different one — that difference is exactly the mismatch state.
     private func applyHealth(_ health: BridgeHealth, to entry: EnvironmentEntry) {
         bridgeIdentity = health.identity
+        let protocolStatus = BridgeProtocolStatus.classify(reported: health.protocolVersion)
+        if bridgeProtocol != protocolStatus { bridgeProtocol = protocolStatus }
         identityState = classifyIdentity(recorded: entry.identity, reported: health.identity)
         if let reported = health.identity, entry.identity == nil,
            let index = registry.environments.firstIndex(where: { $0.id == entry.id }) {
@@ -1143,11 +2220,24 @@ final class AppState: ObservableObject {
             store.saveRegistry(registry)
             identityState = classifyIdentity(recorded: reported, reported: reported)
         }
+        if let configuration = streamConfiguration,
+           configuration.environmentID == entry.id,
+           configuration.identityID != registry.entry(id: entry.id)?.identity?.id {
+            eventStreamCursors.clear(environmentID: entry.id)
+            stopNativeLiveUpdates()
+        }
+        if identityState == .mismatch {
+            eventStreamCursors.clear(environmentID: entry.id)
+            stopNativeLiveUpdates()
+        }
         if identityState != .verified {
+            clearArgonReadData()
             readVerificationReport = nil
-            boardOutputs = []
+            if !boardOutputs.isEmpty { boardOutputs = [] }
             outputsNextBefore = nil
-            outputsFeed = NativeFeedState(status: .capabilityOff, fetchedAt: nil, error: nil)
+            let disabledFeed = NativeFeedState(status: .capabilityOff, fetchedAt: nil, error: nil)
+            if outputsFeed != disabledFeed { outputsFeed = disabledFeed }
+            outputTextSummaries = [:]
             outputContents = [:]
             outputErrors = [:]
             for requestID in Array(taskDetailStates.keys) {
@@ -1157,6 +2247,701 @@ final class AppState: ObservableObject {
                 taskDetailStates[requestID] = detail
             }
         }
+    }
+
+    private func startEventStreamIfEligible(forceProbe: Bool) {
+        guard case .environment(let environmentID) = source,
+              let entry = registry.entry(id: environmentID) else {
+            stopNativeLiveUpdates()
+            return
+        }
+        let cleanToken = (KeychainStore.token(for: environmentID) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let eligible = EventStreamSupervisor.canStart(
+            isEnvironment: true,
+            tokenPresent: !cleanToken.isEmpty,
+            eventsEnabled: capabilities.execution.events,
+            appActive: applicationIsActive,
+            boardLive: connection == .live,
+            healthReceivedThisRefresh: healthReceivedEnvironmentID == environmentID,
+            identityMismatch: identityState == .mismatch)
+        guard eligible else {
+            if !applicationIsActive || cleanToken.isEmpty
+                || !capabilities.execution.events || identityState == .mismatch {
+                stopNativeLiveUpdates()
+            }
+            return
+        }
+        guard !authBlockedEnvironmentIDs.contains(environmentID) else {
+            stopNativeLiveUpdates()
+            return
+        }
+        if eventStreamTask != nil { return }
+        if unsupportedEnvironmentIDs.contains(environmentID), !forceProbe {
+            setEventStreamState(.checkingRegularly)
+            startFallbackRefreshes(
+                configuration: EventStreamConfiguration(
+                    environmentID: environmentID,
+                    bridgeURL: entry.bridgeUrl,
+                    token: cleanToken,
+                    identityID: entry.identity?.id,
+                    authKind: entry.authKind),
+                generation: eventStreamGeneration)
+            return
+        }
+
+        unsupportedEnvironmentIDs.remove(environmentID)
+        fallbackRefreshTask?.cancel()
+        fallbackRefreshTask = nil
+        quietBoardRefreshTask?.cancel()
+        quietBoardRefreshTask = nil
+        eventStreamGeneration += 1
+        let generation = eventStreamGeneration
+        let configuration = EventStreamConfiguration(
+            environmentID: environmentID,
+            bridgeURL: entry.bridgeUrl,
+            token: cleanToken,
+            identityID: entry.identity?.id,
+            authKind: entry.authKind)
+        streamConfiguration = configuration
+        streamCursor = eventStreamCursors.load(
+            environmentID: environmentID,
+            bridgeIdentityID: configuration.identityID)
+        lastAppliedStreamSequence = streamCursor?.seq
+        pendingStreamMessages = []
+        dirtyStreamSurfaces = []
+        streamHelloReceived = false
+        streamActivityReceived = false
+        streamResyncRequested = false
+        setEventStreamState(.reconnecting)
+        eventStreamTask = Task { [weak self] in
+            guard let self else { return }
+            await self.runEventStream(configuration: configuration, generation: generation)
+            if EventStreamSupervisor.isCurrentGeneration(generation, current: self.eventStreamGeneration) {
+                self.eventStreamTask = nil
+            }
+        }
+    }
+
+    private func runEventStream(configuration: EventStreamConfiguration, generation: Int) async {
+        var attempt = 0
+        var transientFailures = 0
+        var needsSnapshot = streamCursor == nil
+
+        while isCurrentEventStream(configuration, generation: generation), !Task.isCancelled {
+            if needsSnapshot {
+                switch await fetchAndApplySpineSnapshot(configuration, generation: generation) {
+                case .applied:
+                    needsSnapshot = false
+                case .unsupported:
+                    enterRegularRefreshFallback(
+                        configuration: configuration,
+                        generation: generation,
+                        clearCursor: false)
+                    return
+                case .unauthorized:
+                    authBlockedEnvironmentIDs.insert(configuration.environmentID)
+                    stopNativeLiveUpdates()
+                    return
+                case .transient:
+                    transientFailures += 1
+                    attempt += 1
+                    if EventStreamSupervisor.shouldEnterFallback(transientFailures: transientFailures) {
+                        enterRegularRefreshFallback(
+                            configuration: configuration,
+                            generation: generation,
+                            clearCursor: true)
+                        return
+                    }
+                    setEventStreamState(.reconnecting)
+                    await waitBeforeReconnect(attempt: attempt - 1)
+                    continue
+                }
+            }
+
+            guard let entry = registry.entry(id: configuration.environmentID) else { return }
+            let request: URLRequest
+            do {
+                request = try EventStreamRequestBuilder.makeStreamRequest(
+                    baseURLString: entry.bridgeUrl,
+                    token: configuration.token,
+                    cursor: streamCursor,
+                    authKind: configuration.authKind)
+            } catch {
+                transientFailures += 1
+                attempt += 1
+                if EventStreamSupervisor.shouldEnterFallback(transientFailures: transientFailures) {
+                    enterRegularRefreshFallback(
+                        configuration: configuration,
+                        generation: generation,
+                        clearCursor: true)
+                    return
+                }
+                setEventStreamState(.reconnecting)
+                await waitBeforeReconnect(attempt: attempt - 1)
+                continue
+            }
+
+            setEventStreamState(.reconnecting)
+            quietBoardRefreshTask?.cancel()
+            quietBoardRefreshTask = nil
+            let result = await consumeEventStream(
+                request: request,
+                configuration: configuration,
+                generation: generation)
+
+            switch result {
+            case .stopped:
+                return
+            case .unauthorized:
+                authBlockedEnvironmentIDs.insert(configuration.environmentID)
+                stopNativeLiveUpdates()
+                return
+            case .unsupported:
+                enterRegularRefreshFallback(
+                    configuration: configuration,
+                    generation: generation,
+                    clearCursor: false)
+                return
+            case .resync:
+                setEventStreamState(.reconnecting)
+                needsSnapshot = true
+            case .transient:
+                transientFailures += 1
+                attempt += 1
+                if EventStreamSupervisor.shouldEnterFallback(transientFailures: transientFailures) {
+                    enterRegularRefreshFallback(
+                        configuration: configuration,
+                        generation: generation,
+                        clearCursor: true)
+                    return
+                }
+                setEventStreamState(.reconnecting)
+                await waitBeforeReconnect(attempt: attempt - 1)
+            case .closed(let successfullyStreamed):
+                if successfullyStreamed {
+                    attempt = 0
+                    transientFailures = 0
+                }
+                attempt += 1
+                setEventStreamState(.reconnecting)
+                await waitBeforeReconnect(attempt: attempt - 1)
+            }
+        }
+    }
+
+    private func consumeEventStream(
+        request: URLRequest,
+        configuration: EventStreamConfiguration,
+        generation: Int
+    ) async -> EventStreamConnectionResult {
+        let response: EventStreamTransportResponse
+        do {
+            response = try await eventStreamTransport.open(request)
+        } catch {
+            return Task.isCancelled ? .stopped : .transient
+        }
+        guard isCurrentEventStream(configuration, generation: generation) else {
+            response.cancel()
+            return .stopped
+        }
+
+        let decision = EventStreamSupervisor.responseDecision(
+            statusCode: response.statusCode,
+            contentType: response.contentType)
+        guard decision == .accept else {
+            response.cancel()
+            switch decision {
+            case .resync: return .resync
+            case .unsupported: return .unsupported
+            case .unauthorized: return .unauthorized
+            case .accept, .transient: return .transient
+            }
+        }
+
+        var parser = SSEParser()
+        streamHelloReceived = false
+        streamActivityReceived = false
+        streamResyncRequested = false
+        cancelCurrentStream = response.cancel
+        let liveness = response.liveness
+        let watchdog = Task {
+            while !Task.isCancelled {
+                let elapsed = liveness.secondsSinceActivity()
+                let remaining = max(0, EventStreamSupervisor.heartbeatDeadlineSeconds - elapsed)
+                let nanoseconds = UInt64(remaining * 1_000_000_000)
+                try? await Task.sleep(nanoseconds: nanoseconds)
+                guard !Task.isCancelled else { return }
+                if liveness.deadlineExceeded(EventStreamSupervisor.heartbeatDeadlineSeconds) {
+                    liveness.markExpired()
+                    response.cancel()
+                    return
+                }
+            }
+        }
+        defer {
+            watchdog.cancel()
+            cancelCurrentStream = nil
+        }
+
+        do {
+            for try await chunk in response.chunks {
+                guard isCurrentEventStream(configuration, generation: generation) else {
+                    response.cancel()
+                    return .stopped
+                }
+                liveness.recordActivity()
+                for frame in parser.append(chunk) {
+                    let message = try EventStreamFrameDecoder.decode(frame)
+                    guard enqueueStreamMessage(
+                        message,
+                        configuration: configuration,
+                        generation: generation) else {
+                        response.cancel()
+                        return .resync
+                    }
+                    if case .snapshotRequired = message {
+                        _ = flushPendingStreamBatch(configuration: configuration, generation: generation)
+                        response.cancel()
+                        return .resync
+                    }
+                }
+                if streamResyncRequested {
+                    response.cancel()
+                    return .resync
+                }
+            }
+            _ = flushPendingStreamBatch(configuration: configuration, generation: generation)
+            if streamResyncRequested { return .resync }
+            if liveness.expired { return .transient }
+            return .closed(successfullyStreamed: EventStreamSupervisor.streamIsLive(
+                helloReceived: streamHelloReceived,
+                activityReceived: streamActivityReceived))
+        } catch {
+            _ = flushPendingStreamBatch(configuration: configuration, generation: generation)
+            if streamResyncRequested { return .resync }
+            if Task.isCancelled, isCurrentEventStream(configuration, generation: generation) == false {
+                return .stopped
+            }
+            return .transient
+        }
+    }
+
+    private func enqueueStreamMessage(
+        _ message: EventStreamMessage,
+        configuration: EventStreamConfiguration,
+        generation: Int
+    ) -> Bool {
+        guard isCurrentEventStream(configuration, generation: generation) else { return false }
+        guard message != .ignored else { return true }
+        pendingStreamMessages.append(message)
+        if pendingStreamMessages.count >= EventStreamSupervisor.batchMessageLimit {
+            return !flushPendingStreamBatch(configuration: configuration, generation: generation)
+        }
+        if eventBatchFlushTask == nil {
+            eventBatchFlushTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: EventStreamSupervisor.batchIntervalNanoseconds)
+                guard !Task.isCancelled, let self else { return }
+                self.eventBatchFlushTask = nil
+                let resync = self.flushPendingStreamBatch(
+                    configuration: configuration,
+                    generation: generation)
+                if resync {
+                    self.cancelCurrentStream?()
+                }
+            }
+        }
+        return true
+    }
+
+    @discardableResult
+    private func flushPendingStreamBatch(
+        configuration: EventStreamConfiguration,
+        generation: Int
+    ) -> Bool {
+        eventBatchFlushTask?.cancel()
+        eventBatchFlushTask = nil
+        guard isCurrentEventStream(configuration, generation: generation) else {
+            pendingStreamMessages = []
+            return false
+        }
+        let messages = pendingStreamMessages
+        pendingStreamMessages = []
+        guard !messages.isEmpty else { return false }
+
+        var shouldResync = false
+        var cursorAdvanced = false
+        for message in messages {
+            switch message {
+            case .hello(let hello):
+                guard let cursor = streamCursor,
+                      EventStreamSupervisor.streamIDsMatch(
+                        expected: cursor.streamId,
+                        received: hello.streamId) else {
+                    shouldResync = true
+                    break
+                }
+                streamHelloReceived = true
+            case .event(let event), .heartbeat(let event):
+                guard streamHelloReceived,
+                      let cursor = streamCursor,
+                      EventStreamSupervisor.streamIDsMatch(
+                        expected: cursor.streamId,
+                        received: event.streamId) else {
+                    shouldResync = true
+                    break
+                }
+                streamActivityReceived = true
+                guard EventStreamSupervisor.shouldApply(
+                    sequence: event.seq,
+                    lastApplied: lastAppliedStreamSequence) else {
+                    if EventStreamSupervisor.streamIsLive(
+                        helloReceived: streamHelloReceived,
+                        activityReceived: streamActivityReceived) {
+                        markEventStreamLive(configuration: configuration, generation: generation)
+                    }
+                    continue
+                }
+                lastAppliedStreamSequence = event.seq
+                streamCursor = EventStreamCursor(
+                    seq: event.seq,
+                    streamId: event.streamId,
+                    bridgeIdentityId: configuration.identityID,
+                    updatedAt: nowStamp())
+                cursorAdvanced = true
+                if case .event = message {
+                    let openTaskID = event.taskId.flatMap { taskDetailStates[$0] == nil ? nil : $0 }
+                    dirtyStreamSurfaces.formUnion(EventStreamSupervisor.dirtySurfaces(
+                        kind: event.kind,
+                        eventsEnabled: capabilities.execution.events,
+                        agentsAlreadyLoaded: agentsFeed.status == .live || agentsFeed.status == .cached,
+                        outputsEnabledAndLoaded: capabilities.outputs.list
+                            && (outputsFeed.status == .live || outputsFeed.status == .cached),
+                        openTaskID: openTaskID))
+                }
+                if EventStreamSupervisor.streamIsLive(
+                    helloReceived: streamHelloReceived,
+                    activityReceived: streamActivityReceived) {
+                    markEventStreamLive(configuration: configuration, generation: generation)
+                }
+            case .snapshotRequired:
+                shouldResync = true
+            case .ignored:
+                break
+            }
+            if shouldResync { break }
+        }
+
+        if cursorAdvanced, let cursor = streamCursor {
+            eventStreamCursors.save(cursor, environmentID: configuration.environmentID)
+        }
+        if !dirtyStreamSurfaces.isEmpty {
+            scheduleEventStreamRefetch(configuration: configuration, generation: generation)
+        }
+        if shouldResync {
+            streamResyncRequested = true
+            cancelCurrentStream?()
+        }
+        return shouldResync
+    }
+
+    func setEventStreamState(_ newState: EventStreamState) {
+        guard eventStreamState != newState else { return }
+        eventStreamState = newState
+        eventStreamStateAssignmentCount += 1
+    }
+
+    private func markEventStreamLive(
+        configuration: EventStreamConfiguration,
+        generation: Int
+    ) {
+        guard isCurrentEventStream(configuration, generation: generation) else { return }
+        setEventStreamState(.live)
+        startQuietBoardRefreshes(configuration: configuration, generation: generation)
+    }
+
+    private func fetchAndApplySpineSnapshot(
+        _ configuration: EventStreamConfiguration,
+        generation: Int
+    ) async -> EventStreamSnapshotResult {
+        while isAnyReadOrWriteBusy,
+              isCurrentEventStream(configuration, generation: generation),
+              !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        guard isCurrentEventStream(configuration, generation: generation) else { return .transient }
+        eventRefetchTask?.cancel()
+        eventRefetchTask = nil
+        isRefetchingStreamChanges = true
+        defer { isRefetchingStreamChanges = false }
+        let client: BridgeClient
+        do {
+            client = try BridgeClient(bridgeUrl: configuration.bridgeURL, authKind: configuration.authKind)
+            let snapshot = try await client.fetchSpineSnapshot(token: configuration.token)
+            guard isCurrentEventStream(configuration, generation: generation) else { return .transient }
+            let stamp = nowStamp()
+            if requests != snapshot.tasks { requests = snapshot.tasks }
+            if agents != snapshot.agents { agents = snapshot.agents }
+            connection = .live
+            fetchedAt = stamp
+            statusDetail = "The board for \(activeEnvironmentName) is up to date."
+            agentsFeed = NativeFeedState(status: .live, fetchedAt: stamp, error: nil)
+            store.saveCachedBoard(
+                environmentId: configuration.environmentID,
+                requests: snapshot.tasks,
+                fetchedAt: stamp)
+            store.saveCached(
+                NativeAgentsCache(agents: snapshot.agents, fetchedAt: stamp),
+                bucket: "agents",
+                scope: configuration.environmentID)
+            let cursor = EventStreamCursor(
+                seq: snapshot.seq,
+                streamId: snapshot.streamId,
+                bridgeIdentityId: configuration.identityID,
+                updatedAt: stamp)
+            streamCursor = cursor
+            lastAppliedStreamSequence = snapshot.seq
+            eventStreamCursors.save(cursor, environmentID: configuration.environmentID)
+            if capabilities.execution.events, !isLoadingNotifications {
+                await loadBoardEvents(force: true)
+            }
+            dirtyStreamSurfaces.subtract([.board, .events, .agents])
+            if !dirtyStreamSurfaces.isEmpty {
+                scheduleEventStreamRefetch(configuration: configuration, generation: generation)
+            }
+            return .applied
+        } catch {
+            guard isCurrentEventStream(configuration, generation: generation) else { return .transient }
+            if let bridgeError = error as? BridgeError,
+               case .http(let status, _) = bridgeError {
+                switch status {
+                case 401, 403: return .unauthorized
+                case 404: return .unsupported
+                default: return .transient
+                }
+            }
+            return .transient
+        }
+    }
+
+    private func scheduleEventStreamRefetch(
+        configuration: EventStreamConfiguration,
+        generation: Int
+    ) {
+        eventRefetchTask?.cancel()
+        eventRefetchTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: EventStreamSupervisor.quietIntervalNanoseconds)
+            guard !Task.isCancelled, let self,
+                  self.isCurrentEventStream(configuration, generation: generation) else { return }
+            await self.refetchDirtyEventStreamSurfaces(
+                configuration: configuration,
+                generation: generation)
+        }
+    }
+
+    private func refetchDirtyEventStreamSurfaces(
+        configuration: EventStreamConfiguration,
+        generation: Int
+    ) async {
+        guard isCurrentEventStream(configuration, generation: generation),
+              !dirtyStreamSurfaces.isEmpty else { return }
+        guard !isAnyReadOrWriteBusy else {
+            scheduleEventStreamRefetch(configuration: configuration, generation: generation)
+            return
+        }
+        let surfaces = dirtyStreamSurfaces
+        dirtyStreamSurfaces = []
+        isRefetchingStreamChanges = true
+        await refresh(tryEventStream: false)
+        guard isCurrentEventStream(configuration, generation: generation) else {
+            isRefetchingStreamChanges = false
+            return
+        }
+        if surfaces.contains(.events), capabilities.execution.events, !isLoadingNotifications {
+            await loadBoardEvents(force: true)
+        }
+        if surfaces.contains(.agents),
+           (agentsFeed.status == .live || agentsFeed.status == .cached),
+           !isLoadingAgents {
+            await loadAgents(force: true)
+        }
+        if surfaces.contains(.outputs),
+           capabilities.outputs.list,
+           (outputsFeed.status == .live || outputsFeed.status == .cached),
+           !isLoadingOutputs {
+            await loadBoardOutputs(force: true)
+        }
+        let taskIDs = surfaces.compactMap { surface -> String? in
+            if case .taskDetail(let id) = surface { return id }
+            return nil
+        }.sorted()
+        for taskID in taskIDs {
+            guard isCurrentEventStream(configuration, generation: generation) else { break }
+            guard let detail = taskDetailStates[taskID], !detail.isLoading else { continue }
+            await loadTaskDetail(
+                requestID: taskID,
+                initialRequest: requests.first { $0.id == taskID })
+        }
+        isRefetchingStreamChanges = false
+        if !dirtyStreamSurfaces.isEmpty {
+            scheduleEventStreamRefetch(configuration: configuration, generation: generation)
+        }
+    }
+
+    private func startQuietBoardRefreshes(
+        configuration: EventStreamConfiguration,
+        generation: Int
+    ) {
+        guard quietBoardRefreshTask == nil else { return }
+        quietBoardRefreshTask = Task { [weak self] in
+            while !Task.isCancelled {
+                let interval = EventStreamSupervisor.quietBoardRefreshIntervalSeconds
+                    * Double.random(in: 0.9...1.1)
+                try? await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
+                guard !Task.isCancelled, let self,
+                      self.isCurrentEventStream(configuration, generation: generation),
+                      self.eventStreamState == .live else { return }
+                if !self.isAnyReadOrWriteBusy {
+                    await self.refresh(tryEventStream: false)
+                }
+            }
+        }
+    }
+
+    private func enterRegularRefreshFallback(
+        configuration: EventStreamConfiguration,
+        generation: Int,
+        clearCursor: Bool
+    ) {
+        guard isCurrentEventStream(configuration, generation: generation) else { return }
+        if clearCursor {
+            eventStreamCursors.clear(environmentID: configuration.environmentID)
+            streamCursor = nil
+            lastAppliedStreamSequence = nil
+        }
+        unsupportedEnvironmentIDs.insert(configuration.environmentID)
+        setEventStreamState(.checkingRegularly)
+        quietBoardRefreshTask?.cancel()
+        quietBoardRefreshTask = nil
+        if !dirtyStreamSurfaces.isEmpty {
+            scheduleEventStreamRefetch(configuration: configuration, generation: generation)
+        }
+        startFallbackRefreshes(configuration: configuration, generation: generation)
+    }
+
+    private func startFallbackRefreshes(
+        configuration: EventStreamConfiguration,
+        generation: Int
+    ) {
+        guard fallbackRefreshTask == nil else { return }
+        fallbackRefreshTask = Task { [weak self] in
+            var nextProbeAt = Date().addingTimeInterval(
+                EventStreamSupervisor.streamProbeIntervalSeconds)
+            while !Task.isCancelled {
+                let interval = EventStreamSupervisor.fallbackIntervalSeconds
+                    * Double.random(in: 0.8...1.2)
+                try? await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
+                guard !Task.isCancelled, let self,
+                      self.isCurrentEventStream(configuration, generation: generation) else { return }
+                guard !self.isAnyReadOrWriteBusy else { continue }
+                let probeDue = Date() >= nextProbeAt
+                await self.performBoundedRefresh(
+                    configuration: configuration,
+                    generation: generation)
+                guard self.isCurrentEventStream(configuration, generation: generation) else { return }
+                if probeDue {
+                    nextProbeAt = Date().addingTimeInterval(
+                        EventStreamSupervisor.streamProbeIntervalSeconds)
+                    self.fallbackRefreshTask = nil
+                    self.startEventStreamIfEligible(forceProbe: true)
+                    if self.eventStreamTask != nil { return }
+                    self.setEventStreamState(.checkingRegularly)
+                    self.startFallbackRefreshes(
+                        configuration: configuration,
+                        generation: generation)
+                    return
+                }
+            }
+        }
+    }
+
+    private func performBoundedRefresh(
+        configuration: EventStreamConfiguration,
+        generation: Int
+    ) async {
+        guard isCurrentEventStream(configuration, generation: generation),
+              !isAnyReadOrWriteBusy else { return }
+        let reloadAgents = agentsFeed.status == .live || agentsFeed.status == .cached
+        let reloadOutputs = capabilities.outputs.list
+            && (outputsFeed.status == .live || outputsFeed.status == .cached)
+        await refresh(tryEventStream: false)
+        guard isCurrentEventStream(configuration, generation: generation) else { return }
+        if capabilities.execution.events, !isLoadingNotifications {
+            await loadBoardEvents(force: true)
+        }
+        if reloadAgents, !isLoadingAgents {
+            await loadAgents(force: true)
+        }
+        if reloadOutputs, capabilities.outputs.list, !isLoadingOutputs {
+            await loadBoardOutputs(force: true)
+        }
+    }
+
+    private func waitBeforeReconnect(attempt: Int) async {
+        let delay = EventStreamSupervisor.backoffDelay(
+            attempt: attempt,
+            randomUnit: Double.random(in: 0...1))
+        guard delay > 0 else { return }
+        try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+    }
+
+    private func isCurrentEventStream(
+        _ configuration: EventStreamConfiguration,
+        generation: Int
+    ) -> Bool {
+        guard EventStreamSupervisor.isCurrentGeneration(generation, current: eventStreamGeneration),
+              applicationIsActive,
+              streamConfiguration == configuration,
+              source == .environment(id: configuration.environmentID),
+              let entry = registry.entry(id: configuration.environmentID),
+              entry.bridgeUrl == configuration.bridgeURL,
+              entry.authKind == configuration.authKind,
+              entry.identity?.id == configuration.identityID,
+              identityState != .mismatch,
+              capabilities.execution.events else { return false }
+        return (KeychainStore.token(for: configuration.environmentID) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines) == configuration.token
+    }
+
+    private var isAnyReadOrWriteBusy: Bool {
+        isRefreshing || isWriting || isLoadingNotifications || isLoadingAgents || isLoadingOutputs
+            || isRefetchingStreamChanges || taskDetailStates.values.contains(where: \.isLoading)
+    }
+
+    private func stopNativeLiveUpdates() {
+        eventStreamGeneration += 1
+        eventStreamTask?.cancel()
+        eventStreamTask = nil
+        fallbackRefreshTask?.cancel()
+        fallbackRefreshTask = nil
+        quietBoardRefreshTask?.cancel()
+        quietBoardRefreshTask = nil
+        eventBatchFlushTask?.cancel()
+        eventBatchFlushTask = nil
+        eventRefetchTask?.cancel()
+        eventRefetchTask = nil
+        cancelCurrentStream?()
+        cancelCurrentStream = nil
+        streamConfiguration = nil
+        streamCursor = nil
+        lastAppliedStreamSequence = nil
+        pendingStreamMessages = []
+        dirtyStreamSurfaces = []
+        streamHelloReceived = false
+        streamActivityReceived = false
+        streamResyncRequested = false
+        isRefetchingStreamChanges = false
+        setEventStreamState(.off)
     }
 
     private func applyResult<Value>(
@@ -1213,7 +2998,263 @@ final class AppState: ObservableObject {
     }
 
     private func outputContentKey(taskID: String, outputID: String) -> String {
-        "\(taskID):\(outputID)"
+        OutputHumanTitle.key(taskID: taskID, outputID: outputID)
+    }
+
+    private func cacheOutputTextSummary(_ content: HermesOutputContent, key: String) {
+        let text = content.preview ?? content.content
+        let summary = OutputPlainTerms.parse(text)
+        guard outputTextSummaries[key] != summary else { return }
+        if let summary {
+            outputTextSummaries[key] = summary
+        } else {
+            outputTextSummaries.removeValue(forKey: key)
+        }
+        invalidateOfficeScreenModel()
+    }
+
+    private func outputProvenanceKey(taskID: String, outputID: String) -> String {
+        "\(taskID.utf8.count):\(taskID)\(outputID)"
+    }
+
+    /// Clears every local notification flag for a connection that
+    /// cannot send notifications, without any network call.
+    private func forgetPushLocally(environmentID: String) {
+        var settings = pushConnectionSettings(for: environmentID)
+        settings.enabled = false
+        settings.hasConfirmedRegistration = false
+        pushPreferenceStore.saveConnectionSettings(settings, environmentID: environmentID)
+        registeredPushTokens.removeValue(forKey: environmentID)
+        registeredPushSettings.removeValue(forKey: environmentID)
+        pushRegistrationStates[environmentID] = .unsupported
+    }
+
+    private func savePushSettings(_ settings: NativePushConnectionSettings, environmentID: String) {
+        pushPreferenceStore.saveConnectionSettings(settings, environmentID: environmentID)
+        guard settings.enabled else { return }
+        Task {
+            await registerPush(
+                for: environmentID,
+                force: true,
+                requireActiveConnection: true)
+        }
+    }
+
+    private func registerPush(
+        for environmentID: String,
+        force: Bool,
+        requireActiveConnection: Bool
+    ) async {
+        let settings = pushConnectionSettings(for: environmentID)
+        guard settings.enabled else {
+            pushRegistrationStates[environmentID] = .off
+            return
+        }
+        guard source != .demo else {
+            pushRegistrationStates[environmentID] = .demo
+            return
+        }
+        guard pushDeviceEnabled, pushPermissionState == .allowed else {
+            pushRegistrationStates[environmentID] = .needsDevicePermission
+            return
+        }
+        guard let entry = registry.entry(id: environmentID) else {
+            pushRegistrationStates[environmentID] = .needsConnection
+            return
+        }
+        guard entry.pairing == nil else {
+            pushRegistrationStates[environmentID] = .unsupported
+            return
+        }
+        if requireActiveConnection {
+            guard source == .environment(id: environmentID),
+                  connection == .live,
+                  identityState == .verified,
+                  hasToken(for: environmentID) else {
+                pushRegistrationStates[environmentID] = .needsConnection
+                return
+            }
+        } else {
+            guard entry.identity != nil,
+                  entry.verifiedCapabilities != nil,
+                  hasToken(for: environmentID) else {
+                pushRegistrationStates[environmentID] = .needsConnection
+                return
+            }
+        }
+
+        guard let token = pushDeviceToken,
+              let topic = Bundle.main.bundleIdentifier,
+              !topic.isEmpty else {
+            pushRegistrationStates[environmentID] = .settingUp
+            guard NativePushAppDelegate.registerForRemoteNotifications() else {
+                pushRegistrationStates[environmentID] = .failed
+                return
+            }
+            return
+        }
+
+        if !force,
+           registeredPushTokens[environmentID] == token,
+           registeredPushSettings[environmentID] == settings {
+            pushRegistrationStates[environmentID] = .registered
+            return
+        }
+
+        guard let bridgeToken = KeychainStore.token(for: environmentID),
+              !bridgeToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            pushRegistrationStates[environmentID] = .needsConnection
+            return
+        }
+
+        let body = NativePushRegistrationBody(
+            deviceToken: token,
+            platform: .current,
+            topic: topic,
+            preferences: settings.preferences,
+            showTaskNames: settings.showTaskNames)
+        pushRegistrationStates[environmentID] = .settingUp
+        do {
+            try await pushRegistrationClient.register(
+                baseURLString: entry.bridgeUrl,
+                bridgeToken: bridgeToken,
+                body: body,
+                authKind: entry.authKind)
+            var savedSettings = settings
+            savedSettings.hasConfirmedRegistration = true
+            pushPreferenceStore.saveConnectionSettings(savedSettings, environmentID: environmentID)
+            registeredPushTokens[environmentID] = token
+            registeredPushSettings[environmentID] = savedSettings
+            pushRegistrationStates[environmentID] = .registered
+        } catch NativePushRegistrationError.unsupported {
+            if settings.hasConfirmedRegistration || registeredPushTokens[environmentID] != nil {
+                pushRegistrationStates[environmentID] = .failed
+            } else {
+                pushRegistrationStates[environmentID] = .unsupported
+            }
+        } catch {
+            pushRegistrationStates[environmentID] = .failed
+        }
+    }
+
+    private func unregisterPushForEveryConnection(
+        deviceToken: String? = nil
+    ) async {
+        for entry in registry.environments {
+            let settings = pushConnectionSettings(for: entry.id)
+            if settings.hasConfirmedRegistration || registeredPushTokens[entry.id] != nil {
+                pushRegistrationStates[entry.id] = .turningOff
+            }
+        }
+        for entry in registry.environments {
+            let settings = pushConnectionSettings(for: entry.id)
+            guard settings.enabled
+                    || settings.hasConfirmedRegistration
+                    || registeredPushTokens[entry.id] != nil else {
+                pushRegistrationStates[entry.id] = .off
+                continue
+            }
+            await unregisterPush(for: entry.id, deviceToken: deviceToken)
+        }
+    }
+
+    private func unregisterPush(
+        for environmentID: String,
+        deviceToken: String? = nil
+    ) async {
+        if registry.entry(id: environmentID)?.pairing != nil {
+            forgetPushLocally(environmentID: environmentID)
+            return
+        }
+        guard let entry = registry.entry(id: environmentID),
+              let bridgeToken = KeychainStore.token(for: environmentID) else {
+            if pushConnectionSettings(for: environmentID).hasConfirmedRegistration
+                || registeredPushTokens[environmentID] != nil {
+                pushRegistrationStates[environmentID] = .removalFailed
+            } else {
+                pushRegistrationStates[environmentID] = .off
+            }
+            return
+        }
+        let token = deviceToken
+            ?? registeredPushTokens[environmentID]
+            ?? pushDeviceToken
+            ?? (Bundle.main.bundleIdentifier.flatMap { KeychainStore.pushDeviceToken(for: $0) })
+        guard let token else {
+            let settings = pushConnectionSettings(for: environmentID)
+            pushRegistrationStates[environmentID] =
+                settings.hasConfirmedRegistration || registeredPushTokens[environmentID] != nil
+                    ? .removalFailed
+                    : .off
+            return
+        }
+        await unregisterPush(
+            entry: entry,
+            bridgeToken: bridgeToken,
+            deviceToken: token,
+            updateState: true)
+    }
+
+    private func unregisterPush(
+        entry: EnvironmentEntry,
+        bridgeToken: String,
+        deviceToken: String,
+        updateState: Bool,
+        wasConfirmed: Bool = false
+    ) async {
+        let environmentID = entry.id
+        // Never send an approved device's issued secret to the
+        // original-connections-only notification route, and never
+        // report a removal failure for a registration that could
+        // not have existed. A removed connection keeps no settings.
+        guard entry.pairing == nil else {
+            registeredPushTokens.removeValue(forKey: environmentID)
+            registeredPushSettings.removeValue(forKey: environmentID)
+            if updateState { forgetPushLocally(environmentID: environmentID) }
+            return
+        }
+        guard let topic = Bundle.main.bundleIdentifier, !topic.isEmpty else {
+            if updateState { pushRegistrationStates[environmentID] = .removalFailed }
+            else { pushNotice = "Couldn’t turn off notifications for a removed connection." }
+            return
+        }
+        let body = NativePushUnregistrationBody(
+            deviceToken: deviceToken,
+            platform: .current,
+            topic: topic)
+        do {
+            try await pushRegistrationClient.unregister(
+                baseURLString: entry.bridgeUrl,
+                bridgeToken: bridgeToken,
+                body: body,
+                authKind: entry.authKind)
+            registeredPushTokens.removeValue(forKey: environmentID)
+            registeredPushSettings.removeValue(forKey: environmentID)
+            if updateState {
+                var settings = pushConnectionSettings(for: environmentID)
+                settings.hasConfirmedRegistration = false
+                pushPreferenceStore.saveConnectionSettings(settings, environmentID: environmentID)
+                pushRegistrationStates[environmentID] =
+                    pushConnectionSettings(for: environmentID).enabled ? .needsConnection : .off
+            }
+        } catch NativePushRegistrationError.unsupported {
+            let hadRegistration = wasConfirmed
+                || pushConnectionSettings(for: environmentID).hasConfirmedRegistration
+                || registeredPushTokens[environmentID] != nil
+            if hadRegistration {
+                if updateState { pushRegistrationStates[environmentID] = .removalFailed }
+                else { pushNotice = "Couldn’t turn off notifications for a removed connection." }
+            } else if updateState {
+                pushRegistrationStates[environmentID] =
+                    pushConnectionSettings(for: environmentID).enabled ? .needsConnection : .off
+            }
+        } catch {
+            if updateState {
+                pushRegistrationStates[environmentID] = .removalFailed
+            } else {
+                pushNotice = "Couldn’t turn off notifications for a removed connection."
+            }
+        }
     }
 
     private func nowStamp() -> String {
@@ -1222,6 +3263,12 @@ final class AppState: ObservableObject {
 
     private func errorText(_ error: Error) -> String {
         (error as? BridgeError)?.description ?? error.localizedDescription
+    }
+
+    private func bridgeHTTPStatus(_ error: Error) -> Int? {
+        guard let bridgeError = error as? BridgeError,
+              case let .http(status, _) = bridgeError else { return nil }
+        return status
     }
 
     private func captureRead<Value>(

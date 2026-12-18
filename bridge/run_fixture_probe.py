@@ -41,15 +41,17 @@ exercised here.
 Usage: python3 run_fixture_probe.py   (standard library only)
 """
 import os
+import http.client
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import time
 import urllib.request
+from urllib.parse import urlsplit
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-TOKEN = "fixture-token"
+TOKEN = "fixture+only/encoding?"
 BASE = "http://127.0.0.1:8791"
 
 SCHEMA = """
@@ -69,8 +71,8 @@ CREATE TABLE task_runs (
     last_heartbeat_at INTEGER, summary TEXT, error TEXT, metadata TEXT
 );
 CREATE TABLE task_events (
-    id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT, kind TEXT,
-    payload TEXT, created_at INTEGER
+    id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT, run_id INTEGER,
+    kind TEXT, payload TEXT, created_at INTEGER
 );
 CREATE TABLE task_attachments (
     id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT, filename TEXT,
@@ -100,6 +102,9 @@ def main():
     verb, rest = args[1], args[2:]
     c = con()
     if verb == "dispatch":
+        with open(os.environ["FIXTURE_DISPATCH_LOG"], "a",
+                  encoding="utf-8") as log:
+            log.write("dispatch\\n")
         # A dispatcher tick respawns every requeued (ready) task — the
         # respawn risk reclaim leaves behind and block must beat.
         now = int(time.time())
@@ -331,10 +336,10 @@ def make_fixture(tmp):
     con.execute(
         "INSERT INTO task_runs (task_id, profile, outcome, status, started_at,"
         " ended_at, last_heartbeat_at) VALUES ('t_running1', 'default', NULL,"
-        " 'running', 2, NULL, 2)")
+        " 'running', 7, NULL, 7)")
     con.execute(
         "INSERT INTO task_events (task_id, kind, payload, created_at)"
-        " VALUES ('t_running1', 'claimed', '{\"worker_bound\": 424242}', 2)")
+        " VALUES ('t_running1', 'claimed', '{\"worker_bound\": 424242}', 7)")
     # Control for the respawn race: a task left merely reclaimed
     # (ready). A dispatcher tick must respawn this one — proving the
     # tick is real — while the stopped task above stays blocked.
@@ -345,6 +350,22 @@ def make_fixture(tmp):
         "INSERT INTO task_runs (task_id, profile, outcome, status, started_at,"
         " ended_at, last_heartbeat_at) VALUES ('t_ready1', 'default',"
         " 'reclaimed', 'reclaimed', 2, 3, 3)")
+    con.execute(
+        "INSERT INTO tasks (id, title, assignee, status, tenant, created_at)"
+        " VALUES ('t_blocked1', 'Blocked task', 'blocked-agent', 'blocked',"
+        " 'hcw', 8)")
+    con.execute(
+        "INSERT INTO task_runs (task_id, profile, outcome, status, started_at,"
+        " ended_at, last_heartbeat_at) VALUES ('t_blocked1', 'blocked-agent',"
+        " 'done', 'done', 8, 9, 9)")
+    con.execute(
+        "INSERT INTO tasks (id, title, assignee, status, tenant, created_at)"
+        " VALUES ('t_finished1', 'Finished task', 'finished-agent', 'done',"
+        " 'hcw', 10)")
+    con.execute(
+        "INSERT INTO task_runs (task_id, profile, outcome, status, started_at,"
+        " ended_at, last_heartbeat_at) VALUES ('t_finished1', 'finished-agent',"
+        " 'done', 'done', 10, 11, 11)")
     con.commit()
     con.close()
     bin_dir = os.path.join(tmp, "bin")
@@ -372,12 +393,150 @@ def wait_for_health(proc, seconds=15):
     return False
 
 
+def fixture_request_status(method, path, header_value=None):
+    target = urlsplit(BASE)
+    connection = http.client.HTTPConnection(
+        target.hostname, target.port, timeout=2)
+    try:
+        connection.putrequest(method, path)
+        if header_value is not None:
+            connection.putheader("X-Bridge-Token", header_value)
+        connection.endheaders()
+        response = connection.getresponse()
+        response.read()
+        return response.status
+    except (OSError, TimeoutError):
+        return None
+    finally:
+        connection.close()
+
+
+def dispatch_count(path):
+    try:
+        with open(path, encoding="utf-8") as log:
+            return sum(1 for line in log if line.strip() == "dispatch")
+    except FileNotFoundError:
+        return 0
+
+
+def check_empty_token_auth():
+    checks = []
+
+    def check(label, condition, status=None):
+        print(f"{'PASS' if condition else 'FAIL'}  {label}" +
+              (f"  (got {status if status is not None else 'timeout'})"
+               if status is not None or not condition else ""))
+        checks.append(condition)
+
+    health_status = fixture_request_status("GET", "/api/health")
+    check("empty-token bridge keeps health public",
+          health_status == 200, health_status)
+    token_cases = (
+        ("missing token", None),
+        ("empty header token", ""),
+        ("wrong header token", "wrong-fixture-token"),
+        ("previous fixture token", TOKEN),
+    )
+    for route_name, method, path in (
+        ("board", "GET", "/api/board"),
+        ("write route", "POST", "/api/dispatch"),
+    ):
+        for label, presented in token_cases:
+            status = fixture_request_status(method, path, presented)
+            check(
+                f"empty-token bridge rejects {label} on {route_name}",
+                status == 401,
+                status,
+            )
+    for route_name, method, path in (
+        ("board", "GET", "/api/board?token="),
+        ("write route", "POST", "/api/dispatch?token="),
+    ):
+        status = fixture_request_status(method, path)
+        check(
+            f"empty-token bridge rejects empty query token on {route_name}",
+            status == 401,
+            status,
+        )
+    return 0 if all(checks) else 1
+
+
+def check_contract_probe_requires_base():
+    env = dict(os.environ)
+    env["BRIDGE_TOKEN"] = TOKEN
+    env.pop("BRIDGE_PROBE_FIXTURE", None)
+    result = subprocess.run(
+        [sys.executable, os.path.join(HERE, "contract_probe.py")],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    expected_message = (
+        "FAIL  pass an explicit HTTPS base URL for a live probe; "
+        "use run_fixture_probe.py for local checks"
+    )
+    passed = (
+        result.returncode == 1
+        and expected_message in result.stdout
+        and "http://" not in result.stdout
+        and TOKEN not in result.stdout
+    )
+    print(
+        "{}  contract probe requires explicit live base and has no HTTP default".format(
+            "PASS" if passed else "FAIL"
+        )
+    )
+    return 0 if passed else 1
+
+
+def check_contract_probe_rejects_malformed_base():
+    env = dict(os.environ)
+    env["BRIDGE_TOKEN"] = TOKEN
+    env.pop("BRIDGE_PROBE_FIXTURE", None)
+    result = subprocess.run(
+        [
+            sys.executable,
+            os.path.join(HERE, "contract_probe.py"),
+            "https://[::",
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    passed = (
+        result.returncode == 1
+        and "FAIL  the base URL is invalid; no token was sent" in result.stdout
+        and "Traceback" not in result.stdout
+        and "Traceback" not in result.stderr
+        and TOKEN not in result.stdout
+        and TOKEN not in result.stderr
+    )
+    print(
+        "{}  malformed live base is refused without a traceback".format(
+            "PASS" if passed else "FAIL"
+        )
+    )
+    return 0 if passed else 1
+
+
 def main():
+    if check_contract_probe_requires_base() != 0:
+        return 1
+    if check_contract_probe_rejects_malformed_base() != 0:
+        return 1
+
     tmp = tempfile.mkdtemp(prefix="bridge-fixture-")
     db, bin_dir, roots = make_fixture(tmp)
     env = dict(os.environ)
+    env["HOME"] = tmp
+    env["USERPROFILE"] = tmp
+    env.pop("BRIDGE_CONFIG_FILE", None)
     env["BRIDGE_TOKEN"] = TOKEN
     env["BRIDGE_DB"] = db
+    env["BRIDGE_PUSH_DB"] = os.path.join(tmp, "bridge-push.db")
+    env["FIXTURE_DISPATCH_LOG"] = os.path.join(tmp, "dispatch-calls.log")
     env.update(roots)
     env["PATH"] = bin_dir + os.pathsep + env.get("PATH", "")
     env.pop("BRIDGE_TAILNET_IP", None)
@@ -390,16 +549,80 @@ def main():
             return 1
         probe_env = dict(env)
         probe_env["BRIDGE_PROBE_WRITES"] = "1"
+        probe_env["BRIDGE_PROBE_FIXTURE"] = "1"
         probe = subprocess.run(
             [sys.executable, os.path.join(HERE, "contract_probe.py"), BASE],
             env=probe_env)
-        return probe.returncode
+        if probe.returncode != 0:
+            return probe.returncode
     finally:
         bridge.terminate()
         try:
             bridge.wait(timeout=5)
         except subprocess.TimeoutExpired:
             bridge.kill()
+
+    empty_env = dict(env)
+    empty_env["BRIDGE_TOKEN"] = ""
+    empty_bridge = subprocess.Popen(
+        [sys.executable, os.path.join(HERE, "bridge.py")],
+        env=empty_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True)
+    try:
+        if not wait_for_health(empty_bridge):
+            print("FAIL  empty-token fixture bridge did not come up")
+            return 1
+        before = dispatch_count(env["FIXTURE_DISPATCH_LOG"])
+        auth_status = check_empty_token_auth()
+        after = dispatch_count(env["FIXTURE_DISPATCH_LOG"])
+        no_dispatch = before == after
+        print(
+            f"{'PASS' if no_dispatch else 'FAIL'}  empty-token write attempts do not dispatch"
+        )
+        if auth_status != 0 or not no_dispatch:
+            return 1
+        doctor_probe = subprocess.run(
+            [sys.executable, "-B", os.path.join(HERE, "doctor_probe.py")],
+            timeout=120,
+        )
+        if doctor_probe.returncode != 0:
+            return doctor_probe.returncode
+        settings_probe = subprocess.run(
+            [sys.executable, "-B", os.path.join(HERE, "settings_probe.py")],
+            timeout=120,
+        )
+        if settings_probe.returncode != 0:
+            return settings_probe.returncode
+        # Pairing core and device-credential auth fixture tests.
+        pairing_probe = subprocess.run(
+            [sys.executable, "-B", os.path.join(HERE, "pairing_probe.py")],
+            timeout=120,
+        )
+        if pairing_probe.returncode != 0:
+            return pairing_probe.returncode
+        device_auth_probe = subprocess.run(
+            [sys.executable, "-B", os.path.join(HERE, "device_auth_probe.py")],
+            timeout=120,
+        )
+        if device_auth_probe.returncode != 0:
+            return device_auth_probe.returncode
+        pairing_routes_probe = subprocess.run(
+            [sys.executable, "-B", os.path.join(HERE, "pairing_routes_probe.py")],
+            timeout=120,
+        )
+        if pairing_routes_probe.returncode != 0:
+            return pairing_routes_probe.returncode
+        pairing_cli_probe = subprocess.run(
+            [sys.executable, "-B", os.path.join(HERE, "pairing_cli_probe.py")],
+            timeout=120,
+        )
+        return pairing_cli_probe.returncode
+    finally:
+        empty_bridge.terminate()
+        try:
+            empty_bridge.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            empty_bridge.kill()
 
 
 if __name__ == "__main__":

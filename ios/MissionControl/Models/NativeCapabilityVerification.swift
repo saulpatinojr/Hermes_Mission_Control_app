@@ -11,11 +11,11 @@ enum NativeReadProbe: String, CaseIterable, Identifiable {
 
     var label: String {
         switch self {
-        case .identity: "Bridge identity"
-        case .board: "Board"
+        case .identity: "Agent connection identity"
+        case .board: "Work board"
         case .agents: "Agent list"
         case .events: "Recent activity"
-        case .outputs: "Output list"
+        case .outputs: "Document list"
         }
     }
 }
@@ -115,10 +115,18 @@ enum NativeCapabilityPosture {
     ) -> EnvironmentEntry {
         guard entry.id == report.environmentID, report.coreReadsPassed else { return entry }
         var enabled = entry
+        // The checks only read, so a viewing-only device may run
+        // them and gain the document list and previews they prove.
+        // What the computer approved is applied to the stored set
+        // itself, not only to the effective one, so no stored set
+        // ever says a viewing-only device may change anything, and
+        // notifications stay original-connections only.
         enabled.verifiedCapabilities = EnvironmentEntry.VerifiedCapabilities(
-            flags: verifiedSet(
-                eventsAvailable: report.eventsAvailable,
-                outputsAvailable: report.outputsAvailable),
+            flags: HermesCapabilities.applyingPairedAccess(
+                entry.pairing?.scope,
+                to: verifiedSet(
+                    eventsAvailable: report.eventsAvailable,
+                    outputsAvailable: report.outputsAvailable)),
             verifiedAt: verifiedAt)
         return enabled
     }

@@ -75,7 +75,7 @@ final class HumanExperienceTests: XCTestCase {
             requests: [],
             events: [],
             eventsAvailable: false).isAllQuiet)
-        XCTAssertEqual(NativeHumanCopy.taskAttentionCopy(1), "1 task needs you.")
+        XCTAssertEqual(NativeHumanCopy.taskAttentionCopy(1), "1 task needs your attention.")
     }
 
     func testBoardSearchAndFiltersMatchTitleAssigneeCallsignSourceTeamAndStatus() {
@@ -136,16 +136,17 @@ final class HumanExperienceTests: XCTestCase {
         let summary = NativeBoardShareSummary.make(
             environmentName: "Surface",
             connection: .cached,
+            eventStreamState: .off,
             requests: tasks,
             events: events,
             eventsAvailable: true,
             now: now,
             timeZone: timeZone)
 
-        XCTAssertTrue(summary.contains("Surface · CACHED"))
+        XCTAssertTrue(summary.contains("Surface · SAVED COPY"))
         XCTAssertTrue(summary.contains("1 task needs attention."))
         XCTAssertTrue(summary.contains("Cap is working on “Current work”."))
-        XCTAssertTrue(summary.contains("Done on this board snapshot: 1."))
+        XCTAssertTrue(summary.contains("Finished tasks on this board: 1."))
         XCTAssertTrue(summary.contains("Finished “Finished work” 12 minutes ago."))
         XCTAssertFalse(summary.localizedCaseInsensitiveContains("token"))
         XCTAssertFalse(summary.localizedCaseInsensitiveContains("bridgeurl"))
@@ -153,9 +154,9 @@ final class HumanExperienceTests: XCTestCase {
 
     func testHumanNotificationCopyKeepsFailureTypesDistinct() {
         XCTAssertEqual(NativeHumanCopy.eventLabel("completed"), "Finished")
-        XCTAssertEqual(NativeHumanCopy.eventLabel("gave_up"), "Gave up")
+        XCTAssertEqual(NativeHumanCopy.eventLabel("gave_up"), "Work stopped")
         XCTAssertEqual(NativeHumanCopy.eventLabel("worker_lost"), "Work stopped unexpectedly")
-        XCTAssertEqual(NativeHumanCopy.eventLabel("protocol_violation"), "Unexpected bridge response")
+        XCTAssertEqual(NativeHumanCopy.eventLabel("protocol_violation"), "Unexpected response")
 
         let approval = HermesNotification(
             id: "3",
@@ -166,10 +167,10 @@ final class HumanExperienceTests: XCTestCase {
             message: "review-required: Please check the change.",
             createdAt: "",
             eventType: "blocked")
-        XCTAssertEqual(approval.displayLabel, "Needs your approval")
+        XCTAssertEqual(approval.displayLabel, "Needs your review")
         XCTAssertEqual(
             NativeHumanCopy.notificationMessage(approval),
-            "This task needs your approval: Please check the change.")
+            "This task needs your review: Please check the change.")
         let missingType = HermesNotification(
             id: "4",
             eventId: 4,
@@ -183,8 +184,11 @@ final class HumanExperienceTests: XCTestCase {
         XCTAssertEqual(NativeHumanCopy.assigneeDisplayName("cap"), "Cap")
         XCTAssertEqual(NativeHumanCopy.assigneeDisplayName("strategist"), "Cap")
         XCTAssertEqual(
-            NativeHumanCopy.connectionSummary(.live, environmentName: "Surface"),
-            "You're viewing Surface. Everything's up to date.")
+            NativeHumanCopy.connectionSummary(
+                .live,
+                environmentName: "Surface",
+                eventStreamState: .live),
+            "You're viewing Surface. Live updates are connected.")
         XCTAssertEqual(
             NativeHumanCopy.feedExplanation(.cached),
             "We couldn't load the latest copy. Showing what was saved.")

@@ -1,0 +1,11 @@
+name: example-garden
+version: 1.2.0
+description: Invented pack for planning a pretend vegetable garden.
+author: Example Contributors
+license: MIT
+repository: https://example.invalid/example-garden
+keywords:
+  - gardening
+  - planning
+targets:
+  - example-target

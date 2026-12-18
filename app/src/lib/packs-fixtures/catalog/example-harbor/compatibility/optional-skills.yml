@@ -1,0 +1,3 @@
+pack: example-harbor
+optional:
+  - route-notes

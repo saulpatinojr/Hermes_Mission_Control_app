@@ -1,0 +1,3 @@
+pack: example-garden
+targets:
+  example-target: supported-example

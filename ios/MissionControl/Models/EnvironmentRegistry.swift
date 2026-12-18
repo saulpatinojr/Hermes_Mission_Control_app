@@ -16,11 +16,56 @@ struct EnvironmentEntry: Codable, Identifiable, Equatable {
     /// from the health handshake). Compared against every later health
     /// response; a different id is a mismatch.
     var identity: BridgeIdentity?
+    /// Non-secret metadata for a connection made by scanning or typing
+    /// a one-time code from the computer. Absent → a connection added
+    /// the original way, whose requests are unchanged. The secret the
+    /// computer issued for this device lives only in the Keychain,
+    /// keyed by environment id, exactly like an original token.
+    var pairing: PairedDeviceMetadata? = nil
+
+    /// How requests for this entry prove who they are. Derived from
+    /// the presence of pairing metadata so a paired entry can never
+    /// fall back to the original header.
+    var authKind: BridgeAuthKind {
+        pairing == nil ? .legacy : .paired
+    }
 
     struct VerifiedCapabilities: Codable, Equatable {
         var flags: HermesCapabilities
         var verifiedAt: String
     }
+}
+
+/// Which header carries an entry's Keychain secret. Original
+/// connections keep `X-Bridge-Token` byte for byte; a connection the
+/// computer approved for this device sends `X-Device-Credential` and
+/// never the original header.
+enum BridgeAuthKind: String, Codable, Equatable {
+    case legacy
+    case paired
+
+    var headerField: String {
+        switch self {
+        case .legacy: return "X-Bridge-Token"
+        case .paired: return "X-Device-Credential"
+        }
+    }
+}
+
+/// What the computer approved when this device connected: viewing
+/// only, or changes as well. Raw values are the bridge's own words.
+enum PairedAccessLevel: String, Codable, Equatable {
+    case read
+    case controls
+}
+
+/// The only pairing facts stored beside the Keychain secret. No code,
+/// no claim secret, and no issued secret ever appears here.
+struct PairedDeviceMetadata: Codable, Equatable {
+    var deviceId: String
+    var label: String
+    var scope: PairedAccessLevel
+    var authKind: BridgeAuthKind
 }
 
 /// The versioned on-device registry, mirroring `hermes.environments.v1`.

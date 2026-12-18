@@ -8,6 +8,7 @@ struct SettingsView: View {
     @State private var editorTarget: EditorTarget?
     @State private var pendingRemoval: EnvironmentEntry?
     @State private var isEnableConfirmationPresented = false
+    @State private var isPairingPresented = false
 
     private enum EditorTarget: Identifiable {
         case add
@@ -35,14 +36,17 @@ struct SettingsView: View {
                     }
                 }
 
-                Section("Data source") {
+                NativeLocalFeaturesSection()
+                PushNotificationsSettingsSection()
+
+                Section("Where your agents run") {
                     sourceRow(title: "Demo", subtitle: "Demo data — not your real board", isSelected: state.source == .demo) {
                         state.selectDemo()
                     }
                     ForEach(state.registry.environments) { entry in
                         sourceRow(
                             title: entry.name,
-                            subtitle: entry.bridgeUrl,
+                            subtitle: "Saved agent connection",
                             isSelected: state.source == .environment(id: entry.id)
                         ) {
                             state.selectEnvironment(id: entry.id)
@@ -50,27 +54,34 @@ struct SettingsView: View {
                     }
                 }
 
+                NativeAddonsSection()
+
                 if let entry = state.activeEnvironment {
-                    Section("Controls for \(entry.name)") {
-                        LabeledContent("Bridge URL", value: entry.bridgeUrl)
-                        LabeledContent("Connection", value: state.connection.label)
-                        LabeledContent("Saved token", value: state.hasToken(for: entry.id) ? "Present" : "Missing")
-                        if let identity = state.bridgeIdentity {
-                            LabeledContent("Bridge identity", value: identity.name)
-                            LabeledContent("Saved identity ID", value: identity.id)
+                    Section(entry.pairing?.scope == .read ? "Documents for \(entry.name)" : "Allow changes for \(entry.name)") {
+                        LabeledContent(
+                            "Connection status",
+                            value: NativeStatusPresentation.derive(
+                                connection: state.connection,
+                                eventStream: state.eventStreamState).badgeTitle)
+                        if entry.pairing == nil {
+                            LabeledContent("Access token", value: state.hasToken(for: entry.id) ? "Saved" : "Not saved")
                         } else {
-                            LabeledContent("Bridge identity", value: state.identityState.label)
+                            LabeledContent("Approved by the computer", value: state.hasToken(for: entry.id) ? "Yes" : "No")
                         }
 
-                        prerequisiteRow("Connected right now", passed: state.connection == .live)
+                        prerequisiteRow("Connected to your agents", passed: state.connection == .live)
                         prerequisiteRow(
-                            "Bridge matches the identity saved here",
+                            "Connection matches the identity saved here",
                             passed: entry.identity != nil
                                 && state.identityState == .verified
                                 && state.bridgeIdentity?.id == entry.identity?.id)
-                        prerequisiteRow("Token saved here", passed: state.hasToken(for: entry.id))
+                        prerequisiteRow(
+                            entry.pairing == nil
+                                ? "Access token saved on this device"
+                                : "This device was approved by the computer",
+                            passed: state.hasToken(for: entry.id))
                         if let blocker = state.verificationBlocker {
-                            Text("Can't turn on controls yet: \(blocker)")
+                            Text(entry.pairing?.scope == .read ? "Not ready yet: \(blocker)" : "Changes aren’t allowed yet: \(blocker)")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -88,68 +99,85 @@ struct SettingsView: View {
                                 }
                             } label: {
                                 if state.isVerifyingReads {
-                                    Label("Checking the bridge…", systemImage: "hourglass")
+                                    Label("Checking the connection…", systemImage: "hourglass")
                                 } else {
-                                    Label("Check and turn on controls", systemImage: "checkmark.shield")
+                                    Label(entry.pairing?.scope == .read ? "Check connection and show documents" : "Check connection and allow changes", systemImage: "checkmark.shield")
                                 }
                             }
                             .disabled(state.isVerifyingReads)
                         } else if entry.verifiedCapabilities == nil && state.isVerifyingReads {
-                            Label("Checking the bridge…", systemImage: "hourglass")
+                            Label("Checking the connection…", systemImage: "hourglass")
                         }
 
-                        if let report = state.readVerificationReport, report.environmentID == entry.id {
-                            ForEach(report.results) { result in
-                                HStack(alignment: .top, spacing: 8) {
-                                    Image(systemName: result.outcome.passed
-                                          ? "checkmark.circle.fill"
-                                          : (result.outcome.label == "Failed" ? "xmark.circle.fill" : "minus.circle"))
-                                        .foregroundStyle(probeColor(result.outcome))
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text("\(result.probe.label) · \(result.outcome.label)")
-                                            .font(.subheadline)
-                                        Text(result.outcome.detail)
+                        if let notice = state.bridgeProtocol?.notice {
+                            Label(notice, systemImage: "arrow.triangle.2.circlepath")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+
+                        DisclosureGroup("Details") {
+                            LabeledContent("Connection address", value: entry.bridgeUrl)
+                            if let protocolStatus = state.bridgeProtocol {
+                                LabeledContent("Connection software version", value: protocolStatus.versionLabel)
+                            }
+                            if let identity = state.bridgeIdentity {
+                                LabeledContent("Agent connection identity", value: identity.name)
+                                LabeledContent("Identity ID", value: identity.id)
+                            } else {
+                                LabeledContent("Agent connection identity", value: state.identityState.label)
+                            }
+                            if let report = state.readVerificationReport,
+                               report.environmentID == entry.id {
+                                ForEach(report.results) { result in
+                                    HStack(alignment: .top, spacing: 8) {
+                                        Image(systemName: result.outcome.passed
+                                              ? "checkmark.circle.fill"
+                                              : (result.outcome.label == "Failed" ? "xmark.circle.fill" : "minus.circle"))
+                                            .foregroundStyle(probeColor(result.outcome))
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text("\(result.probe.label) · \(result.outcome.label)")
+                                                .font(.subheadline)
+                                            Text(result.outcome.detail)
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                    }
+                                }
+                                if !report.coreReadsPassed {
+                                    Text("The connection, work board, and agent list must match first.")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                } else {
+                                    if !report.eventsAvailable {
+                                        Text("Couldn't load recent activity, so it will stay off.")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    if !report.outputsAvailable {
+                                        Text("Couldn't load documents, so the document list and previews will stay off.")
                                             .font(.caption)
                                             .foregroundStyle(.secondary)
                                     }
                                 }
                             }
-                            if !report.coreReadsPassed {
-                                Text("We need a matching bridge identity, board, and agent list before turning on controls.")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            } else {
-                                if !report.eventsAvailable {
-                                    Text("We couldn't load recent activity, so it will stay off.")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                                if !report.outputsAvailable {
-                                    Text("We couldn't load the output list, so outputs and previews will stay off.")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
                         }
 
                         if let verified = entry.verifiedCapabilities {
-                            Text(state.identityState == .verified
-                                 ? "Controls are on · checked \(HumanTimeFormatter.label(verified.verifiedAt))"
-                                 : "Controls are off until the bridge matches the identity saved here.")
+                            Text(verifiedSummary(entry, verifiedAt: verified.verifiedAt))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
-                            Button("Go back to view-only", role: .destructive) {
+                            Button(entry.pairing?.scope == .read ? "Turn off documents" : "Return to view-only", role: .destructive) {
                                 state.returnToReadOnly()
                             }
                         } else {
-                            Text("This board is view-only until you turn on controls.")
+                            Text(entry.pairing?.scope == .read ? "The computer approved viewing only. Check the connection to show documents here too, if the computer offers them." : "You can view this work board, but not change it until you allow changes.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
                     }
                 }
 
-                Section("Environments") {
+                Section("Connections") {
                     ForEach(state.registry.environments) { entry in
                         VStack(alignment: .leading, spacing: 3) {
                             HStack {
@@ -164,37 +192,45 @@ struct SettingsView: View {
                                 }
                                 .buttonStyle(.borderless)
                             }
-                            Text(entry.bridgeUrl)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            Text(state.hasToken(for: entry.id) ? "Token saved in Keychain" : "No token saved")
+                            Text(connectionDetail(entry))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                             if let identity = entry.identity {
-                                Text("Bridge identity: \(identity.name)")
+                                Text("Agent connection: \(identity.name)")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             } else {
-                                Text("Bridge identity not recorded yet")
+                                Text("Agent connection identity not saved yet")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
                         }
                     }
                     Button {
+                        isPairingPresented = true
+                    } label: {
+                        Label(PairingFlowModel.title, systemImage: "qrcode.viewfinder")
+                    }
+                    Button {
                         editorTarget = .add
                     } label: {
-                        Label("Add environment", systemImage: "plus")
+                        Label("Add connection", systemImage: "plus")
                     }
                 }
 
                 Section {
-                    Text("New environments start with a view-only board. To turn on controls, check that the bridge matches this environment and can return the board and agent list. Recent activity and outputs turn on only if their checks pass. Editing the URL or token clears these checks.")
+                    Text("New connections start in view-only mode. To allow changes, check that the connection matches the saved identity and can load the work board and agent list. Recent activity and documents appear only when the connection provides them. If you change the connection address or access token, check the connection again before making changes.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
             }
             .navigationTitle("Settings")
+            .task(id: state.source) {
+                await state.loadAddons()
+            }
+            .sheet(isPresented: $isPairingPresented) {
+                PairingFlowView()
+            }
             .sheet(item: $editorTarget) { target in
                 switch target {
                 case .add:
@@ -204,7 +240,7 @@ struct SettingsView: View {
                 }
             }
             .confirmationDialog(
-                "Remove this environment?",
+                "Remove this connection?",
                 isPresented: Binding(
                     get: { pendingRemoval != nil },
                     set: { if !$0 { pendingRemoval = nil } }),
@@ -216,14 +252,16 @@ struct SettingsView: View {
                 }
                 Button("Close", role: .cancel) { pendingRemoval = nil }
             } message: { entry in
-                Text("Its saved token and cached board are deleted. If it is the active source, the app returns to Demo.")
+                Text("Its saved sign-in and saved board are deleted. If it is selected, the app returns to Demo.")
             }
             .confirmationDialog(
-                "Turn on controls for \(state.activeEnvironmentName)?",
+                state.activeEnvironment?.pairing?.scope == .read
+                    ? "Show documents for \(state.activeEnvironmentName)?"
+                    : "Allow changes for \(state.activeEnvironmentName)?",
                 isPresented: $isEnableConfirmationPresented,
                 titleVisibility: .visible
             ) {
-                Button("Turn on controls") {
+                Button(state.activeEnvironment?.pairing?.scope == .read ? "Show documents" : "Allow changes") {
                     state.enableVerifiedCapabilities()
                 }
                 Button("Cancel", role: .cancel) {}
@@ -233,23 +271,55 @@ struct SettingsView: View {
         }
     }
 
+    private func verifiedSummary(_ entry: EnvironmentEntry, verifiedAt: String) -> String {
+        if entry.pairing?.scope == .read {
+            guard state.identityState == .verified else {
+                return "Documents aren’t shown until the connection matches the identity saved here."
+            }
+            return entry.verifiedCapabilities?.flags.outputs.list == true
+                ? "Viewing only, documents included · checked \(HumanTimeFormatter.label(verifiedAt))"
+                : "Viewing only; documents weren’t available when this was checked · checked \(HumanTimeFormatter.label(verifiedAt))"
+        }
+        return state.identityState == .verified
+            ? "Changes are allowed · checked \(HumanTimeFormatter.label(verifiedAt))"
+            : "Changes aren’t allowed until the connection matches the identity saved here."
+    }
+
+    private func connectionDetail(_ entry: EnvironmentEntry) -> String {
+        if let pairing = entry.pairing {
+            return pairing.scope == .read
+                ? "Approved by the computer — viewing only"
+                : "Approved by the computer"
+        }
+        return state.hasToken(for: entry.id) ? "Access token saved" : "No access token saved"
+    }
+
     private var enableConfirmationMessage: String {
         guard let report = state.readVerificationReport else {
-            return "No read checks are available."
+            return "No connection checks are available."
+        }
+        if state.activeEnvironment?.pairing?.scope == .read {
+            let documents = report.outputsAvailable
+                ? "The document list and previews will be available."
+                : "The document list and previews stay off because that check didn't pass."
+            let activity = report.eventsAvailable
+                ? "Recent activity will be available too."
+                : "Recent activity stays off."
+            return "The computer approved viewing only for this device, and that does not change: nothing here can change the board. \(documents) \(activity) The required connection, work board, and agent checks passed."
         }
         var enabled = [
-            "New Request", "Comment", "Hold", "Approve & resume",
-            "Reassign", "Withdraw", "Stop",
+                "Create task", "Add note", "Mark stuck", "Approve and continue",
+            "Change assignee", "Put away", "Stop work",
         ]
         if report.eventsAvailable { enabled.append("recent activity") }
-        if report.outputsAvailable { enabled.append("output list and previews") }
+        if report.outputsAvailable { enabled.append("documents and previews") }
         let reads = report.eventsAvailable
-            ? "You can read the board, agent list, run history, and recent activity."
-            : "You can read the board, agent list, and run history; recent activity stays off."
+            ? "You can view the work board, agent list, work history, and recent activity."
+            : "You can view the work board, agent list, and work history; recent activity stays off."
         let outputs = report.outputsAvailable
-            ? "The output list and previews will be available."
-            : "The output list and previews stay off because that check didn't pass."
-        return "For \(state.activeEnvironmentName), turn on: \(enabled.joined(separator: ", ")). \(reads) \(outputs) The required board, agent, and identity checks passed. We didn't test the buttons by pressing them. This is your choice for a bridge whose identity matches and that follows the supported contract; each action will still ask you first."
+            ? "The document list and previews will be available."
+            : "The document list and previews stay off because that check didn't pass."
+        return "For \(state.activeEnvironmentName), you can allow these actions: \(enabled.joined(separator: ", ")). \(reads) \(outputs) The required connection, work board, and agent checks passed. We didn’t test the buttons by pressing them. This is your choice for an agent connection that matches the saved identity and supports these actions; each action will still ask you first."
     }
 
     private func prerequisiteRow(_ title: String, passed: Bool) -> some View {
@@ -290,7 +360,7 @@ struct SettingsView: View {
     }
 }
 
-/// Add/edit form for one environment. The token field is write-only:
+/// Add/edit form for one connection. The access token field is write-only:
 /// it never displays a saved token. Leaving it blank while editing
 /// keeps the saved token.
 struct EnvironmentEditorView: View {
@@ -303,6 +373,7 @@ struct EnvironmentEditorView: View {
     @State private var bridgeUrl: String
     @State private var token: String = ""
     @State private var errorMessage: String?
+    @State private var errorDetails: String?
 
     init(entry: EnvironmentEntry?) {
         self.entry = entry
@@ -313,30 +384,40 @@ struct EnvironmentEditorView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Environment") {
+                Section("Connection") {
                     TextField("Name", text: $name)
                         .textInputAutocapitalization(.words)
-                    TextField("Bridge URL", text: $bridgeUrl)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .keyboardType(.URL)
+                    if entry?.pairing == nil {
+                        TextField("Connection address", text: $bridgeUrl)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .keyboardType(.URL)
+                    } else {
+                        LabeledContent("Connection address", value: bridgeUrl)
+                        Text("The computer approved this device at this address. To use a different address, remove this connection and connect again.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
-                Section("Bridge token") {
-                    SecureField(entry == nil ? "Token" : "Token (blank keeps the saved token)", text: $token)
+                if entry?.pairing == nil {
+                Section("Access token") {
+                    SecureField(entry == nil ? "Access token" : "Access token (blank keeps the saved one)", text: $token)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-                    Text("Stored in the Keychain on this device only. It is sent as the X-Bridge-Token header and never placed in the URL.")
+                    Text("Saved securely on this device. It is sent only when connecting and is never added to the connection address.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
+                }
                 if let errorMessage {
                     Section {
-                        Text(errorMessage)
-                            .foregroundStyle(.red)
+                        NativeErrorDisclosure(
+                            summary: errorMessage,
+                            details: errorDetails ?? errorMessage)
                     }
                 }
             }
-            .navigationTitle(entry == nil ? "Add environment" : "Edit environment")
+            .navigationTitle(entry == nil ? "Add connection" : "Edit connection")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Close") { dismiss() }
@@ -351,16 +432,19 @@ struct EnvironmentEditorView: View {
     private func save() {
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedName.isEmpty else {
-            errorMessage = "Give the environment a name."
+            errorMessage = "Give this connection a name."
+            errorDetails = errorMessage
             return
         }
         do {
             _ = try normalizeBridgeURL(bridgeUrl)
         } catch let error as BridgeError {
-            errorMessage = "We couldn't save this address: \(error.description)"
+            errorMessage = "Couldn't save the connection address."
+            errorDetails = error.description
             return
         } catch {
-            errorMessage = "We couldn't save this address: \(error.localizedDescription)"
+            errorMessage = "Couldn't save the connection address."
+            errorDetails = error.localizedDescription
             return
         }
         if let entry {

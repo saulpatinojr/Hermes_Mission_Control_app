@@ -45,8 +45,8 @@ enum AgentWorkState: Equatable {
     var label: String {
         switch self {
         case .working: "Working"
-        case .noRunningTask: "No task is running"
-        case .noRunsReported: "No runs yet"
+        case .noRunningTask: "No task is being worked on"
+        case .noRunsReported: "No work sessions reported"
         }
     }
 }
@@ -64,7 +64,30 @@ struct AgentRosterCard: Equatable, Identifiable {
     var runCount: Int?
     var doneCount: Int?
     var failedCount: Int?
+    var reportedState: NativeAgentState?
+    var recentTask: AgentRecentTask?
+    var recentTaskRecord: AgentRecentTaskRecord?
+    var idleSince: String?
     var isDemo: Bool
+
+    var reportedStateLabel: String {
+        reportedState?.label ?? "Status not reported"
+    }
+
+    var recentTaskSummary: String? {
+        switch recentTaskRecord {
+        case .some(.noTask):
+            return "No recent task recorded."
+        case .some(.available):
+            guard let recentTask else { return "Recent task details unavailable." }
+            guard let status = recentTask.status else { return "Recent task status not reported." }
+            return "Most recent task: \(status.label)"
+        case .some(.unavailable):
+            return "Recent task details unavailable."
+        case nil:
+            return nil
+        }
+    }
 
     var activityNote: String? {
         guard !activityNames.isEmpty else { return nil }
@@ -73,6 +96,63 @@ struct AgentRosterCard: Equatable, Identifiable {
             return nil
         }
         return "Activity recorded as \(activityNames.joined(separator: " + "))"
+    }
+}
+
+struct AgentRequestIndex: Equatable {
+    let requests: [HermesRequest]
+    let requestsByCanonicalAssignee: [String: [HermesRequest]]
+    let runningRequestIDs: Set<String>
+    let canonicalAssigneeByRequestID: [String: String]
+    let canonicalAssigneesByPosition: [String]
+
+    init(requests: [HermesRequest]) {
+        self.requests = requests
+        var grouped: [String: [HermesRequest]] = [:]
+        var canonicalByID: [String: String] = [:]
+        var canonicalByPosition: [String] = []
+        var runningIDs = Set<String>()
+        for request in requests {
+            let canonical = AgentRoster.canonicalAssignee(request.assignee)
+            grouped[canonical, default: []].append(request)
+            canonicalByPosition.append(canonical)
+            if canonicalByID[request.id] == nil {
+                canonicalByID[request.id] = canonical
+            }
+            if request.status == .running {
+                runningIDs.insert(request.id)
+            }
+        }
+        requestsByCanonicalAssignee = grouped
+        runningRequestIDs = runningIDs
+        canonicalAssigneeByRequestID = canonicalByID
+        canonicalAssigneesByPosition = canonicalByPosition
+    }
+
+    func canonicalAssignee(for request: HermesRequest) -> String {
+        canonicalAssigneeByRequestID[request.id]
+            ?? AgentRoster.canonicalAssignee(request.assignee)
+    }
+
+    func canonicalAssignee(at position: Int) -> String? {
+        guard canonicalAssigneesByPosition.indices.contains(position) else { return nil }
+        return canonicalAssigneesByPosition[position]
+    }
+
+    func requests(matchingCanonicalAssignee target: String) -> [HermesRequest] {
+        let matchingKeys = requestsByCanonicalAssignee.keys.filter {
+            $0.localizedCaseInsensitiveCompare(target) == .orderedSame
+        }
+        guard !matchingKeys.isEmpty else { return [] }
+        if matchingKeys.count == 1, let exact = requestsByCanonicalAssignee[matchingKeys[0]] {
+            return exact
+        }
+        let matchingKeySet = Set(matchingKeys)
+        return requests.enumerated().compactMap { position, request in
+            guard let assignee = canonicalAssignee(at: position),
+                  matchingKeySet.contains(assignee) else { return nil }
+            return request
+        }
     }
 }
 
@@ -134,6 +214,18 @@ enum AgentRoster {
         requests: [HermesRequest],
         isDemo: Bool
     ) -> [AgentRosterCard] {
+        makeCards(
+            agents: agents,
+            requestIndex: AgentRequestIndex(requests: requests),
+            isDemo: isDemo)
+    }
+
+    static func makeCards(
+        agents: [HermesAgent],
+        requestIndex: AgentRequestIndex,
+        isDemo: Bool
+    ) -> [AgentRosterCard] {
+        let requests = requestIndex.requests
         if isDemo {
             return agents.map { agent in
                 AgentRosterCard(
@@ -149,6 +241,10 @@ enum AgentRoster {
                     runCount: agent.runCount,
                     doneCount: agent.doneCount,
                     failedCount: agent.failedCount,
+                    reportedState: agent.reportedState,
+                    recentTask: agent.recentTask,
+                    recentTaskRecord: agent.recentTaskRecord,
+                    idleSince: agent.idleSince,
                     isDemo: true)
             }
         }
@@ -156,11 +252,15 @@ enum AgentRoster {
         let grouped = Dictionary(grouping: agents) { canonicalName(for: $0) ?? "" }
         var cards = profiles.map { profile -> AgentRosterCard in
             let records = grouped[profile.callsign] ?? []
-            let runningRequest = requests.first {
-                $0.status == .running && canonicalAssignee($0.assignee) == profile.callsign
-            }
+            let reportedState = records.compactMap(\.reportedState).first
+            let recentTaskReport = records.first { $0.recentTaskRecord != nil }
+            let idleSince = records.first {
+                $0.reportedState == .idle && $0.idleSince != nil
+            }?.idleSince
+            let assignedRequests = requestIndex.requests(matchingCanonicalAssignee: profile.callsign)
+            let runningRequest = assignedRequests.first { $0.status == .running }
             let names = Array(Set(records.map(\.name))).sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
-            let hasAssignedTasks = requests.contains { canonicalAssignee($0.assignee) == profile.callsign }
+            let hasAssignedTasks = !assignedRequests.isEmpty
             let hasReportedRuns = records.contains {
                 $0.runCount != nil || $0.doneCount != nil || $0.failedCount != nil
             }
@@ -177,11 +277,17 @@ enum AgentRoster {
                 activityNames: names,
                 workState: state,
                 currentTaskID: runningRequest?.id ?? records.compactMap {
-                    runningTaskID(for: $0, requests: requests, canonical: profile.callsign)
+                    guard let taskID = $0.currentRequestId,
+                          requestIndex.runningRequestIDs.contains(taskID) else { return nil }
+                    return taskID
                 }.first,
                 runCount: sumReported(records.map(\.runCount)),
                 doneCount: sumReported(records.map(\.doneCount)),
                 failedCount: sumReported(records.map(\.failedCount)),
+                reportedState: reportedState,
+                recentTask: recentTaskReport?.recentTask,
+                recentTaskRecord: recentTaskReport?.recentTaskRecord,
+                idleSince: idleSince,
                 isDemo: false)
         }
 
@@ -201,6 +307,10 @@ enum AgentRoster {
                 runCount: agent.runCount,
                 doneCount: agent.doneCount,
                 failedCount: agent.failedCount,
+                reportedState: agent.reportedState,
+                recentTask: agent.recentTask,
+                recentTaskRecord: agent.recentTaskRecord,
+                idleSince: agent.idleSince,
                 isDemo: false)
         })
         return cards

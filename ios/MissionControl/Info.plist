@@ -18,6 +18,10 @@
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIconName</key>
 	<string>AppIcon</string>
+	<key>NSCameraUsageDescription</key>
+	<string>The camera reads the connection code your computer shows, so this phone can connect to it. You can type the code instead.</string>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>UILaunchScreen</key>

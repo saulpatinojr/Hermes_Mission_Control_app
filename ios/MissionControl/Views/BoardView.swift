@@ -9,34 +9,22 @@ struct BoardView: View {
     @State private var writeForm: NativeWriteForm?
     @State private var filters = BoardTaskFilters()
 
-    private var grouped: [(status: HermesRequestStatus, tasks: [HermesRequest])] {
-        HermesRequestStatus.columnOrder.compactMap { status in
-            let tasks = filteredRequests.filter { $0.status == status }
-            return tasks.isEmpty ? nil : (status: status, tasks: tasks)
-        }
-    }
-
-    private var filteredRequests: [HermesRequest] {
-        NativeBoardSearch.filter(state.requests, using: filters)
-    }
-
-    private var shareSummary: String {
+    private func shareSummary(_ model: NativeBoardScreenModel) -> String {
         NativeBoardShareSummary.make(
             environmentName: state.source == .demo ? "Demo data" : state.activeEnvironmentName,
             connection: state.connection,
+            eventStreamState: state.eventStreamState,
             requests: state.requests,
             events: state.boardEvents,
-            eventsAvailable: eventsAreAvailable)
-    }
-
-    private var eventsAreAvailable: Bool {
-        switch state.notificationsFeed.status {
-        case .live, .cached, .demo: true
-        case .offline, .capabilityOff: false
-        }
+            eventsAvailable: model.brief.eventsAvailable,
+            brief: model.brief)
     }
 
     var body: some View {
+        let model = state.boardScreenModel(filters: filters)
+        let status = NativeStatusPresentation.derive(
+            connection: state.connection,
+            eventStream: state.eventStreamState)
         NavigationStack {
             List {
                 Section {
@@ -45,40 +33,46 @@ struct BoardView: View {
                             Text(state.activeEnvironmentName)
                                 .font(.headline)
                             Spacer()
-                            Text(state.connection.label)
+                            Text(status.badgeTitle)
                                 .font(.caption.bold())
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 3)
-                                .background(Capsule().fill(badgeColor.opacity(0.16)))
+                                .background(Capsule().fill(status.badgeTone.color.opacity(0.16)))
                                 .foregroundStyle(Color.primary)
                                 .overlay {
-                                    Capsule().strokeBorder(badgeColor.opacity(0.45), lineWidth: 0.75)
+                                    Capsule().strokeBorder(status.badgeTone.color.opacity(0.45), lineWidth: 0.75)
                                 }
                         }
                         if state.source != .demo {
                             Text(state.identityState.label)
                                 .font(.caption)
                                 .foregroundStyle(state.identityState == .mismatch ? Color.red : Color.secondary)
-                            if let identity = state.bridgeIdentity {
-                                Text("Bridge: \(identity.name)\(identity.role.map { " (\($0))" } ?? "")")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                            DisclosureGroup("Details") {
+                                if let identity = state.bridgeIdentity {
+                                    Text("Agent connection: \(identity.name)")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                    if let role = identity.role {
+                                        Text("Role: \(role)")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                if state.connection == .cached || state.connection == .offline,
+                                   !state.statusDetail.isEmpty {
+                                    Text(state.statusDetail)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .textSelection(.enabled)
+                                }
                             }
                         }
                         Text(NativeHumanCopy.connectionSummary(
                             state.connection,
-                            environmentName: state.activeEnvironmentName))
+                            environmentName: state.activeEnvironmentName,
+                            eventStreamState: state.eventStreamState))
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                        if state.connection == .cached || state.connection == .offline,
-                           !state.statusDetail.isEmpty {
-                            DisclosureGroup("Connection details") {
-                                Text(state.statusDetail)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .textSelection(.enabled)
-                            }
-                        }
                         if state.source == .demo || !state.canWrite(.create) {
                             Text(state.writeReadinessMessage)
                                 .font(.caption)
@@ -87,29 +81,29 @@ struct BoardView: View {
                         NavigationLink {
                             InsightsView()
                         } label: {
-                            Label("Insights", systemImage: "chart.bar")
+                            Label("Overview", systemImage: "chart.bar")
                         }
                     }
                 }
 
                 if state.connection == .live || state.connection == .cached || state.source == .demo {
-                    Section("What needs you · What changed") {
-                        BoardBriefView(eventsAvailable: eventsAreAvailable)
+                    Section("Needs your attention · Recent activity") {
+                        BoardBriefView(brief: model.brief)
                     }
                 }
 
-                Section("Find tasks") {
+                Section("Find work") {
                     HStack(spacing: 10) {
                         filterMenu(title: filters.team.label, systemImage: "person.2") {
-                            Button("All teams") { filters.team = .all }
+                            Button("All groups") { filters.team = .all }
                             Button("X-Men") { filters.team = .xMen }
                             Button("Avengers") { filters.team = .avengers }
                             Button("Other") { filters.team = .other }
                         }
                         filterMenu(
-                            title: filters.status?.label ?? "All statuses",
+                            title: filters.status?.label ?? "Any status",
                             systemImage: "line.3.horizontal.decrease") {
-                                Button("All statuses") { filters.status = nil }
+                                Button("Any status") { filters.status = nil }
                                 ForEach(HermesRequestStatus.columnOrder, id: \.self) { status in
                                     Button(status.label) { filters.status = status }
                                 }
@@ -117,10 +111,10 @@ struct BoardView: View {
                     }
                     HStack(spacing: 10) {
                         filterMenu(
-                            title: filters.assignee.map(agentLabel) ?? "All agents",
+                            title: filters.assignee.map { agentLabel($0, options: model.agentOptions) } ?? "All agents",
                             systemImage: "person.crop.circle") {
                                 Button("All agents") { filters.assignee = nil }
-                                ForEach(NativeBoardSearch.agentOptions(state.requests)) { option in
+                                ForEach(model.agentOptions) { option in
                                     Button(option.label) { filters.assignee = option.id }
                                 }
                             }
@@ -131,19 +125,19 @@ struct BoardView: View {
                     }
                 }
 
-                if filteredRequests.isEmpty {
+                if model.filteredRequests.isEmpty {
                     Section {
                         Text(filters.hasFilters
                              ? "Nothing matches that yet."
                              : (state.connection == .offline
-                                ? "We couldn't reach the bridge, and there isn't a saved board to show."
-                                : "This board is empty."))
+                                 ? "Couldn't reach your agents. No saved work board is available."
+                                 : "This work board is empty."))
                             .font(.callout)
                             .foregroundStyle(.secondary)
                     }
                 }
 
-                ForEach(grouped, id: \.status) { group in
+                ForEach(model.groups) { group in
                     Section("\(group.status.label) · \(group.tasks.count)") {
                         ForEach(group.tasks) { task in
                             NavigationLink(destination: RequestDetailView(task: task)) {
@@ -153,9 +147,9 @@ struct BoardView: View {
                                     HStack(spacing: 8) {
                                         Text(NativeHumanCopy.assigneeDisplayName(task.assignee))
                                         if task.tenant != "default" {
-                                            Text(task.tenant)
+                                            Text("Workspace: \(task.tenant)")
                                         }
-                                        Text("Created \(HumanTimeFormatter.label(task.createdAt))")
+                                        Text("Added \(HumanTimeFormatter.label(task.createdAt))")
                                     }
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
@@ -171,14 +165,14 @@ struct BoardView: View {
                     }
                 }
             }
-            .navigationTitle("Mission Control")
-            .searchable(text: $filters.query, prompt: "Search tasks, people or agent packs")
+            .navigationTitle("Work board")
+            .searchable(text: $filters.query, prompt: "Search tasks, people, or agents")
             .refreshable {
                 await state.refresh()
             }
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    ShareLink(item: shareSummary) {
+                    ShareLink(item: shareSummary(model)) {
                         Image(systemName: "square.and.arrow.up")
                     }
                     .accessibilityLabel("Share board status")
@@ -192,7 +186,7 @@ struct BoardView: View {
                             environmentID: environment.id,
                             environmentName: environment.name)
                     } label: {
-                        Label("New Request", systemImage: "plus")
+                        Label("Create task", systemImage: "plus")
                             .labelStyle(.iconOnly)
                     }
                     .disabled(!state.canWrite(.create))
@@ -212,12 +206,8 @@ struct BoardView: View {
         }
     }
 
-    private var badgeColor: Color {
-        state.connection.semanticTint
-    }
-
-    private func agentLabel(_ id: String) -> String {
-        NativeBoardSearch.agentOptions(state.requests).first { $0.id == id }?.label ?? id.capitalized
+    private func agentLabel(_ id: String, options: [BoardAgentFilterOption]) -> String {
+        options.first { $0.id == id }?.label ?? id.capitalized
     }
 
     private func filterMenu<Content: View>(
@@ -234,15 +224,7 @@ struct BoardView: View {
 }
 
 private struct BoardBriefView: View {
-    @EnvironmentObject private var state: AppState
-    let eventsAvailable: Bool
-
-    private var brief: NativeBoardBrief {
-        NativeBoardBrief.derive(
-            requests: state.requests,
-            events: state.boardEvents,
-            eventsAvailable: eventsAvailable)
-    }
+    let brief: NativeBoardBrief
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -258,8 +240,8 @@ private struct BoardBriefView: View {
                     Text("\(NativeHumanCopy.assigneeDisplayName(task.assignee)) is working on “\(task.title)”.")
                         .font(.subheadline)
                 }
-                if !eventsAvailable && brief.needsAttentionCount == 0 && brief.runningTasks.isEmpty {
-                    Text("No blocked, review, or running tasks are on this board. Recent changes aren't available.")
+                if !brief.eventsAvailable && brief.needsAttentionCount == 0 && brief.runningTasks.isEmpty {
+                    Text("No tasks are stuck, waiting for review, or working right now. Recent activity isn’t available.")
                         .font(.subheadline)
                 }
             }
@@ -267,12 +249,12 @@ private struct BoardBriefView: View {
             if brief.eventsAvailable {
                 if brief.recentActivity.isEmpty {
                     if !brief.isAllQuiet {
-                        Text("No noteworthy changes appear in the loaded activity.")
+                        Text("No recent changes are available.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                 } else {
-                    Text("What changed · latest \(brief.loadedEventCount) events loaded")
+                    Text("Recent activity · \(brief.loadedEventCount) updates available")
                         .font(.caption.bold())
                         .foregroundStyle(.secondary)
                     ForEach(brief.recentActivity) { item in

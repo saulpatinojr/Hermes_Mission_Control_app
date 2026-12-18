@@ -1,3 +1,4 @@
+import type { BridgeProtocolStatus } from './bridge-protocol';
 export type HermesRequestStatus =
   | 'triage'
   | 'todo'
@@ -25,7 +26,8 @@ export type HermesAttachment = {
 export type HermesRun = {
   id: string;
   requestId: string;
-  status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'unknown';
+  status:
+    'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'unknown';
   profile?: string;
   startedAt: string;
   finishedAt: string | null;
@@ -52,6 +54,9 @@ export type HermesAgent = {
   description: string;
   availability: 'available' | 'busy' | 'offline';
   currentRequestId: string | null;
+  agentState?: 'working' | 'blocked' | 'idle';
+  recentTask?: { id: string; status: HermesRequestStatus | null } | null;
+  idleSince?: string | null;
   runCount?: number;
   doneCount?: number;
   failedCount?: number;
@@ -160,8 +165,13 @@ export type HermesCapabilities = {
   };
 };
 
-export type HermesEnvironmentIdentity = { id: string; name: string; role?: string };
-export type HermesEnvironmentIdentityState = 'verified' | 'mismatch' | 'unverified';
+export type HermesEnvironmentIdentity = {
+  id: string;
+  name: string;
+  role?: string;
+};
+export type HermesEnvironmentIdentityState =
+  'verified' | 'mismatch' | 'unverified';
 
 export type HermesEnvironment = {
   deployment: string;
@@ -181,6 +191,11 @@ export type HermesHealth = {
   checkedAt: string;
   detail: string;
   simulated: boolean;
+  /**
+   * How the connection's contract version compares with the one this app was
+   * built for. Absent for sample data and when the last check got no answer.
+   */
+  protocol?: BridgeProtocolStatus;
 };
 
 export interface HermesAdapter {
@@ -194,11 +209,17 @@ export interface HermesAdapter {
   getTaskDetail(id: string): Promise<HermesTaskDetail | null>;
   listAgents(): Promise<HermesAgent[]>;
   listRuns(requestId: string): Promise<HermesRun[]>;
-  listTaskEvents(requestId: string, options?: HermesTaskEventOptions): Promise<HermesTaskEventPage>;
+  listTaskEvents(
+    requestId: string,
+    options?: HermesTaskEventOptions,
+  ): Promise<HermesTaskEventPage>;
   listTaskComments(requestId: string): Promise<HermesComment[]>;
   listOutputs(): Promise<HermesOutput[]>;
   getPushPublicKey(): Promise<string | null>;
-  subscribePush(subscription: { endpoint: string; keys: { p256dh: string; auth: string } }): Promise<void>;
+  subscribePush(subscription: {
+    endpoint: string;
+    keys: { p256dh: string; auth: string };
+  }): Promise<void>;
   unsubscribePush(endpoint: string): Promise<void>;
 }
 

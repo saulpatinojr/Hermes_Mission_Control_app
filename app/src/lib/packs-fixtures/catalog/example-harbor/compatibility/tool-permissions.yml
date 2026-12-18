@@ -1,0 +1,8 @@
+version: 1
+agents:
+  harbor-guide:
+    intent: read-only-example
+  tide-watcher:
+    intent: read-only-example
+  dock-keeper:
+    intent: read-only-example

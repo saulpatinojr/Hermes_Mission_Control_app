@@ -13,13 +13,13 @@ enum NativeWriteAction: CaseIterable {
 
     var label: String {
         switch self {
-        case .create: return "New Request"
-        case .comment: return "Comment"
-        case .hold: return "Hold"
-        case .approveAndResume: return "Approve & resume"
-        case .reassign: return "Reassign"
-        case .withdraw: return "Withdraw"
-        case .stop: return "Stop"
+        case .create: return "Create task"
+        case .comment: return "Add note"
+        case .hold: return "Mark stuck"
+        case .approveAndResume: return "Approve and continue"
+        case .reassign: return "Change assignee"
+        case .withdraw: return "Put away"
+        case .stop: return "Stop work"
         }
     }
 }
@@ -141,6 +141,36 @@ struct HermesCapabilities: Codable, Equatable {
             result.outputs.list = false
             result.outputs.preview = false
             result.push.subscribe = false
+        }
+        return result
+    }
+
+    /// Narrows an environment's capabilities to what the computer
+    /// approved for this device. An original connection (no level) is
+    /// unchanged. Notifications stay off for an approved device
+    /// because the bridge's notification routes accept only original
+    /// connections. Viewing-only removes every change, whatever any
+    /// verified set says; approval for changes grants nothing by
+    /// itself, so the existing per-environment checking and explicit
+    /// enablement still decide what turns on.
+    static func applyingPairedAccess(
+        _ level: PairedAccessLevel?,
+        to capabilities: HermesCapabilities
+    ) -> HermesCapabilities {
+        guard let level else { return capabilities }
+        var result = capabilities
+        result.push.subscribe = false
+        if level == .read {
+            result.requests.create = false
+            result.requests.comment = false
+            result.requests.reassign = false
+            result.requests.block = false
+            result.requests.unblock = false
+            result.requests.complete = false
+            result.requests.archive = false
+            result.execution.cancel = false
+            result.execution.stop = false
+            result.outputs.approve = false
         }
         return result
     }

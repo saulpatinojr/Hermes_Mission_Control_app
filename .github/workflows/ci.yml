@@ -11,27 +11,39 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test-and-build:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
-
-      - name: Set up pnpm
-        uses: pnpm/action-setup@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          version: 10.26.1
+          persist-credentials: false
+
+      # The pnpm version comes from "packageManager" in package.json.
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 20
+          node-version-file: .node-version
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Lint the app
+        run: pnpm lint
+
+      - name: Check formatting
+        run: pnpm format:check
 
       - name: Run app tests
         run: pnpm test
@@ -44,3 +56,34 @@ jobs:
         env:
           PORT: "21320"
           BASE_PATH: /
+
+  bridge-fixture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run bridge fixture contract probe
+        working-directory: bridge
+        run: python3 run_fixture_probe.py
+
+      - name: Run event spine probe when present
+        working-directory: bridge
+        run: |
+          if [ -f spine_probe.py ]; then
+            python3 spine_probe.py
+          else
+            echo "spine_probe.py not in this revision; skipping"
+          fi
+
+      - name: Run Argon Phase 1/2 bridge probe when present
+        working-directory: bridge
+        run: |
+          if [ -f argon12_probe.py ]; then
+            python3 argon12_probe.py
+          else
+            echo "argon12_probe.py not in this revision; skipping"
+          fi
