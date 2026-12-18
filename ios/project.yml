@@ -11,6 +11,14 @@ settings:
     MARKETING_VERSION: "0.1.0"
     CURRENT_PROJECT_VERSION: "1"
     DEVELOPMENT_TEAM: "Z25PQY5FWY"
+    # Each app embeds a notification service extension with its own bundle
+    # ID, so each needs its own provisioning profile. The release job names
+    # them on the xcodebuild command line; everywhere else both are empty and
+    # signing is automatic (or off, in the simulator jobs). A profile passed
+    # directly as PROVISIONING_PROFILE_SPECIFIER on the command line would
+    # apply to every target and fail on the extension.
+    RELEASE_PROFILE_APP: ""
+    RELEASE_PROFILE_EXTENSION: ""
 targets:
   MissionControl:
     type: application
@@ -31,6 +39,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.hybridcloudworks.missioncontrol
         PRODUCT_NAME: MissionControl
+        PROVISIONING_PROFILE_SPECIFIER: $(RELEASE_PROFILE_APP)
         INFOPLIST_FILE: MissionControl/Info.plist
         GENERATE_INFOPLIST_FILE: NO
         TARGETED_DEVICE_FAMILY: "1,2"
@@ -60,6 +69,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.hybridcloudworks.missioncontrol.vision
         PRODUCT_NAME: MissionControlVision
+        PROVISIONING_PROFILE_SPECIFIER: $(RELEASE_PROFILE_APP)
         INFOPLIST_FILE: MissionControl/Info-visionOS.plist
         GENERATE_INFOPLIST_FILE: NO
         TARGETED_DEVICE_FAMILY: "7"
@@ -84,6 +94,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.hybridcloudworks.missioncontrol.notificationservice
         PRODUCT_NAME: MissionControlNotificationService
+        PROVISIONING_PROFILE_SPECIFIER: $(RELEASE_PROFILE_EXTENSION)
         INFOPLIST_FILE: MissionControl/NotificationService/Info.plist
         GENERATE_INFOPLIST_FILE: NO
         APPLICATION_EXTENSION_API_ONLY: YES
@@ -101,6 +112,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.hybridcloudworks.missioncontrol.vision.notificationservice
         PRODUCT_NAME: MissionControlVisionNotificationService
+        PROVISIONING_PROFILE_SPECIFIER: $(RELEASE_PROFILE_EXTENSION)
         INFOPLIST_FILE: MissionControl/NotificationService/Info.plist
         GENERATE_INFOPLIST_FILE: NO
         APPLICATION_EXTENSION_API_ONLY: YES

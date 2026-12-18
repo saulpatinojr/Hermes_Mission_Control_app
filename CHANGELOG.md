@@ -41,6 +41,7 @@ once, merge one before rebasing the next.
 
 ### Fixed
 
+- iOS release: the archive step gave the app's provisioning profile to every target, so it failed on the embedded notification service extension (first seen on the first tagged release, `ios-v0.1.0-1`). Each target now takes its own profile, and the release job prints each installed profile's name, app ID, push entitlement and expiry.
 - Web app display, found by walking every screen in a browser: the sidebar name no longer wraps mid-phrase; a task card inside an agent group on the Work board is drawn as one card; opening a screen from a link starts at the top instead of keeping the previous scroll position (Back and Forward still return to where you were); the Demo banner is opaque so text no longer shows through it.
 - Git now ignores worktree folders at the repository root (`/*-worktree/`, `/.worktrees/`). In the Replit workspace an untracked worktree was being committed as a bare submodule link by the workspace's automatic commits.
 - `pnpm format:check` no longer fails in the Replit workspace: Prettier now ignores the workspace's local agent folders and git worktrees, which hold older copies of the repository. Its tool caches (`.cache/`, `.config/`) are ignored as well.
