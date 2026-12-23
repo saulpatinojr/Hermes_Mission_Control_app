@@ -37,6 +37,13 @@ updates:
     open-pull-requests-limit: 5
     labels:
       - "dependencies"
+    # One weekly pull request for the small updates: they all edit the same
+    # lockfile, so separate ones put each other in conflict.
+    groups:
+      npm-minor-patch:
+        update-types:
+          - "minor"
+          - "patch"
     ignore:
       # The workspace pins React to one exact version (pnpm-workspace.yaml), and
       # react and react-dom must match, so move both together, by hand. This
