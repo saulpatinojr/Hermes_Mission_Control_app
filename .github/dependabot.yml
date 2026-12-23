@@ -38,6 +38,9 @@ updates:
     labels:
       - "dependencies"
     ignore:
+      # plugin-react 6 works only with Vite 8. Move both together, by hand.
+      - dependency-name: "@vitejs/plugin-react"
+        update-types: ["version-update:semver-major"]
       # Version 4 renamed the components this package exports (PanelGroup,
       # PanelResizeHandle). The only code using them is the stock
       # ui/resizable.tsx, which nothing in the app imports, so the migration

@@ -6,6 +6,21 @@ work. Every request, agent, execution, and output is visible and manageable
 from one interface. Development happens in Replit; this repository is the
 source of truth.
 
+## Status
+
+Updated from `docs/delivery/status.md`, which holds the detail and the evidence.
+
+| Part | State |
+|---|---|
+| Read-only board in the web app | Working; accepted by the owner on December 8, 2026 |
+| Controls (create, comment, hold, assign, archive, stop) | Built and tested; not yet checked by the owner in the app |
+| Outputs and notifications | Built and tested; not yet checked on a device |
+| More than one Hermes environment | Built and tested; needs a second real environment |
+| iPhone, iPad and Vision Pro apps | Released to TestFlight; checked on iPhone only |
+| Pixel Office view | Built; not yet checked on a device |
+
+A demo mode with clearly labelled sample data works without any connection.
+
 ## Getting started
 
 - The app is built in Replit (workspace: Hermes Mission Control) and published
@@ -57,5 +72,6 @@ This repository was created from the organisation's template repository. It carr
   `.qlty/qlty.toml` (Qlty), `.yamllint.yaml`, `.markdownlint.yaml`
 - `.editorconfig`, `.gitattributes`, `.gitignore`, `docs/adr/`
 
-Setup that no file can carry is listed in `docs/TEMPLATE.md`; delete that file
-once the checklist there is done.
+Setup that no file can carry (the Qlty and GitGuardian apps, the CodeQL and
+ruleset settings) is listed in `docs/TEMPLATE.md`. Delete that file once each
+item there has been checked in the browser.
