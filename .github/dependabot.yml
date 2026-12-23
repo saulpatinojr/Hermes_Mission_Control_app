@@ -38,6 +38,14 @@ updates:
     labels:
       - "dependencies"
     ignore:
+      # The workspace pins React to one exact version (pnpm-workspace.yaml). react and react-dom must match, so move both
+      # together, by hand.
+      - dependency-name: "react"
+      - dependency-name: "react-dom"
+      # pnpm-workspace.yaml holds every copy of js-yaml at one 4.x version, so a
+      # jump to 5 here would show green and change nothing.
+      - dependency-name: "js-yaml"
+        update-types: ["version-update:semver-major"]
       # plugin-react 6 works only with Vite 8. Move both together, by hand.
       - dependency-name: "@vitejs/plugin-react"
         update-types: ["version-update:semver-major"]
