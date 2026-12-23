@@ -11,6 +11,10 @@ once, merge one before rebasing the next.
 
 ## [Unreleased]
 
+### Changed
+
+- The README has a status table, and `replit.md` says correctly what `docs/TEMPLATE.md` is: a setup checklist, not a document template.
+
 ### Added
 
 - `bridge/deploy-bridge.ps1`: one command on the host that checks the four bridge files and the `hermes` executable, backs up, copies, verifies, runs the doctor, and optionally restarts the bridge and replaces the shared token. `run-bridge.ps1` now runs the `bridge.py` beside it instead of a fixed path.

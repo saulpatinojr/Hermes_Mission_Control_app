@@ -40,7 +40,7 @@ not drift from it.
 - `docs/` — governing documents: `hermes-universal-architecture.md` and `hermes-technical-discovery.md` govern the build; `docs/discovery-report.md` records verified findings; decisions live in `docs/adr/`; delivery evidence in `docs/delivery/`.
 - `overlays/` — repo-template overlays (node-typescript, python, terraform-ansible) inherited from the template repo. **Keep, unused by the app** — retained as scaffolding reference (S1-08 decision, 2026-12-08).
 - `scripts/` — repo initialization scripts plus `post-merge.sh`, which `.replit` wires as the post-merge hook. **Keep, in use.**
-- `docs/TEMPLATE.md` — the document template for `docs/`. **Keep.**
+- `docs/TEMPLATE.md` — the setup checklist from the template repository. **Delete once its browser steps have been checked.**
 
 ## Architecture decisions
 
