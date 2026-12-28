@@ -35,6 +35,25 @@ final class EventStreamTests: XCTestCase {
         XCTAssertEqual(frames, [SSEFrame(id: nil, event: nil, data: "café", retryMilliseconds: nil)])
     }
 
+    func testParserCountsBridgeHeartbeatCommentsWithoutEmittingFrames() {
+        var parser = SSEParser()
+        let frames = parser.append(": heartbeat 10\n\n: heartbeat 11\r\n\r\n: keepalive\n\ndata: café\n\n")
+
+        XCTAssertEqual(frames, [SSEFrame(id: nil, event: nil, data: "café", retryMilliseconds: nil)])
+        XCTAssertEqual(parser.heartbeatCommentCount, 2)
+    }
+
+    func testParserCountsHeartbeatCommentsFedByteByByte() {
+        var parser = SSEParser()
+        var frames: [SSEFrame] = []
+        for byte in Data(": heartbeat 42\n\n".utf8) {
+            frames.append(contentsOf: parser.append(Data([byte])))
+        }
+
+        XCTAssertTrue(frames.isEmpty)
+        XCTAssertEqual(parser.heartbeatCommentCount, 1)
+    }
+
     func testParserWaitsForBlankLineAndIgnoresGarbage() {
         var parser = SSEParser()
         XCTAssertTrue(parser.append("data: first\n").isEmpty)
