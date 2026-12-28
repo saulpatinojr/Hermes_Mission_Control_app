@@ -169,8 +169,8 @@ importers:
   .:
     dependencies:
       '@replit/connectors-sdk':
-        specifier: ^0.7.0
-        version: 0.7.0
+        specifier: ^0.9.0
+        version: 0.9.0
     devDependencies:
       prettier:
         specifier: ^3.10.3
@@ -1840,8 +1840,8 @@ packages:
       react-dom:
         optional: true
 
-  '@replit/connectors-sdk@0.7.0':
-    resolution: {integrity: sha512-8AXbiKo5b+0k/x/WjD5O5YIgTGYHx484bydTKLWXDLq6LW3sg0Aq1ClSjp3Mlc91NDpun47TDgIYgFIOKcj0EA==}
+  '@replit/connectors-sdk@0.9.0':
+    resolution: {integrity: sha512-8uc40rb2NGUGOJiMcqztoeO8NPqfM1r5heMpxy8zWw46z66vYZGOzelD63sGHbniaGWnAwkQ5Q1SADRYPZa9Cg==}
 
   '@replit/vite-plugin-cartographer@0.6.1':
     resolution: {integrity: sha512-t1TBE22lctrkKBB60b8K6D0BA4teO/mw9++VMEyRw2ASNZZ0Nbgmjw+ftybrl1H66mg3tSNsx204QbbeAjMsfA==}
@@ -4888,7 +4888,7 @@ snapshots:
       react: 19.1.0
       react-dom: 19.1.0(react@19.1.0)
 
-  '@replit/connectors-sdk@0.7.0': {}
+  '@replit/connectors-sdk@0.9.0': {}
 
   '@replit/vite-plugin-cartographer@0.6.1':
     dependencies:
