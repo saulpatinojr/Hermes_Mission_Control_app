@@ -11,7 +11,6 @@ struct LivingOfficeView: View {
     @State private var isListMode = false
     @State private var standbyExpanded = false
     @State private var focusedOccupantID: String?
-    @State private var floorViewportState = LivingOfficeFloorViewportState()
 
     private var hasBoardSnapshot: Bool {
         state.source == .demo || state.fetchedAt != nil || !state.requests.isEmpty
@@ -81,7 +80,6 @@ struct LivingOfficeView: View {
             .task { await loadOfficeFeeds() }
             .onChange(of: state.source) { _, _ in
                 focusedOccupantID = nil
-                floorViewportState.reset()
                 Task { await loadOfficeFeeds() }
             }
             .onChange(of: state.capabilities.execution.events) { _, _ in
@@ -248,17 +246,10 @@ struct LivingOfficeView: View {
     }
 
     private func floorCanvas(model: NativeOfficeScreenModel) -> some View {
-        LivingOfficeFloorViewport(viewportState: floorViewportState) {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Text("Office view")
-                        .font(.title3.bold())
-                    Spacer()
-                    Button("Reset view") { floorViewportState.reset() }
-                        .font(.caption)
-                }
-                officeSections(model: model)
-            }
+        LivingOfficeFloorPanel {
+            Text("Office view")
+                .font(.title3.bold())
+            officeSections(model: model)
         }
     }
 
@@ -509,19 +500,11 @@ struct LivingOfficeView: View {
     }
 }
 
-private struct LivingOfficeFloorViewport<Content: View>: View {
+/// The office floor's background panel. It stays where it is: the page around
+/// it is the only thing that scrolls, so it must not take drags or pinches.
+private struct LivingOfficeFloorPanel<Content: View>: View {
     @Environment(\.colorScheme) private var colorScheme
-    @ObservedObject var viewportState: LivingOfficeFloorViewportState
-
-    let content: Content
-
-    init(
-        viewportState: LivingOfficeFloorViewportState,
-        @ViewBuilder content: () -> Content
-    ) {
-        self.viewportState = viewportState
-        self.content = content()
-    }
+    @ViewBuilder let content: Content
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -538,54 +521,6 @@ private struct LivingOfficeFloorViewport<Content: View>: View {
             RoundedRectangle(cornerRadius: 20)
                 .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
         }
-        .scaleEffect(viewportState.scale)
-        .offset(viewportState.offset)
-        .gesture(panGesture)
-        .simultaneousGesture(zoomGesture)
-        .simultaneousGesture(
-            TapGesture(count: 2).onEnded {
-                viewportState.reset()
-            })
-        .accessibilityHint("Drag to move the floor, pinch to zoom, or double-tap to reset.")
-    }
-
-    private var panGesture: some Gesture {
-        DragGesture(minimumDistance: 8)
-            .onChanged { value in
-                viewportState.offset = CGSize(
-                    width: viewportState.offsetBase.width + value.translation.width,
-                    height: viewportState.offsetBase.height + value.translation.height)
-            }
-            .onEnded { _ in
-                viewportState.offsetBase = viewportState.offset
-            }
-    }
-
-    private var zoomGesture: some Gesture {
-        MagnifyGesture()
-            .onChanged { value in
-                viewportState.scale = min(
-                    1.8,
-                    max(0.72, viewportState.scaleBase * value.magnification))
-            }
-            .onEnded { _ in
-                viewportState.scaleBase = viewportState.scale
-            }
-    }
-
-}
-
-private final class LivingOfficeFloorViewportState: ObservableObject {
-    @Published var scale: CGFloat = 1
-    @Published var scaleBase: CGFloat = 1
-    @Published var offset = CGSize.zero
-    @Published var offsetBase = CGSize.zero
-
-    func reset() {
-        scale = 1
-        scaleBase = 1
-        offset = .zero
-        offsetBase = .zero
     }
 }
 

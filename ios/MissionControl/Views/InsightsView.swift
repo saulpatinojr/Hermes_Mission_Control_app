@@ -40,21 +40,9 @@ struct InsightsView: View {
     var body: some View {
         List {
             Section("Current board") {
-                HStack {
-                    Text("Work board")
-                    Spacer()
-                    FeedStatusView(feed: boardFeed)
-                }
-                HStack {
-                    Text("Agents")
-                    Spacer()
-                    FeedStatusView(feed: state.agentsFeed)
-                }
-                HStack {
-                    Text("Recent activity")
-                    Spacer()
-                    FeedStatusView(feed: state.notificationsFeed)
-                }
+                FeedStatusRow(name: "Work board", feed: boardFeed)
+                FeedStatusRow(name: "Agents", feed: state.agentsFeed)
+                FeedStatusRow(name: "Recent activity", feed: state.notificationsFeed)
                 Text("This includes only information currently loaded from the selected connection.")
                     .font(.caption)
                     .foregroundStyle(.secondary)

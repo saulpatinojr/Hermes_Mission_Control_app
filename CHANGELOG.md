@@ -45,6 +45,8 @@ once, merge one before rebasing the next.
 
 ### Fixed
 
+- iOS app: the Office floor no longer moves under a drag, pinch or double-tap, so a swipe that starts on it scrolls the page. The "Reset view" button is gone because there is nothing left to reset.
+- iOS app: in Overview's "Current board" section, each feed's status sits beside its name and its message starts under the name, so the three rows line up.
 - `bridge/deploy-bridge.ps1`, from its first run on the host: the compile check no longer fails falsely under Windows PowerShell 5.1; the script finds its own folder when started with a relative path; `-Restart` finds a task that starts the bridge through a launcher, and `-TaskName` names the task outright.
 - iOS release: the archive step gave the app's provisioning profile to every target, so it failed on the embedded notification service extension (first seen on the first tagged release, `ios-v0.1.0-1`). Each target now takes its own profile, and the release job prints each installed profile's name, app ID, push entitlement and expiry.
 - Web app display, found by walking every screen in a browser: the sidebar name no longer wraps mid-phrase; a task card inside an agent group on the Work board is drawn as one card; opening a screen from a link starts at the top instead of keeping the previous scroll position (Back and Forward still return to where you were); the Demo banner is opaque so text no longer shows through it.

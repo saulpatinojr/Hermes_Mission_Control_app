@@ -282,6 +282,51 @@ struct FeedStatusView: View {
     }
 }
 
+/// A named feed in a list: its name and status share the first line, and the
+/// message under them starts at the name's edge, whatever its length. Rows
+/// stacked in one section therefore line up.
+struct FeedStatusRow: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    let name: String
+    let feed: NativeFeedState
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            if dynamicTypeSize.isAccessibilitySize {
+                nameText
+                statusText
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    nameText
+                    Spacer(minLength: 0)
+                    statusText
+                }
+            }
+            Text(NativeHumanCopy.feedExplanation(feed.status))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if let fetchedAt = feed.fetchedAt {
+                Text("Checked \(HumanTimeFormatter.label(fetchedAt))")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var nameText: some View {
+        Text(name)
+    }
+
+    private var statusText: some View {
+        Text(NativeHumanCopy.feedStatusLabel(feed.status))
+            .font(.caption.bold())
+            .foregroundStyle(feed.status.semanticTint)
+    }
+}
+
 private extension HermesOutputKind {
     var label: String {
         switch self {
