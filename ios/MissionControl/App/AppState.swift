@@ -2460,6 +2460,7 @@ final class AppState: ObservableObject {
         }
 
         var parser = SSEParser()
+        var heartbeatCommentCountAtHello: Int?
         streamHelloReceived = false
         streamActivityReceived = false
         streamResyncRequested = false
@@ -2504,6 +2505,29 @@ final class AppState: ObservableObject {
                         _ = flushPendingStreamBatch(configuration: configuration, generation: generation)
                         response.cancel()
                         return .resync
+                    }
+                }
+                // The bridge proves an idle stream is alive with
+                // heartbeat comments, which never become frames or
+                // messages. Once the hello has been accepted, the next
+                // heartbeat is the activity that marks the stream live;
+                // without this, a quiet board sits at reconnecting
+                // forever on a healthy stream.
+                if streamHelloReceived {
+                    if let heartbeatCommentCountAtHello {
+                        if parser.heartbeatCommentCount > heartbeatCommentCountAtHello,
+                           !streamActivityReceived {
+                            streamActivityReceived = true
+                            if EventStreamSupervisor.streamIsLive(
+                                helloReceived: streamHelloReceived,
+                                activityReceived: streamActivityReceived) {
+                                markEventStreamLive(
+                                    configuration: configuration,
+                                    generation: generation)
+                            }
+                        }
+                    } else {
+                        heartbeatCommentCountAtHello = parser.heartbeatCommentCount
                     }
                 }
                 if streamResyncRequested {

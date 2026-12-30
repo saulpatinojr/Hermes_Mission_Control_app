@@ -81,6 +81,11 @@ struct SSEParser {
     private var lastEventID: String?
     private var firstLine = true
     private(set) var retryIntervalMilliseconds: Int?
+    /// Bridge keepalives arrive as SSE comments (": heartbeat 3974") and
+    /// never become frames. They are counted so the stream's owner can
+    /// treat a post-hello heartbeat as proof the stream is alive on a
+    /// board where nothing is changing.
+    private(set) var heartbeatCommentCount: Int = 0
 
     mutating func append(_ text: String) -> [SSEFrame] {
         append(Data(text.utf8))
@@ -113,6 +118,11 @@ struct SSEParser {
         return frames
     }
 
+    private static func isHeartbeatComment(_ line: String) -> Bool {
+        let content = line.dropFirst().trimmingCharacters(in: .whitespaces)
+        return content == "heartbeat" || content.hasPrefix("heartbeat ")
+    }
+
     private mutating func consume(_ rawLine: String, frames: inout [SSEFrame]) {
         var line = rawLine
         if firstLine {
@@ -134,7 +144,12 @@ struct SSEParser {
             eventName = nil
             return
         }
-        guard !line.hasPrefix(":") else { return }
+        guard !line.hasPrefix(":") else {
+            if Self.isHeartbeatComment(line) {
+                heartbeatCommentCount += 1
+            }
+            return
+        }
 
         let field: String
         var value: String
