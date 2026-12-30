@@ -56,7 +56,7 @@ extension EventStreamState {
         case .off: return .clear
         case .live: return NativeStatusTone.live.color
         case .reconnecting: return NativeStatusTone.cached.color
-        case .checkingRegularly: return NativeStatusTone.neutral.color
+        case .connecting, .checkingRegularly: return NativeStatusTone.neutral.color
         }
     }
 }

@@ -175,6 +175,8 @@ final class OutputPlainLanguageTests: XCTestCase {
                 NativeHumanCopy.eventLabel("protocol_violation"),
                 NativeHumanCopy.eventLabel("unknown_kind"),
                 NativeHumanCopy.notificationLabel(eventType: "blocked", notificationClass: .approvalRequired),
+                NativeHumanCopy.eventStreamTitle(.connecting) ?? "",
+                NativeHumanCopy.eventStreamDetail(.connecting) ?? "",
                 NativeHumanCopy.eventStreamTitle(.reconnecting) ?? "",
                 NativeHumanCopy.eventStreamDetail(.reconnecting) ?? "",
                 NativeHumanCopy.eventStreamDetail(.checkingRegularly) ?? "",

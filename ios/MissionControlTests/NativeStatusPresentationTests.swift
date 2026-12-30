@@ -4,7 +4,7 @@ import XCTest
 final class NativeStatusPresentationTests: XCTestCase {
     func testBadgeAndBannerAgreeForEveryConnectionAndStreamState() {
         let connections: [ConnectionState] = [.live, .cached, .offline, .simulated]
-        let streams: [EventStreamState] = [.off, .live, .reconnecting, .checkingRegularly]
+        let streams: [EventStreamState] = [.off, .connecting, .live, .reconnecting, .checkingRegularly]
 
         for connection in connections {
             for stream in streams {
@@ -34,7 +34,7 @@ final class NativeStatusPresentationTests: XCTestCase {
                         XCTAssertNil(presentation.bannerMessage)
                     case .live:
                         break
-                    case .reconnecting:
+                    case .connecting, .reconnecting:
                         XCTAssertNotEqual(presentation.badgeTitle, "CONNECTED")
                     case .checkingRegularly:
                         XCTAssertNotEqual(presentation.badgeTitle, "CONNECTED")
@@ -49,6 +49,12 @@ final class NativeStatusPresentationTests: XCTestCase {
                     XCTAssertFalse(presentation.bannerMessage?.contains("Reconnecting….") == true)
                 }
 
+                if connection != .simulated && stream == .connecting {
+                    XCTAssertEqual(presentation.badgeTitle, "CONNECTING")
+                    XCTAssertEqual(presentation.badgeTone, .neutral)
+                    XCTAssertFalse(presentation.bannerMessage?.contains("Reconnecting") == true)
+                }
+
                 if connection == .live && stream == .checkingRegularly {
                     XCTAssertEqual(presentation.badgeTitle, "CHECKING FOR CHANGES")
                     XCTAssertTrue(presentation.bannerMessage?.contains("check for changes regularly") == true)
@@ -59,11 +65,11 @@ final class NativeStatusPresentationTests: XCTestCase {
                     XCTAssertNil(presentation.bannerMessage)
                 }
 
-                if connection == .cached {
+                if connection == .cached && stream != .connecting {
                     XCTAssertEqual(presentation.badgeTitle, "SAVED COPY")
                     XCTAssertEqual(presentation.badgeTone, .cached)
                 }
-                if connection == .offline {
+                if connection == .offline && stream != .connecting {
                     XCTAssertEqual(presentation.badgeTitle, "UNAVAILABLE")
                     XCTAssertEqual(presentation.badgeTone, .offline)
                 }
@@ -99,6 +105,23 @@ final class NativeStatusPresentationTests: XCTestCase {
         XCTAssertFalse(summary.contains("Everything's up to date"))
     }
 
+    func testSummarySaysWhatTheAppIsDoingWhileItWaits() {
+        for connection in [ConnectionState.live, .cached, .offline] {
+            XCTAssertEqual(
+                NativeHumanCopy.connectionSummary(
+                    connection, environmentName: "Example", eventStreamState: .connecting),
+                "You're viewing Example. Connecting to your agents.")
+        }
+        XCTAssertEqual(
+            NativeHumanCopy.connectionSummary(
+                .cached, environmentName: "Example", eventStreamState: .reconnecting),
+            "Couldn't reach your agents. Showing the latest saved copy. We'll keep trying.")
+        XCTAssertEqual(
+            NativeHumanCopy.connectionSummary(
+                .cached, environmentName: "Example", eventStreamState: .off),
+            "Couldn't reach your agents. Showing the latest saved copy.")
+    }
+
     func testSharedBoardSummaryUsesTheCombinedStatusBadge() {
         let summary = NativeBoardShareSummary.make(
             environmentName: "Example",
@@ -124,10 +147,11 @@ final class NativeStatusPresentationTests: XCTestCase {
         for connection: ConnectionState,
         stream: EventStreamState
     ) -> String {
+        if stream == .connecting, connection != .simulated { return "CONNECTING" }
         switch connection {
         case .live:
             switch stream {
-            case .off: return "CHECKED"
+            case .off, .connecting: return "CHECKED"
             case .live: return "CONNECTED"
             case .reconnecting: return "RECONNECTING"
             case .checkingRegularly: return "CHECKING FOR CHANGES"
@@ -146,6 +170,8 @@ final class NativeStatusPresentationTests: XCTestCase {
         switch stream {
         case .off:
             return nil
+        case .connecting:
+            return "Connecting… Getting the latest from your agents."
         case .live:
             switch connection {
             case .live:
@@ -158,7 +184,14 @@ final class NativeStatusPresentationTests: XCTestCase {
                 return nil
             }
         case .reconnecting:
-            return "Reconnecting… Live updates are paused. Reconnecting; showing the latest we have."
+            switch connection {
+            case .cached:
+                return "Reconnecting… Couldn't reach your agents. Showing the latest saved copy; we'll keep trying."
+            case .offline:
+                return "Reconnecting… Couldn't reach your agents. Nothing has been saved here yet; we'll keep trying."
+            case .live, .simulated:
+                return "Reconnecting… Live updates are paused. Reconnecting; showing the latest we have."
+            }
         case .checkingRegularly:
             return "Checking for changes. Live updates aren't available. We'll check for changes regularly."
         }

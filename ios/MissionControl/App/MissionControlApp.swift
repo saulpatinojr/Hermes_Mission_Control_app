@@ -26,11 +26,14 @@ struct MissionControlApp: App {
                 .environmentObject(state)
                 .preferredColorScheme(preferredColorScheme)
                 .task {
-                    await state.setApplicationIsActive(scenePhase == .active)
+                    if let isActive = ApplicationActivity.isActive(in: scenePhase) {
+                        await state.setApplicationIsActive(isActive)
+                    }
                 }
                 .onChange(of: scenePhase) { phase in
+                    guard let isActive = ApplicationActivity.isActive(in: phase) else { return }
                     Task {
-                        await state.setApplicationIsActive(phase == .active)
+                        await state.setApplicationIsActive(isActive)
                     }
                 }
         }
@@ -41,6 +44,21 @@ struct MissionControlApp: App {
         case .system: nil
         case .light: .light
         case .dark: .dark
+        }
+    }
+}
+
+/// Which scene phases open and close the live connection.
+enum ApplicationActivity {
+    /// `nil` means keep whatever is running. `.inactive` is a short look at
+    /// Control Center, a notification or the app switcher: the app is still
+    /// on screen, and leaving it for real always reaches `.background`.
+    static func isActive(in phase: ScenePhase) -> Bool? {
+        switch phase {
+        case .active: return true
+        case .background: return false
+        case .inactive: return nil
+        @unknown default: return nil
         }
     }
 }
