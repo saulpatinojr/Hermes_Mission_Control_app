@@ -132,8 +132,9 @@ final class AppState: ObservableObject {
     private let localFeatureStore: NativeLocalFeatureStore
     private let pushPreferenceStore: NativePushPreferenceStore
     private let pushRegistrationClient = NativePushRegistrationClient()
-    private let notificationCursors = NotificationCursorStore()
-    private let eventStreamCursors = EventStreamCursorStore()
+    private let notificationCursors: NotificationCursorStore
+    private let eventStreamCursors: EventStreamCursorStore
+    private let notificationPermission: () async -> UNAuthorizationStatus
     private let eventStreamTransport: EventStreamTransport
     private var rosterDataRevision: UInt64 = 0
     private var officeDataRevision: UInt64 = 0
@@ -213,12 +214,20 @@ final class AppState: ObservableObject {
         localFeatureStore: NativeLocalFeatureStore = NativeLocalFeatureStore(),
         pushPreferenceStore: NativePushPreferenceStore = NativePushPreferenceStore(),
         registryStore: RegistryStore = RegistryStore(),
+        notificationCursors: NotificationCursorStore = NotificationCursorStore(),
+        eventStreamCursors: EventStreamCursorStore = EventStreamCursorStore(),
+        notificationPermission: @escaping () async -> UNAuthorizationStatus = {
+            await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+        },
         savedToken: @escaping (String) -> String? = { KeychainStore.token(for: $0) },
         reconnectDelay: @escaping (Int) -> TimeInterval = {
             EventStreamSupervisor.backoffDelay(attempt: $0, randomUnit: Double.random(in: 0...1))
         }
     ) {
         self.store = registryStore
+        self.notificationCursors = notificationCursors
+        self.eventStreamCursors = eventStreamCursors
+        self.notificationPermission = notificationPermission
         self.savedToken = savedToken
         self.reconnectDelay = reconnectDelay
         self.eventStreamTransport = eventStreamTransport
@@ -654,8 +663,7 @@ final class AppState: ObservableObject {
     }
 
     func refreshPushPermissionState() async {
-        let settings = await UNUserNotificationCenter.current().notificationSettings()
-        pushPermissionState = NativePushPermissionState(authorizationStatus: settings.authorizationStatus)
+        pushPermissionState = NativePushPermissionState(authorizationStatus: await notificationPermission())
         if pushPermissionState != .allowed, pushDeviceEnabled, source != .demo {
             await setPushDeviceEnabled(false)
         }

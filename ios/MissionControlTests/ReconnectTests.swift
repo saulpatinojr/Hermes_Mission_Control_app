@@ -1,5 +1,6 @@
 import Combine
 import SwiftUI
+import UserNotifications
 import XCTest
 @testable import MissionControl
 
@@ -20,7 +21,6 @@ final class ReconnectTests: XCTestCase {
     override func tearDown() async throws {
         subscription = nil
         URLProtocol.unregisterClass(ScriptedBridge.self)
-        EventStreamCursorStore().clear(environmentID: environmentID)
     }
 
     // MARK: - The three gaps
@@ -162,6 +162,11 @@ final class ReconnectTests: XCTestCase {
             localFeatureStore: NativeLocalFeatureStore(defaults: InMemoryDefaults.isolated()),
             pushPreferenceStore: NativePushPreferenceStore(defaults: InMemoryDefaults.isolated()),
             registryStore: registryStore,
+            // The simulator's own services answer slowly after a fresh boot
+            // (see InMemoryDefaults), so these tests do not ask them.
+            notificationCursors: NotificationCursorStore(defaults: InMemoryDefaults.isolated()),
+            eventStreamCursors: EventStreamCursorStore(defaults: InMemoryDefaults.isolated()),
+            notificationPermission: { .notDetermined },
             savedToken: { _ in "example" },
             reconnectDelay: { _ in 0.02 })
         subscription = state.$eventStreamState.sink { [weak self] value in
