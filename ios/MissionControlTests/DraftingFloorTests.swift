@@ -13,9 +13,11 @@ final class DraftingFloorTests: XCTestCase {
         XCTAssertFalse(floor.activeTeams.flatMap(\.occupants).contains {
             $0.id == orchestrator.id
         })
+        // The orchestrator (cap) is pulled out of his team's area into
+        // his own room, so the Avengers summary counts the other 13.
         let avengers = try XCTUnwrap(floor.teamSummaries.first { $0.team == "Avengers" })
-        XCTAssertEqual(avengers.memberCount, 4)
-        XCTAssertEqual(avengers.idleCount, 4)
+        XCTAssertEqual(avengers.memberCount, 13)
+        XCTAssertEqual(avengers.idleCount, 13)
         XCTAssertEqual(avengers.runningCount, 0)
     }
 
@@ -30,7 +32,7 @@ final class DraftingFloorTests: XCTestCase {
     func testAlsoHereActivesAndArchivedOnlyProfilesAreKeptInTheirHonestAreas() throws {
         let requests = [
             task("unknown-running", assignee: "outside-agent", status: .running),
-            task("archived-only", assignee: "storm", status: .archived),
+            task("archived-only", assignee: "thor", status: .archived),
         ]
         let cards = AgentRoster.makeCards(
             agents: [agent("outside-agent", role: "Outside profile")],
@@ -40,9 +42,9 @@ final class DraftingFloorTests: XCTestCase {
         let floor = DraftingFloorSnapshot.derive(office: office, requests: requests)
 
         XCTAssertEqual(floor.alsoHereActive.map(\.card.displayName), ["outside-agent"])
-        XCTAssertEqual(floor.orchestrator?.card.callsign, "xavier")
-        XCTAssertEqual(try XCTUnwrap(office.occupants.first { $0.card.callsign == "storm" }).state, .idle)
-        XCTAssertEqual(try XCTUnwrap(floor.standby.first { $0.card.callsign == "storm" }).state, .idle)
+        XCTAssertEqual(floor.orchestrator?.card.callsign, "cap")
+        XCTAssertEqual(try XCTUnwrap(office.occupants.first { $0.card.callsign == "thor" }).state, .idle)
+        XCTAssertEqual(try XCTUnwrap(floor.standby.first { $0.card.callsign == "thor" }).state, .idle)
     }
 
     func testExceptionLevelsAndHumanCountSentencesUseOnlyLoadedEvents() {

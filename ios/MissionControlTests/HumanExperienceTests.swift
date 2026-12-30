@@ -91,10 +91,10 @@ final class HumanExperienceTests: XCTestCase {
             ["Azure architecture"])
         XCTAssertEqual(
             NativeBoardSearch.filter(tasks, using: BoardTaskFilters(team: .xMen)).map(\.id),
-            ["Azure architecture"])
+            ["Security pass"])
         XCTAssertEqual(
             NativeBoardSearch.filter(tasks, using: BoardTaskFilters(team: .avengers)).map(\.id),
-            ["Security pass"])
+            ["Azure architecture"])
         XCTAssertEqual(
             NativeBoardSearch.filter(tasks, using: BoardTaskFilters(team: .other)).map(\.id),
             ["Unknown review"])
@@ -102,7 +102,7 @@ final class HumanExperienceTests: XCTestCase {
             NativeBoardSearch.filter(tasks, using: BoardTaskFilters(status: .blocked)).map(\.id),
             ["Security pass"])
         XCTAssertEqual(
-            NativeBoardSearch.filter(tasks, using: BoardTaskFilters(assignee: "cap")).map(\.id),
+            NativeBoardSearch.filter(tasks, using: BoardTaskFilters(assignee: "xavier")).map(\.id),
             ["Security pass"])
         XCTAssertEqual(
             NativeBoardSearch.filter(tasks, using: BoardTaskFilters(query: "Storm")).map(\.id),
@@ -113,11 +113,11 @@ final class HumanExperienceTests: XCTestCase {
     func testAgentRecentWorkIncludesLegacyAliasAndLabelsDoneAsBoardSnapshot() {
         let tasks = [
             task("Open legacy", status: .ready, assignee: "strategist", createdAt: "2026-12-08T10:00:00Z"),
-            task("Done older", status: .done, assignee: "cap", createdAt: "2026-12-07T10:00:00Z"),
+            task("Done older", status: .done, assignee: "xavier", createdAt: "2026-12-07T10:00:00Z"),
             task("Done newer", status: .done, assignee: "strategist", createdAt: "2026-12-09T10:00:00Z"),
-            task("Archived", status: .archived, assignee: "cap", createdAt: "2026-12-10T10:00:00Z"),
+            task("Archived", status: .archived, assignee: "xavier", createdAt: "2026-12-10T10:00:00Z"),
         ]
-        let work = AgentRecentWork.derive(profileName: "cap", requests: tasks, doneLimit: 1)
+        let work = AgentRecentWork.derive(profileName: "xavier", requests: tasks, doneLimit: 1)
 
         XCTAssertEqual(work.openTasks.map(\.id), ["Open legacy"])
         XCTAssertEqual(work.recentlyDone.map(\.id), ["Done newer"])
@@ -182,7 +182,7 @@ final class HumanExperienceTests: XCTestCase {
             eventType: nil)
         XCTAssertEqual(NativeHumanCopy.notificationMessage(missingType), "Update on this task.")
         XCTAssertEqual(NativeHumanCopy.assigneeDisplayName("cap"), "Cap")
-        XCTAssertEqual(NativeHumanCopy.assigneeDisplayName("strategist"), "Cap")
+        XCTAssertEqual(NativeHumanCopy.assigneeDisplayName("strategist"), "Xavier")
         XCTAssertEqual(
             NativeHumanCopy.connectionSummary(
                 .live,
