@@ -11,7 +11,7 @@ final class OutputPlainLanguageTests: XCTestCase {
             "Weekly check-in")
         XCTAssertEqual(
             OutputHumanTitle.derive(output: output, task: makeTask(), terms: nil),
-            "Prepare weekly update · Storm")
+            "Prepare weekly update · Thor")
         XCTAssertEqual(
             OutputHumanTitle.derive(output: output, task: nil, terms: nil),
             "Weekly Notes")

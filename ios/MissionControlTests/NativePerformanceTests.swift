@@ -43,25 +43,25 @@ final class NativePerformanceTests: XCTestCase {
 
     func testOfficeScreenModelMatchesPureDerivationsForLoadedBoardInputs() throws {
         let requests = [
-            task("running", .running, "storm", "2026-12-10T11:00:00.250Z"),
+            task("running", .running, "thor", "2026-12-10T11:00:00.250Z"),
             task("blocked", .blocked, "xavier", "2026-12-10T10:00:00Z"),
-            task("review", .review, "rogue", "2026-12-10T09:00:00Z"),
-            task("queued", .ready, "sage", "2026-12-10T08:00:00Z"),
+            task("review", .review, "spidey", "2026-12-10T09:00:00Z"),
+            task("queued", .ready, "vision", "2026-12-10T08:00:00Z"),
             task("unassigned", .todo, "", "2026-12-10T07:00:00Z"),
             task("unknown", .running, "outside-agent", "2026-12-10T06:00:00Z"),
             task("finished", .done, "cap", "2026-12-09T10:00:00Z"),
-            task("archived", .archived, "colossus", "2026-12-08T10:00:00Z"),
+            task("archived", .archived, "doctorstrange", "2026-12-08T10:00:00Z"),
         ]
         let events = [
             event(12, task: "blocked", type: "gave_up"),
             event(11, task: "finished", type: "completed"),
         ]
         let outputs = [
-            output("storm-file", task: "running", producer: "storm", createdAt: "2026-12-10T11:10:00Z"),
+            output("thor-file", task: "running", producer: "thor", createdAt: "2026-12-10T11:10:00Z"),
             output("unknown-file", task: "unknown", producer: "unmapped-agent", createdAt: "2026-12-10T11:00:00Z"),
         ]
         let agents = [
-            agent("storm", role: "azure-cloud-architect", currentTaskID: "running"),
+            agent("thor", role: "azure-cloud-architect", currentTaskID: "running"),
             agent("outside-agent", role: "Outside profile", currentTaskID: "unknown"),
         ]
         let roster = AgentRosterScreenModel.derive(
@@ -124,13 +124,13 @@ final class NativePerformanceTests: XCTestCase {
                 outputsAllowed: true,
                 isDemo: false))
         XCTAssertEqual(model.floor.unassignedTasks.map(\.id), ["unassigned"])
-        XCTAssertEqual(model.floor.orchestrator?.card.callsign, "xavier")
+        XCTAssertEqual(model.floor.orchestrator?.card.callsign, "cap")
         XCTAssertEqual(model.exception.level, .trouble)
-        XCTAssertEqual(model.documentPlacement.byOccupantID["storm"]?.outputs.map(\.id), ["storm-file"])
+        XCTAssertEqual(model.documentPlacement.byOccupantID["thor"]?.outputs.map(\.id), ["thor-file"])
         XCTAssertEqual(model.documentPlacement.inTray.map(\.id), ["unknown-file"])
 
-        let magneto = try XCTUnwrap(model.office.occupants.first { $0.card.callsign == "magneto" })
-        XCTAssertEqual(magneto.state, .idle)
+        let panther = try XCTUnwrap(model.office.occupants.first { $0.card.callsign == "panther" })
+        XCTAssertEqual(panther.state, .idle)
         XCTAssertTrue(model.office.occupants.contains { $0.card.id == "bridge:outside-agent" })
         XCTAssertEqual(model.untouchedLongest, NativeUntouchedActivity.longest(
             requests: requests,
@@ -140,12 +140,12 @@ final class NativePerformanceTests: XCTestCase {
 
     func testBoardScreenModelMatchesSearchGroupsAndBrief() {
         let requests = [
-            task("storm-running", .running, "storm", "2026-12-10T11:00:00Z"),
+            task("thor-running", .running, "thor", "2026-12-10T11:00:00Z"),
             task("cap-blocked", .blocked, "strategist", "2026-12-10T10:00:00Z"),
             task("outside-ready", .ready, "outside-agent", "2026-12-10T09:00:00Z"),
         ]
-        let events = [event(8, task: "storm-running", type: "heartbeat")]
-        let filters = BoardTaskFilters(query: "storm", team: .xMen, status: .running)
+        let events = [event(8, task: "thor-running", type: "heartbeat")]
+        let filters = BoardTaskFilters(query: "thor", team: .avengers, status: .running)
         let model = NativeBoardScreenModel.derive(
             requests: requests,
             events: events,
@@ -158,7 +158,7 @@ final class NativePerformanceTests: XCTestCase {
             return tasks.isEmpty ? nil : NativeBoardStatusGroup(status: status, tasks: tasks)
         }
         XCTAssertEqual(model.filteredRequests, filtered)
-        XCTAssertEqual(model.filteredRequests.map(\.id), ["storm-running"])
+        XCTAssertEqual(model.filteredRequests.map(\.id), ["thor-running"])
         XCTAssertEqual(model.groups, expectedGroups)
         XCTAssertEqual(
             model.brief,

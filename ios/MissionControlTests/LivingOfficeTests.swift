@@ -10,11 +10,11 @@ final class LivingOfficeTests: XCTestCase {
             task("queued", assignee: "xavier", status: .todo),
             task("done", assignee: "xavier", status: .done),
             task("archived", assignee: "xavier", status: .archived),
-            task("storm-blocked", assignee: "storm", status: .blocked),
-            task("colossus-review", assignee: "colossus", status: .review),
-            task("sage-queued", assignee: "sage", status: .ready),
-            task("bishop-triage", assignee: "bishop", status: .triage),
-            task("forge-done", assignee: "forge", status: .done),
+            task("thor-blocked", assignee: "thor", status: .blocked),
+            task("doctorstrange-review", assignee: "doctorstrange", status: .review),
+            task("vision-queued", assignee: "vision", status: .ready),
+            task("fury-triage", assignee: "fury", status: .triage),
+            task("ironman-done", assignee: "ironman", status: .done),
             task("beast-archived", assignee: "beast", status: .archived),
         ]
         let cards = AgentRoster.makeCards(agents: [], requests: requests, isDemo: false)
@@ -29,12 +29,12 @@ final class LivingOfficeTests: XCTestCase {
         XCTAssertEqual(xavier.counts.queued, 1)
         XCTAssertEqual(xavier.counts.done, 1)
 
-        XCTAssertEqual(try occupant("storm", in: office).state, .blocked)
-        XCTAssertEqual(try occupant("colossus", in: office).state, .review)
-        XCTAssertEqual(try occupant("sage", in: office).state, .queued)
-        XCTAssertEqual(try occupant("bishop", in: office).state, .queued)
-        XCTAssertEqual(try occupant("bishop", in: office).counts.queued, 1)
-        XCTAssertEqual(try occupant("forge", in: office).state, .doneForNow)
+        XCTAssertEqual(try occupant("thor", in: office).state, .blocked)
+        XCTAssertEqual(try occupant("doctorstrange", in: office).state, .review)
+        XCTAssertEqual(try occupant("vision", in: office).state, .queued)
+        XCTAssertEqual(try occupant("fury", in: office).state, .queued)
+        XCTAssertEqual(try occupant("fury", in: office).counts.queued, 1)
+        XCTAssertEqual(try occupant("ironman", in: office).state, .doneForNow)
         XCTAssertEqual(try occupant("beast", in: office).state, .idle)
         XCTAssertNil(try occupant("beast", in: office).representativeTask)
     }
@@ -75,16 +75,16 @@ final class LivingOfficeTests: XCTestCase {
         XCTAssertEqual(try occupant("xavier", in: office).state, .idle)
         XCTAssertEqual(office.unassignedActiveCount, 2)
         let avengers = try XCTUnwrap(office.teamSummaries.first { $0.team == "Avengers" })
-        XCTAssertEqual(avengers.memberCount, 4)
-        XCTAssertEqual(avengers.idleCount, 4)
+        XCTAssertEqual(avengers.memberCount, 14)
+        XCTAssertEqual(avengers.idleCount, 14)
         XCTAssertEqual(avengers.runningCount, 0)
         XCTAssertEqual(avengers.blockedCount, 0)
     }
 
     func testPulseDeduplicatesWaitingTasksAndDistinguishesUnloadedFromEmptyFeeds() {
         let requests = [
-            task("blocked", assignee: "storm", status: .blocked),
-            task("blocked", assignee: "storm", status: .review),
+            task("blocked", assignee: "thor", status: .blocked),
+            task("blocked", assignee: "thor", status: .review),
             task("review", assignee: "cap", status: .review),
             task("unassigned", assignee: "", status: .todo),
         ]
@@ -132,8 +132,8 @@ final class LivingOfficeTests: XCTestCase {
         let office = LivingOfficeSnapshot.derive(cards: cards, requests: [])
         let xMen = try XCTUnwrap(office.teamSummaries.first { $0.team == "X-Men" })
 
-        XCTAssertEqual(xMen.memberCount, 13)
-        XCTAssertEqual(xMen.idleCount, 13)
+        XCTAssertEqual(xMen.memberCount, 4)
+        XCTAssertEqual(xMen.idleCount, 4)
         XCTAssertEqual(office.alsoHere.map(\.card.displayName), ["unlisted"])
     }
 
@@ -152,8 +152,8 @@ final class LivingOfficeTests: XCTestCase {
 
     func testRepresentativeTaskDoesNotChangeWhenBoardOrderChanges() throws {
         let requests = [
-            task("storm-later", assignee: "storm", status: .running, createdAt: "2025-01-01T12:00:00Z"),
-            task("storm-earlier", assignee: "storm", status: .running, createdAt: "2025-01-01T10:00:00Z"),
+            task("thor-later", assignee: "thor", status: .running, createdAt: "2025-01-01T12:00:00Z"),
+            task("thor-earlier", assignee: "thor", status: .running, createdAt: "2025-01-01T10:00:00Z"),
             task("cap-blocked", assignee: "cap", status: .blocked, createdAt: "2025-01-01T09:00:00Z"),
         ]
         let cards = AgentRoster.makeCards(agents: [], requests: requests, isDemo: false)
@@ -167,45 +167,45 @@ final class LivingOfficeTests: XCTestCase {
             reversed.occupants.map { ($0.id, $0.representativeTask?.id) },
             uniquingKeysWith: { first, _ in first })
         XCTAssertEqual(forwardTasks, reversedTasks)
-        XCTAssertEqual(try occupant("storm", in: forward).representativeTask?.id, "storm-earlier")
+        XCTAssertEqual(try occupant("thor", in: forward).representativeTask?.id, "thor-earlier")
     }
 
     func testRunningRepresentativeIsOldestRegardlessOfRequestOrder() throws {
-        let newer = task("newer", assignee: "storm", status: .running, createdAt: "2025-01-01T12:00:00Z")
-        let older = task("older", assignee: "storm", status: .running, createdAt: "2025-01-01T10:00:00Z")
+        let newer = task("newer", assignee: "thor", status: .running, createdAt: "2025-01-01T12:00:00Z")
+        let older = task("older", assignee: "thor", status: .running, createdAt: "2025-01-01T10:00:00Z")
         for requests in [[newer, older], [older, newer]] {
             let cards = AgentRoster.makeCards(agents: [], requests: requests, isDemo: false)
             let office = LivingOfficeSnapshot.derive(cards: cards, requests: requests)
-            XCTAssertEqual(try occupant("storm", in: office).representativeTask?.id, "older")
+            XCTAssertEqual(try occupant("thor", in: office).representativeTask?.id, "older")
         }
     }
 
     func testDoneRepresentativeIsNewestCreatedTask() throws {
-        let older = task("older", assignee: "storm", status: .done, createdAt: "2025-01-01T10:00:00Z")
-        let newer = task("newer", assignee: "storm", status: .done, createdAt: "2025-01-01T12:00:00Z")
+        let older = task("older", assignee: "thor", status: .done, createdAt: "2025-01-01T10:00:00Z")
+        let newer = task("newer", assignee: "thor", status: .done, createdAt: "2025-01-01T12:00:00Z")
         let cards = AgentRoster.makeCards(agents: [], requests: [older, newer], isDemo: false)
         let office = LivingOfficeSnapshot.derive(cards: cards, requests: [older, newer])
 
-        XCTAssertEqual(try occupant("storm", in: office).representativeTask?.id, "newer")
+        XCTAssertEqual(try occupant("thor", in: office).representativeTask?.id, "newer")
     }
 
     func testRepresentativeTiesUseIDAndUnparseableDatesSortLast() throws {
         let tasks = [
-            task("z-equal", assignee: "storm", status: .running, createdAt: "2025-01-01T10:00:00Z"),
-            task("a-equal", assignee: "storm", status: .running, createdAt: "2025-01-01T10:00:00Z"),
-            task("0-invalid", assignee: "storm", status: .running, createdAt: "not-a-date"),
+            task("z-equal", assignee: "thor", status: .running, createdAt: "2025-01-01T10:00:00Z"),
+            task("a-equal", assignee: "thor", status: .running, createdAt: "2025-01-01T10:00:00Z"),
+            task("0-invalid", assignee: "thor", status: .running, createdAt: "not-a-date"),
         ]
         let cards = AgentRoster.makeCards(agents: [], requests: tasks, isDemo: false)
         let office = LivingOfficeSnapshot.derive(cards: cards, requests: tasks)
-        XCTAssertEqual(try occupant("storm", in: office).representativeTask?.id, "a-equal")
+        XCTAssertEqual(try occupant("thor", in: office).representativeTask?.id, "a-equal")
 
         let invalidOnly = [
-            task("z-invalid", assignee: "storm", status: .running, createdAt: "bad"),
-            task("a-invalid", assignee: "storm", status: .running, createdAt: "also-bad"),
+            task("z-invalid", assignee: "thor", status: .running, createdAt: "bad"),
+            task("a-invalid", assignee: "thor", status: .running, createdAt: "also-bad"),
         ]
         let invalidCards = AgentRoster.makeCards(agents: [], requests: invalidOnly, isDemo: false)
         let invalidOffice = LivingOfficeSnapshot.derive(cards: invalidCards, requests: invalidOnly)
-        XCTAssertEqual(try occupant("storm", in: invalidOffice).representativeTask?.id, "a-invalid")
+        XCTAssertEqual(try occupant("thor", in: invalidOffice).representativeTask?.id, "a-invalid")
     }
 
     private func occupant(

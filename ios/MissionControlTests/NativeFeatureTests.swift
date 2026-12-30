@@ -20,25 +20,26 @@ final class NativeFeatureTests: XCTestCase {
     func testRosterContainsAllProfilesAndMapsEverySourceAndLegacyAlias() {
         let cards = AgentRoster.makeCards(agents: [], requests: [], isDemo: false)
         XCTAssertEqual(cards.compactMap(\.callsign), AgentRoster.profiles.map(\.callsign))
-        XCTAssertEqual(AgentRoster.profiles.count, 17)
+        XCTAssertEqual(AgentRoster.profiles.count, 18)
         let expected: [(String, String, String)] = [
-            ("xavier", "X-Men", "agentic-orchestrator"),
-            ("storm", "X-Men", "azure-cloud-architect"),
-            ("colossus", "X-Men", "aws-cloud-architect"),
-            ("sage", "X-Men", "google-cloud-architect"),
-            ("dazzler", "X-Men", "google-cloud-expert-designer"),
-            ("magneto", "X-Men", "terraform-expert-engineer"),
-            ("nightcrawler", "X-Men", "docker-senior-engineer"),
-            ("rogue", "X-Men", "github-expert-engineer"),
-            ("forge", "X-Men", "python-distinguished-engineer"),
-            ("beast", "X-Men", "typescript-distinguished-engineer"),
-            ("cyclops", "X-Men", "infrastructure-pr-reviewer"),
-            ("bishop", "X-Men", "finops-professional-practitioner"),
-            ("psylocke", "X-Men", "cloud-cybersecurity-engineer"),
-            ("cap", "Avengers", "strategist"),
-            ("loki", "Avengers", "writer"),
-            ("fury", "Avengers", "editor"),
-            ("spidey", "Avengers", "social"),
+            ("cap", "Avengers", "agentic-orchestrator"),
+            ("thor", "Avengers", "azure-cloud-architect"),
+            ("doctorstrange", "Avengers", "aws-cloud-architect"),
+            ("vision", "Avengers", "google-cloud-architect"),
+            ("wanda", "Avengers", "google-cloud-expert-designer"),
+            ("panther", "Avengers", "terraform-expert-engineer"),
+            ("antman", "Avengers", "docker-senior-engineer"),
+            ("spidey", "Avengers", "github-expert-engineer"),
+            ("ironman", "Avengers", "python-distinguished-engineer"),
+            ("hulk", "Avengers", "typescript-distinguished-engineer"),
+            ("hawkeye", "Avengers", "infrastructure-pr-reviewer"),
+            ("fury", "Avengers", "finops-professional-practitioner"),
+            ("widow", "Avengers", "cloud-cybersecurity-engineer"),
+            ("xavier", "X-Men", "strategist"),
+            ("beast", "X-Men", "writer"),
+            ("cyclops", "X-Men", "editor"),
+            ("dazzler", "X-Men", "social"),
+            ("captainmarvel", "Avengers", "icm-knowledge-architect"),
         ]
         XCTAssertEqual(
             AgentRoster.profiles.map(\.callsign),
@@ -51,53 +52,136 @@ final class NativeFeatureTests: XCTestCase {
         for profile in AgentRoster.profiles {
             XCTAssertEqual(AgentRoster.canonicalAssignee(profile.source), profile.callsign)
         }
-        XCTAssertEqual(AgentRoster.canonicalAssignee("strategist"), "cap")
-        XCTAssertEqual(AgentRoster.canonicalAssignee("writer"), "loki")
-        XCTAssertEqual(AgentRoster.canonicalAssignee("editor"), "fury")
-        XCTAssertEqual(AgentRoster.canonicalAssignee("social"), "spidey")
+        XCTAssertEqual(AgentRoster.canonicalAssignee("strategist"), "xavier")
+        XCTAssertEqual(AgentRoster.canonicalAssignee("writer"), "beast")
+        XCTAssertEqual(AgentRoster.canonicalAssignee("editor"), "cyclops")
+        XCTAssertEqual(AgentRoster.canonicalAssignee("social"), "dazzler")
+    }
+
+    func testRetiredCallsignsResolveToTheLiveAgentHoldingTheSeat() {
+        // History recorded under a retired callsign belongs to the seat
+        // that did the work, as that seat is held today.
+        let retired: [(String, String)] = [
+            ("storm", "thor"),
+            ("colossus", "doctorstrange"),
+            ("sage", "vision"),
+            ("magneto", "panther"),
+            ("nightcrawler", "antman"),
+            ("rogue", "spidey"),
+            ("forge", "ironman"),
+            ("bishop", "fury"),
+            ("psylocke", "widow"),
+            ("loki", "beast"),
+        ]
+        for (legacy, current) in retired {
+            XCTAssertEqual(AgentRoster.canonicalAssignee(legacy), current, legacy)
+            XCTAssertEqual(AgentRoster.canonicalAssignee(legacy.uppercased()), current, legacy)
+            XCTAssertNil(AgentRoster.profile(callsign: legacy), legacy)
+        }
+    }
+
+    func testCollisionCallsignsBindToTheLiveProfileNeverTheRetiredSeat() {
+        // These seven callsigns changed meaning in the December 26, 2026
+        // rename. A callsign-only match must land on the live agent; the
+        // retired meaning is reachable only through history (the retired
+        // names above), never through the callsign itself.
+        let collisions: [(String, String, String)] = [
+            ("cap", "Avengers", "agentic-orchestrator"),
+            ("spidey", "Avengers", "github-expert-engineer"),
+            ("fury", "Avengers", "finops-professional-practitioner"),
+            ("xavier", "X-Men", "strategist"),
+            ("beast", "X-Men", "writer"),
+            ("cyclops", "X-Men", "editor"),
+            ("dazzler", "X-Men", "social"),
+        ]
+        for (callsign, team, source) in collisions {
+            XCTAssertEqual(AgentRoster.canonicalAssignee(callsign), callsign, callsign)
+            let profile = AgentRoster.profile(callsign: callsign)
+            XCTAssertEqual(profile?.team, team, callsign)
+            XCTAssertEqual(profile?.source, source, callsign)
+        }
+    }
+
+    func testRetiredActivityMergesOntoTheSuccessorCard() throws {
+        let agents = [
+            agent("thor", role: "Azure architect", runs: 2, done: 1, failed: 0),
+            agent("storm", role: "Azure architect", runs: 3, done: 2, failed: 1),
+        ]
+        let legacyTask = request("task-legacy", status: .running, assignee: "bishop")
+        let cards = AgentRoster.makeCards(agents: agents, requests: [legacyTask], isDemo: false)
+
+        let thor = try XCTUnwrap(cards.first { $0.callsign == "thor" })
+        XCTAssertEqual(thor.runCount, 5)
+        XCTAssertEqual(thor.doneCount, 3)
+        XCTAssertEqual(thor.failedCount, 1)
+        XCTAssertTrue(thor.activityNames.contains("storm"))
+
+        // A task assigned under the retired FinOps callsign works the live
+        // FinOps practitioner's card, not the retired editor's.
+        let fury = try XCTUnwrap(cards.first { $0.callsign == "fury" })
+        XCTAssertEqual(fury.currentTaskID, "task-legacy")
+        XCTAssertEqual(fury.workState, .working)
+        let cyclops = try XCTUnwrap(cards.first { $0.callsign == "cyclops" })
+        XCTAssertNil(cyclops.currentTaskID)
+        XCTAssertEqual(cyclops.workState, .noRunsReported)
+    }
+
+    func testCollisionActivityStaysOnTheLiveAgentsCard() throws {
+        // "cap" once named the HCW strategist; today it is the Avengers
+        // orchestrator. Work assigned to "cap" must not drift to xavier,
+        // who holds the strategist seat now.
+        let liveTask = request("task-live", status: .running, assignee: "cap")
+        let cards = AgentRoster.makeCards(agents: [], requests: [liveTask], isDemo: false)
+
+        let cap = try XCTUnwrap(cards.first { $0.callsign == "cap" })
+        XCTAssertEqual(cap.currentTaskID, "task-live")
+        XCTAssertEqual(cap.workState, .working)
+        let xavier = try XCTUnwrap(cards.first { $0.callsign == "xavier" })
+        XCTAssertNil(xavier.currentTaskID)
+        XCTAssertEqual(xavier.workState, .noRunsReported)
     }
 
     func testRosterMergesCurrentAndLegacyActivityWithReportedCounts() throws {
         let agents = [
-            agent("cap", role: "Captain", runs: 2, done: 1, failed: 0),
+            agent("xavier", role: "Strategist", runs: 2, done: 1, failed: 0),
             agent("strategist", role: "Legacy source", runs: 3, done: 2, failed: 1),
         ]
         let currentTask = request("task-live", status: .running, assignee: "strategist")
         let card = try XCTUnwrap(
             AgentRoster.makeCards(agents: agents, requests: [currentTask], isDemo: false)
-                .first { $0.callsign == "cap" })
+                .first { $0.callsign == "xavier" })
 
         XCTAssertEqual(card.runCount, 5)
         XCTAssertEqual(card.doneCount, 3)
         XCTAssertEqual(card.failedCount, 1)
         XCTAssertEqual(card.currentTaskID, "task-live")
         XCTAssertEqual(card.workState, .working)
-        XCTAssertTrue(card.activityNote?.contains("cap") == true)
+        XCTAssertTrue(card.activityNote?.contains("xavier") == true)
         XCTAssertTrue(card.activityNote?.contains("strategist") == true)
     }
 
     func testRosterShowsReportedBlockedAndIdleActivityWithoutGuessingMissingFields() throws {
         let agents = [
-            agent("cap", role: "Strategist", reportedState: .working),
+            agent("cap", role: "Orchestrator", reportedState: .working),
             agent(
-                "storm",
+                "thor",
                 role: "Architect",
                 reportedState: .blocked,
                 recentTask: AgentRecentTask(id: "sample-task", status: .blocked),
                 recentTaskRecord: .available),
             agent(
-                "sage",
+                "vision",
                 role: "Designer",
                 reportedState: .idle,
                 recentTaskRecord: .noTask,
                 idleSince: "2026-12-10T10:00:00Z"),
-            agent("colossus", role: "Engineer"),
+            agent("doctorstrange", role: "Engineer"),
         ]
         let cards = AgentRoster.makeCards(agents: agents, requests: [], isDemo: false)
         let working = try XCTUnwrap(cards.first { $0.callsign == "cap" })
-        let blocked = try XCTUnwrap(cards.first { $0.callsign == "storm" })
-        let idle = try XCTUnwrap(cards.first { $0.callsign == "sage" })
-        let older = try XCTUnwrap(cards.first { $0.callsign == "colossus" })
+        let blocked = try XCTUnwrap(cards.first { $0.callsign == "thor" })
+        let idle = try XCTUnwrap(cards.first { $0.callsign == "vision" })
+        let older = try XCTUnwrap(cards.first { $0.callsign == "doctorstrange" })
 
         XCTAssertEqual(working.reportedStateLabel, "Working")
         XCTAssertEqual(blocked.reportedStateLabel, "Blocked")
@@ -177,10 +261,11 @@ final class NativeFeatureTests: XCTestCase {
         XCTAssertEqual(attention.loadedEventCount, events.count)
 
         let workload = NativeInsights.workload(tasks)
-        XCTAssertEqual(workload.first { $0.assignee == "cap" && $0.group == .queued }?.count, 3)
+        XCTAssertEqual(workload.first { $0.assignee == "cap" && $0.group == .queued }?.count, 2)
+        XCTAssertEqual(workload.first { $0.assignee == "xavier" && $0.group == .queued }?.count, 1)
         XCTAssertEqual(workload.first { $0.assignee == "unassigned" && $0.group == .blocked }?.count, 1)
-        XCTAssertEqual(workload.first { $0.assignee == "loki" && $0.group == .review }?.count, 1)
-        XCTAssertFalse(workload.contains { $0.assignee == "xavier" })
+        XCTAssertEqual(workload.first { $0.assignee == "beast" && $0.group == .review }?.count, 1)
+        XCTAssertFalse(workload.contains { $0.assignee == "loki" })
 
         let tenantCounts = NativeInsights.tenantCounts(tasks)
         XCTAssertEqual(tenantCounts.first { $0.tenant == "alpha" }?.count, 3)
