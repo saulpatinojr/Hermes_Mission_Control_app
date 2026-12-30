@@ -318,12 +318,13 @@ struct FeedStatusRow: View {
 
     private var nameText: some View {
         Text(name)
+            .font(.headline)
     }
 
     private var statusText: some View {
-        Text(NativeHumanCopy.feedStatusLabel(feed.status))
-            .font(.caption.bold())
-            .foregroundStyle(feed.status.semanticTint)
+        WorkTag(
+            NativeHumanCopy.sentenceCase(NativeHumanCopy.feedStatusLabel(feed.status)),
+            color: feed.status.controlRoomColor)
     }
 }
 

@@ -7,38 +7,36 @@ struct NativeWorkloadCard: View {
     let pressureState: NativePressureLoadState
     let onSelectCounter: (WorkloadCounter) -> Void
 
+    /// The wall screen shows the other counts, so they aren't repeated here.
+    private var shownCounters: [WorkloadCounterValue] {
+        workload.counters.filter { item in
+            !ControlRoomWall.counters.contains(item.counter) && (item.count ?? 0) > 0
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 11) {
-            HStack {
-                Text("How busy things are")
-                    .font(.title3.bold())
-                Spacer()
-                Text(workload.level.label)
-                    .font(.caption.bold())
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 5)
-                    .background(levelTint.opacity(0.14), in: Capsule())
-            }
+            Text("More about the work")
+                .font(.headline)
 
-            ForEach(workload.counters) { item in
-                if let count = item.count {
-                    Button {
-                        onSelectCounter(item.counter)
-                    } label: {
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Text(item.counter.label)
-                                .font(.subheadline)
-                                .multilineTextAlignment(.leading)
-                            Spacer(minLength: 4)
-                            Text("\(count)")
-                                .font(.subheadline.bold())
-                                .monospacedDigit()
-                        }
-                        .contentShape(Rectangle())
+            ForEach(shownCounters) { item in
+                Button {
+                    onSelectCounter(item.counter)
+                } label: {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(item.counter.label)
+                            .font(.subheadline)
+                            .multilineTextAlignment(.leading)
+                        Spacer(minLength: 4)
+                        Text("\(item.count ?? 0)")
+                            .font(.subheadline.bold())
+                            .monospacedDigit()
+                        PanelChevron()
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityHint("Opens the matching task list.")
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .accessibilityHint("Opens the matching task list.")
             }
 
             if pressureState != .unsupported {
@@ -46,17 +44,13 @@ struct NativeWorkloadCard: View {
             }
 
             Text("Based on board counts only. This does not measure computer activity.")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
+                .font(.caption)
+                .foregroundStyle(ControlRoomColor.secondaryInk)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 16))
-        .overlay {
-            RoundedRectangle(cornerRadius: 16)
-                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
-        }
+        .controlRoomPanel()
     }
 
     @ViewBuilder
@@ -226,14 +220,6 @@ struct NativeWorkloadCard: View {
             return "\(title) · \(OutputProvenanceText.humanize(key)): \(value)"
         }
     }
-
-    private var levelTint: Color {
-        switch workload.level {
-        case .quiet, .steady: .green
-        case .pilingUp: .orange
-        case .needsYou: .red
-        }
-    }
 }
 
 struct WorkloadTaskListSheet: View {
@@ -294,52 +280,10 @@ struct OfficeDocumentMarkerList: View {
     let remainingCount: Int
     let onSelect: (HermesOutput) -> Void
     var documentTitlesByOutputKey: [String: String] = [:]
-    var reserveDeskSlots = false
 
     @ViewBuilder
     var body: some View {
-        if reserveDeskSlots {
-            VStack(alignment: .leading, spacing: 5) {
-                if !outputs.isEmpty || remainingCount > 0 {
-                    Text(title)
-                        .font(.caption.bold())
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1, reservesSpace: true)
-                } else {
-                    Text("Documents")
-                        .font(.caption.bold())
-                        .lineLimit(1, reservesSpace: true)
-                        .hidden()
-                        .accessibilityHidden(true)
-                }
-
-                ForEach(0..<OfficeDocumentPlacement.defaultLimitPerDesk, id: \.self) { index in
-                    if outputs.indices.contains(index) {
-                        documentRow(outputs[index])
-                    } else {
-                        Text("Document")
-                            .font(.caption)
-                            .lineLimit(1, reservesSpace: true)
-                            .hidden()
-                            .accessibilityHidden(true)
-                    }
-                }
-
-                if remainingCount > 0 {
-                    Text("+\(remainingCount) more")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1, reservesSpace: true)
-                } else {
-                    Text("+N more")
-                        .font(.caption2)
-                        .lineLimit(1, reservesSpace: true)
-                        .hidden()
-                        .accessibilityHidden(true)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        } else if !outputs.isEmpty || remainingCount > 0 {
+        if !outputs.isEmpty || remainingCount > 0 {
             VStack(alignment: .leading, spacing: 5) {
                 if !title.isEmpty {
                     Text(title)

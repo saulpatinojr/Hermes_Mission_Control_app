@@ -1,33 +1,5 @@
 import Foundation
 
-struct PixelCharacterLook: Equatable {
-    var skin: UInt32
-    var hair: UInt32?
-    var shirt: UInt32
-    var secondaryShirt: UInt32?
-    var splitOrientation: PixelSplitOrientation
-    var glyphRows: [String]
-    var glyphColors: [String: UInt32]
-    var glyphOutlineColor: UInt32?
-    var feature: PixelCharacterFeature
-    var featureColor: UInt32?
-    var highlightColor: UInt32?
-}
-
-enum PixelSplitOrientation: Equatable {
-    case vertical
-    case horizontal
-}
-
-enum PixelCharacterFeature: Equatable {
-    case standard
-    case helmet
-    case whiteStreak
-    case visor
-    case horns
-    case eyepatch
-}
-
 struct AgentRosterProfile: Equatable, Identifiable {
     var callsign: String
     var team: String
@@ -162,43 +134,34 @@ enum AgentRoster {
     // the architecture seats, 4 X-Men holding the HCW content seats, and
     // Captain Marvel, adopted alongside the Avengers.
     static let profiles: [AgentRosterProfile] = [
-        .init(callsign: "cap", team: "Avengers", source: "agentic-orchestrator",
-              look: makeLook(skin: fallbackSkin(for: "cap"), hair: fallbackHair(for: "cap"), shirt: 0x2456a6, feature: .helmet, featureColor: 0x2456a6)),
-        .init(callsign: "thor", team: "Avengers", source: "azure-cloud-architect",
-              look: makeLook(skin: fallbackSkin(for: "thor"), hair: 0xf2f2f2, shirt: 0x0078d4, glyphRows: [".AAA.", "A...A", "AAAAA", "A...A", "A...A"], glyphColors: ["A": 0xffffff])),
-        .init(callsign: "doctorstrange", team: "Avengers", source: "aws-cloud-architect",
-              look: makeLook(skin: 0xc0c6ce, hair: fallbackHair(for: "doctorstrange"), shirt: 0x23232a, glyphRows: ["O....O", ".O..O.", "..OO..", "......", "......"], glyphColors: ["O": 0xf4901e])),
-        .init(callsign: "vision", team: "Avengers", source: "google-cloud-architect",
-              look: makeLook(skin: fallbackSkin(for: "vision"), hair: fallbackHair(for: "vision"), shirt: 0xf4f4f4, glyphRows: ["..yy..", ".ryyb.", "ryyybb", "ryyybb", "......"], glyphColors: ["r": 0xea4335, "y": 0xfbbc05, "b": 0x4285f4], glyphOutlineColor: 0x30343b)),
-        .init(callsign: "wanda", team: "Avengers", source: "google-cloud-expert-designer",
-              look: makeLook(skin: fallbackSkin(for: "wanda"), hair: 0x7a3030, shirt: 0xa93226)),
-        .init(callsign: "panther", team: "Avengers", source: "terraform-expert-engineer",
-              look: makeLook(skin: fallbackSkin(for: "panther"), hair: fallbackHair(for: "panther"), shirt: 0x17171c)),
-        .init(callsign: "antman", team: "Avengers", source: "docker-senior-engineer",
-              look: makeLook(skin: 0x3b5bdb, hair: fallbackHair(for: "antman"), shirt: 0x2496ed, glyphRows: [".WWWW.", "WWWWWW", ".WWWW.", "WWWWWW", "......"], glyphColors: ["W": 0xffffff])),
-        .init(callsign: "spidey", team: "Avengers", source: "github-expert-engineer",
-              look: makeLook(skin: fallbackSkin(for: "spidey"), hair: fallbackHair(for: "spidey"), shirt: 0xc0392b, secondaryShirt: 0x2471a3, splitOrientation: .horizontal)),
-        .init(callsign: "ironman", team: "Avengers", source: "python-distinguished-engineer",
-              look: makeLook(skin: fallbackSkin(for: "ironman"), hair: fallbackHair(for: "ironman"), shirt: 0x3776ab, secondaryShirt: 0xffd43b)),
-        .init(callsign: "hulk", team: "Avengers", source: "typescript-distinguished-engineer",
-              look: makeLook(skin: fallbackSkin(for: "hulk"), hair: fallbackHair(for: "hulk"), shirt: 0x2e7d32)),
-        .init(callsign: "hawkeye", team: "Avengers", source: "infrastructure-pr-reviewer",
-              look: makeLook(skin: fallbackSkin(for: "hawkeye"), hair: fallbackHair(for: "hawkeye"), shirt: 0x6c3483)),
-        .init(callsign: "fury", team: "Avengers", source: "finops-professional-practitioner",
-              look: makeLook(skin: fallbackSkin(for: "fury"), hair: fallbackHair(for: "fury"), shirt: 0x2b2b33, feature: .eyepatch, featureColor: 0x101014)),
-        .init(callsign: "widow", team: "Avengers", source: "cloud-cybersecurity-engineer",
-              look: makeLook(skin: fallbackSkin(for: "widow"), hair: 0x7a3030, shirt: 0x1c1c22)),
-        .init(callsign: "xavier", team: "X-Men", source: "strategist",
-              look: makeLook(skin: fallbackSkin(for: "xavier"), hair: nil, shirt: 0x1c1c22, glyphRows: ["X...X", ".X.X.", "..X..", ".X.X.", "X...X"], glyphColors: ["X": 0xe8c170])),
-        .init(callsign: "beast", team: "X-Men", source: "writer",
-              look: makeLook(skin: fallbackSkin(for: "beast"), hair: fallbackHair(for: "beast"), shirt: 0x3178c6, glyphRows: [".WWWW.", "W....W", "W....W", "W....W", ".WWWW."], glyphColors: ["W": 0xffffff])),
-        .init(callsign: "cyclops", team: "X-Men", source: "editor",
-              look: makeLook(skin: fallbackSkin(for: "cyclops"), hair: fallbackHair(for: "cyclops"), shirt: 0x7a1f1f, feature: .visor, featureColor: 0xd42a2a, highlightColor: 0xff6b5e)),
-        .init(callsign: "dazzler", team: "X-Men", source: "social",
-              look: makeLook(skin: fallbackSkin(for: "dazzler"), hair: 0xffe066, shirt: 0xf2d38a, glyphRows: ["..SS..", "..SS..", ".SSSS.", "..SS..", "......"], glyphColors: ["S": 0xd97706])),
-        .init(callsign: "captainmarvel", team: "Avengers", source: "icm-knowledge-architect",
-              look: makeLook(skin: fallbackSkin(for: "captainmarvel"), hair: 0xe8c170, shirt: 0xb03a2e, secondaryShirt: 0xe8c170)),
+        profile("cap", team: "Avengers", source: "agentic-orchestrator"),
+        profile("thor", team: "Avengers", source: "azure-cloud-architect"),
+        profile("doctorstrange", team: "Avengers", source: "aws-cloud-architect"),
+        profile("vision", team: "Avengers", source: "google-cloud-architect"),
+        profile("wanda", team: "Avengers", source: "google-cloud-expert-designer"),
+        profile("panther", team: "Avengers", source: "terraform-expert-engineer"),
+        profile("antman", team: "Avengers", source: "docker-senior-engineer"),
+        profile("spidey", team: "Avengers", source: "github-expert-engineer"),
+        profile("ironman", team: "Avengers", source: "python-distinguished-engineer"),
+        profile("hulk", team: "Avengers", source: "typescript-distinguished-engineer"),
+        profile("hawkeye", team: "Avengers", source: "infrastructure-pr-reviewer"),
+        profile("fury", team: "Avengers", source: "finops-professional-practitioner"),
+        profile("widow", team: "Avengers", source: "cloud-cybersecurity-engineer"),
+        profile("xavier", team: "X-Men", source: "strategist"),
+        profile("beast", team: "X-Men", source: "writer"),
+        profile("cyclops", team: "X-Men", source: "editor"),
+        profile("dazzler", team: "X-Men", source: "social"),
+        profile("captainmarvel", team: "Avengers", source: "icm-knowledge-architect"),
     ]
+
+    /// Every agent on the roster has a robot of its own, under its callsign.
+    private static func profile(_ callsign: String, team: String, source: String) -> AgentRosterProfile {
+        AgentRosterProfile(
+            callsign: callsign,
+            team: team,
+            source: source,
+            look: PixelCharacterLook(robotID: callsign))
+    }
 
     // Historical names resolve to the seat that did the work, as that seat
     // is held today. Live callsigns are matched before this table is ever
@@ -228,11 +191,6 @@ enum AgentRoster {
 
     private static let sourceAliases = Dictionary(
         uniqueKeysWithValues: profiles.map { ($0.source, $0.callsign) })
-
-    private static let skinPalette: [UInt32] = [0xf0c8a0, 0xc68b59, 0x8d5524, 0xffdbac, 0xe0ac69, 0xa1665e]
-    private static let hairPalette: [UInt32] = [0x2b2b2b, 0x5a3825, 0xc9a227, 0x8a8a8a, 0x7a3030, 0x4a6741]
-    private static let shirtPalette: [UInt32] = [0x4fa4d8, 0xd84f6f, 0x5fce7a, 0xc9a227, 0x9b6fd8, 0xd87f4f]
-    private static let legsColor: UInt32 = 0x2d2d3d
 
     static func makeCards(
         agents: [HermesAgent],
@@ -351,12 +309,15 @@ enum AgentRoster {
         profiles.first { $0.callsign == callsign }
     }
 
+    static func look(forAssignee assignee: String) -> PixelCharacterLook {
+        profile(callsign: canonicalAssignee(assignee))?.look ?? fallbackLook(for: assignee)
+    }
+
+    /// Agents the roster doesn't know share one plain robot. Its color comes
+    /// from the name, so an agent keeps its color.
     static func fallbackLook(for rawName: String) -> PixelCharacterLook {
-        let hash = stableHash(rawName)
-        let skin = skinPalette[Int(hash % UInt32(skinPalette.count))]
-        let hair = hairPalette[Int((hash / 7) % UInt32(hairPalette.count))]
-        let shirt = shirtPalette[Int((hash / 31) % UInt32(shirtPalette.count))]
-        return makeLook(skin: skin, hair: hair, shirt: shirt)
+        let tint = Int(stableHash(rawName) % UInt32(RobotArtData.plainCount))
+        return PixelCharacterLook(robotID: "plain\(tint)")
     }
 
     static func stableHash(_ value: String) -> UInt32 {
@@ -426,42 +387,5 @@ enum AgentRoster {
     private static func sumReported(_ values: [Int?]) -> Int? {
         guard values.contains(where: { $0 != nil }) else { return nil }
         return values.compactMap { $0 }.reduce(0, +)
-    }
-
-    private static func fallbackSkin(for name: String) -> UInt32 {
-        let hash = stableHash(name)
-        return skinPalette[Int(hash % UInt32(skinPalette.count))]
-    }
-
-    private static func fallbackHair(for name: String) -> UInt32 {
-        let hash = stableHash(name)
-        return hairPalette[Int((hash / 7) % UInt32(hairPalette.count))]
-    }
-
-    private static func makeLook(
-        skin: UInt32,
-        hair: UInt32?,
-        shirt: UInt32,
-        secondaryShirt: UInt32? = nil,
-        splitOrientation: PixelSplitOrientation = .vertical,
-        glyphRows: [String] = [],
-        glyphColors: [String: UInt32] = [:],
-        glyphOutlineColor: UInt32? = nil,
-        feature: PixelCharacterFeature = .standard,
-        featureColor: UInt32? = nil,
-        highlightColor: UInt32? = nil
-    ) -> PixelCharacterLook {
-        PixelCharacterLook(
-            skin: skin,
-            hair: hair,
-            shirt: shirt,
-            secondaryShirt: secondaryShirt,
-            splitOrientation: splitOrientation,
-            glyphRows: glyphRows,
-            glyphColors: glyphColors,
-            glyphOutlineColor: glyphOutlineColor,
-            feature: feature,
-            featureColor: featureColor,
-            highlightColor: highlightColor)
     }
 }

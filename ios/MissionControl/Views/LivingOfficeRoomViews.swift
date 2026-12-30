@@ -1,86 +1,244 @@
 import SwiftUI
 
-struct LivingOfficeTeamArea: View {
+/// Everything on the Office floor, from the coordinator's desk to the break
+/// room. It takes plain values, so tests can draw it without a connection.
+struct OfficeFloorView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    let summary: LivingOfficeTeamSummary
-    let occupants: [LivingOfficeOccupant]
-    let reducedMotion: Bool
-    let isDemo: Bool
+    let model: NativeOfficeScreenModel
     let isListMode: Bool
     let focusedOccupantID: String?
-    let documentStacks: [String: OfficeDocumentStack]
-    let documentTitlesByOutputKey: [String: String]
-    let focusRecordForDesk: (LivingOfficeOccupant) -> NativeFocusRecord?
+    let focusRecord: (LivingOfficeOccupant) -> NativeFocusRecord?
     let onSelect: (LivingOfficeOccupant) -> Void
     let onNeedsAttention: () -> Void
     let onSelectDocument: (HermesOutput) -> Void
+    let onShowInTray: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 26) {
+            if let orchestrator = model.floor.orchestrator {
+                desks([orchestrator])
+                    .frame(maxWidth: isListMode ? .infinity : 240)
+                    .frame(maxWidth: .infinity)
+            }
+
+            ForEach(model.floor.activeTeams) { area in
+                VStack(alignment: .leading, spacing: 10) {
+                    ControlRoomHeading(
+                        title: area.team,
+                        note: Self.agentCount(teamSize(area)))
+                        .accessibilityHint(area.summary.statusSummary)
+                    desks(area.occupants)
+                }
+            }
+
+            if !model.floor.alsoHereActive.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    ControlRoomHeading(
+                        title: model.isDemo ? "Demo agents" : "Other agents",
+                        note: Self.agentCount(model.office.alsoHere.count))
+                    desks(model.floor.alsoHereActive)
+                }
+            }
+
+            if !model.floor.unassignedTasks.isEmpty || !model.documentPlacement.inTray.isEmpty {
+                inTray
+            }
+
+            breakRoom
+        }
+    }
+
+    /// The team's size as the person knows it, with the coordinator counted.
+    private func teamSize(_ area: DraftingFloorTeamArea) -> Int {
+        model.office.teamSummaries.first { $0.team == area.team }?.memberCount
+            ?? area.summary.memberCount
+    }
+
+    static func agentCount(_ count: Int) -> String {
+        count == 1 ? "1 agent" : "\(count) agents"
+    }
+
+    // MARK: Desks
 
     private var deskColumns: [GridItem] {
         if dynamicTypeSize.isAccessibilitySize {
             return [GridItem(.flexible(), alignment: .top)]
         }
-        return [GridItem(.adaptive(minimum: 140), spacing: 12, alignment: .top)]
+        return [GridItem(.adaptive(minimum: 150), spacing: 16, alignment: .top)]
     }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(summary.team)
-                    .font(.title3.bold())
-                Text("\(summary.memberCount) agents")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Text(summary.statusSummary)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+    @ViewBuilder
+    private func desks(_ occupants: [LivingOfficeOccupant]) -> some View {
+        if isListMode {
+            VStack(spacing: 0) {
+                ForEach(occupants) { occupant in
+                    if occupant.id != occupants.first?.id {
+                        Divider().overlay(ControlRoomColor.panelLine)
+                    }
+                    listRow(occupant)
+                }
             }
+            .padding(3)
+            .controlRoomPanel()
+        } else {
+            LazyVGrid(columns: deskColumns, alignment: .leading, spacing: 14) {
+                ForEach(occupants) { occupant in
+                    LivingOfficeDesk(
+                        occupant: occupant,
+                        reduceMotion: reduceMotion,
+                        isDemo: model.isDemo,
+                        isDimmed: isDimmed(occupant),
+                        documentStack: model.documentPlacement.byOccupantID[occupant.id],
+                        documentTitlesByOutputKey: model.documentTitlesByOutputKey,
+                        frequentlyOpenedRecord: focusRecord(occupant),
+                        action: { onSelect(occupant) },
+                        onNeedsAttention: onNeedsAttention,
+                        onSelectDocument: onSelectDocument)
+                }
+            }
+        }
+    }
 
-            if isListMode {
-                LazyVStack(spacing: 10) {
-                    ForEach(occupants) { occupant in
-                        desk(occupant)
+    private func isDimmed(_ occupant: LivingOfficeOccupant) -> Bool {
+        focusedOccupantID != nil && focusedOccupantID != occupant.id
+    }
+
+    private func listRow(_ occupant: LivingOfficeOccupant) -> some View {
+        Button {
+            onSelect(occupant)
+        } label: {
+            HStack(spacing: 12) {
+                RobotView(
+                    look: occupant.card.look,
+                    mood: occupant.state.robotMood,
+                    cell: 2,
+                    headOnly: true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(occupant.displayName)
+                        .font(.subheadline.bold())
+                        .foregroundStyle(ControlRoomColor.ink)
+                    WorkTag(occupant.state.deskLabel, tone: occupant.state.tone)
+                    if let task = occupant.representativeTask {
+                        Text(task.title)
+                            .font(.footnote)
+                            .foregroundStyle(ControlRoomColor.ink)
                     }
                 }
-            } else {
-                LazyVGrid(columns: deskColumns, alignment: .leading, spacing: 12) {
-                    ForEach(occupants) { occupant in
-                        desk(occupant)
-                    }
-                }
+                .multilineTextAlignment(.leading)
+                Spacer(minLength: 0)
+                PanelChevron()
             }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .opacity(isDimmed(occupant) ? 0.38 : 1)
+        .accessibilityLabel(occupant.accessibleDescription)
+    }
+
+    // MARK: In-tray
+
+    private var inTray: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Work without an agent")
+                .font(.headline)
+                .foregroundStyle(ControlRoomColor.ink)
+            if !model.floor.unassignedTasks.isEmpty {
+                let count = model.floor.unassignedTasks.count
+                Button(action: onShowInTray) {
+                    HStack {
+                        Text("\(count) \(count == 1 ? "task" : "tasks") without an agent")
+                            .font(.subheadline)
+                            .foregroundStyle(ControlRoomColor.ink)
+                            .multilineTextAlignment(.leading)
+                        Spacer(minLength: 0)
+                        PanelChevron()
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            OfficeDocumentMarkerList(
+                title: "Documents with no listed agent",
+                outputs: model.documentPlacement.inTray,
+                remainingCount: 0,
+                onSelect: onSelectDocument,
+                documentTitlesByOutputKey: model.documentTitlesByOutputKey)
         }
         .padding(14)
-        .background(
-            LinearGradient(
-                colors: [
-                    Color.accentColor.opacity(0.10),
-                    Color.accentColor.opacity(0.035),
-                ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing),
-            in: RoundedRectangle(cornerRadius: 18))
-        .overlay {
-            RoundedRectangle(cornerRadius: 18)
-                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
-        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .controlRoomPanel()
     }
 
-    private func desk(_ occupant: LivingOfficeOccupant) -> some View {
-        LivingOfficeDesk(
-            occupant: occupant,
-            reduceMotion: reducedMotion,
-            isDemo: isDemo,
-            isDimmed: focusedOccupantID != nil && focusedOccupantID != occupant.id,
-            documentStack: documentStacks[occupant.id],
-            documentTitlesByOutputKey: documentTitlesByOutputKey,
-            frequentlyOpenedRecord: focusRecordForDesk(occupant),
-            action: { onSelect(occupant) },
-            onNeedsAttention: onNeedsAttention,
-            onSelectDocument: onSelectDocument)
+    // MARK: Break room
+
+    private var resting: [LivingOfficeOccupant] {
+        model.floor.standby + model.floor.alsoHereStandby
+    }
+
+    private var breakRoomColumns: [GridItem] {
+        let minimum: CGFloat = dynamicTypeSize.isAccessibilitySize ? 150 : 78
+        return [GridItem(.adaptive(minimum: minimum), spacing: 6, alignment: .top)]
+    }
+
+    @ViewBuilder
+    private var breakRoom: some View {
+        if !resting.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+                ControlRoomHeading(title: "Break room", note: "\(resting.count) resting")
+                if isListMode {
+                    desks(resting)
+                } else {
+                    LazyVGrid(columns: breakRoomColumns, alignment: .leading, spacing: 14) {
+                        ForEach(resting) { occupant in
+                            Button {
+                                onSelect(occupant)
+                            } label: {
+                                VStack(spacing: 3) {
+                                    RobotView(
+                                        look: occupant.card.look,
+                                        mood: .resting,
+                                        cell: 7.0 / 3.0)
+                                    Text(occupant.displayName)
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(ControlRoomColor.ink)
+                                        .multilineTextAlignment(.center)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                .frame(maxWidth: .infinity)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .opacity(isDimmed(occupant) ? 0.38 : 1)
+                            .accessibilityLabel(occupant.accessibleDescription)
+                        }
+                        PixelArtView(art: RobotArtData.coffeeMachine, cell: 7.0 / 3.0)
+                            .padding(.top, 10)
+                            .frame(maxWidth: .infinity)
+                    }
+                }
+            }
+        }
     }
 }
 
+extension LivingOfficeOccupant {
+    var displayName: String {
+        card.callsign.map(NativeHumanCopy.agentDisplayName) ?? card.displayName
+    }
+
+    var accessibleDescription: String {
+        let role = LivingOfficeCopy.roleLabel(card.sourceOrRole)
+        let prefix = "\(displayName), \(role), \(state.accessibilityLabel)"
+        guard let task = representativeTask else { return prefix }
+        return "\(prefix) on \(task.title)"
+    }
+}
+
+/// One agent at a desk. The front of the desk says who it is, how the work is
+/// going and what the work is.
 struct LivingOfficeDesk: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let occupant: LivingOfficeOccupant
@@ -93,7 +251,6 @@ struct LivingOfficeDesk: View {
     let action: () -> Void
     let onNeedsAttention: () -> Void
     let onSelectDocument: (HermesOutput) -> Void
-    @State private var bobbing = false
 
     private var shouldAnimate: Bool {
         LivingOfficeMotionPolicy.shouldAnimate(
@@ -102,267 +259,232 @@ struct LivingOfficeDesk: View {
             isDemo: isDemo)
     }
 
-    private var displayName: String {
-        occupant.card.callsign.map(NativeHumanCopy.agentDisplayName) ?? occupant.card.displayName
-    }
-
-    private var role: String {
-        LivingOfficeCopy.roleLabel(occupant.card.sourceOrRole)
-    }
-
-    private var accessibleDescription: String {
-        let prefix = "\(displayName), \(role), \(occupant.state.accessibilityLabel)"
-        guard let task = occupant.representativeTask else { return prefix }
-        return "\(prefix) on \(task.title)"
+    private var hasDocuments: Bool {
+        guard let documentStack else { return false }
+        return !documentStack.outputs.isEmpty || documentStack.remainingCount > 0
     }
 
     var body: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 0) {
             Button(action: action) {
-                deskContent
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .top)
-                    .contentShape(Rectangle())
+                VStack(spacing: 0) {
+                    DeskScene(
+                        look: occupant.card.look,
+                        state: occupant.state,
+                        isMoving: shouldAnimate)
+                    front
+                }
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(accessibleDescription)
+            .accessibilityLabel(occupant.accessibleDescription)
             .accessibilityAction(named: Text("Show tasks that need attention")) {
                 onNeedsAttention()
             }
 
-            if occupant.state == .blocked {
-                Button(action: onNeedsAttention) {
-                    Label("Stuck — needs a look", systemImage: "flag.fill")
-                        .font(.caption.bold())
-                        .nativeReservedLineLimit(1, dynamicTypeSize: dynamicTypeSize)
-                        .truncationMode(.tail)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 5)
-                        .background(Color.orange.opacity(0.14), in: Capsule())
-                }
-                .buttonStyle(.plain)
-                .accessibilityHidden(true)
-                .padding(.horizontal, 10)
-            } else {
-                Text("Stuck — needs a look")
-                    .font(.caption.bold())
-                    .lineLimit(1, reservesSpace: true)
-                    .padding(.vertical, 5)
-                    .padding(.horizontal, 10)
-                    .background(Color.clear, in: Capsule())
-                    .hidden()
-                    .accessibilityHidden(true)
+            if hasDocuments, let documentStack {
+                OfficeDocumentMarkerList(
+                    title: "Documents",
+                    outputs: documentStack.outputs,
+                    remainingCount: documentStack.remainingCount,
+                    onSelect: onSelectDocument,
+                    documentTitlesByOutputKey: documentTitlesByOutputKey)
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 12)
             }
-
-            OfficeDocumentMarkerList(
-                title: "Documents",
-                outputs: documentStack?.outputs ?? [],
-                remainingCount: documentStack?.remainingCount ?? 0,
-                onSelect: onSelectDocument,
-                documentTitlesByOutputKey: documentTitlesByOutputKey,
-                reserveDeskSlots: true)
-                .padding(.horizontal, 10)
-                .padding(.bottom, 10)
+            Spacer(minLength: 0)
         }
-        .frame(maxWidth: .infinity, alignment: .top)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background {
-            ZStack {
-                RoundedRectangle(cornerRadius: 14)
-                    .fill(Color.primary.opacity(0.035))
-                RoundedRectangle(cornerRadius: 14)
-                    .fill(Color.accentColor.opacity(
-                        NativeDeskWear.tintOpacity(
-                            focusCount: frequentlyOpenedRecord?.count ?? 0)))
-            }
+            // The front of the desk starts just under the desktop.
+            ControlRoomColor.panel
+                .overlay(ControlRoomColor.accent.opacity(
+                    NativeDeskWear.tintOpacity(focusCount: frequentlyOpenedRecord?.count ?? 0)))
+                .overlay {
+                    Rectangle().strokeBorder(ControlRoomColor.outline, lineWidth: 3)
+                }
+                .padding(.top, DeskScene.height - 3)
         }
-        .overlay {
-            RoundedRectangle(cornerRadius: 14)
-                .strokeBorder(Color.primary.opacity(0.10), lineWidth: 1)
-        }
-        .contentShape(RoundedRectangle(cornerRadius: 14))
         .opacity(isDimmed ? 0.38 : 1)
-        .onAppear { bobbing = shouldAnimate }
-        .onChange(of: shouldAnimate) { _, allowed in bobbing = allowed }
-        .animation(
-            shouldAnimate
-                ? .easeInOut(duration: 1.35).repeatForever(autoreverses: true)
-                : nil,
-            value: bobbing)
     }
 
-    private var deskContent: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            deskScene
-                .frame(height: 126)
-
-            Text(displayName)
-                .font(.headline)
-                .nativeReservedLineLimit(1, dynamicTypeSize: dynamicTypeSize)
-                .truncationMode(.tail)
-                .minimumScaleFactor(0.8)
-                .frame(maxWidth: .infinity, alignment: .center)
-
-            Text(role)
-                .font(.caption)
-                .foregroundStyle(.secondary)
+    private var front: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            nameAndRole
+            WorkTag(occupant.state.deskLabel, tone: occupant.state.tone)
+            Text(occupant.representativeTask?.title ?? "No task is assigned.")
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(ControlRoomColor.ink)
                 .nativeReservedLineLimit(2, dynamicTypeSize: dynamicTypeSize)
-                .truncationMode(.tail)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .top)
-
-            if occupant.state != .blocked {
-                HStack(spacing: 4) {
-                    Image(systemName: stateSymbol)
-                        .foregroundStyle(stateTint)
-                    Text(occupant.state.label)
-                        .foregroundStyle(.primary)
-                }
-                .font(.caption2.bold())
-                .nativeReservedLineLimit(1, dynamicTypeSize: dynamicTypeSize)
-                .truncationMode(.tail)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity)
-            } else {
-                Text("Working")
-                    .font(.caption2.bold())
-                    .lineLimit(1, reservesSpace: true)
-                    .hidden()
-                    .accessibilityHidden(true)
-            }
-
+                .padding(.top, 2)
             if let task = occupant.representativeTask {
-                Text(task.title)
-                    .font(.caption)
-                    .foregroundStyle(.primary)
-                    .nativeReservedLineLimit(2, dynamicTypeSize: dynamicTypeSize)
-                    .truncationMode(.tail)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .top)
                 Text("Created \(HumanTimeFormatter.label(task.createdAt))")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .nativeReservedLineLimit(1, dynamicTypeSize: dynamicTypeSize)
-                    .truncationMode(.tail)
-                    .frame(maxWidth: .infinity)
-            } else {
-                Text("No task is assigned.")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity)
-                    .nativeReservedLineLimit(2, dynamicTypeSize: dynamicTypeSize)
-                Text("Created")
-                    .font(.caption2)
-                    .lineLimit(1, reservesSpace: true)
-                    .hidden()
-                    .accessibilityHidden(true)
+                    .foregroundStyle(ControlRoomColor.secondaryInk)
             }
-
-            Text(occupant.counts.nonzeroSummary.isEmpty ? " " : occupant.counts.nonzeroSummary)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .nativeReservedLineLimit(1, dynamicTypeSize: dynamicTypeSize)
-                .truncationMode(.tail)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity)
-                .accessibilityHidden(occupant.counts.nonzeroSummary.isEmpty)
-
+            if occupant.counts.activeCount > 1 {
+                Text(occupant.counts.nonzeroSummary)
+                    .font(.caption)
+                    .foregroundStyle(ControlRoomColor.secondaryInk)
+            }
             if let record = frequentlyOpenedRecord {
                 let unit = record.count == 1 ? "time" : "times"
-                Text("Focused \(record.count) \(unit) · last \(HumanTimeFormatter.label(record.lastFocusedAt))")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .nativeReservedLineLimit(1, dynamicTypeSize: dynamicTypeSize)
-                    .truncationMode(.tail)
-                    .minimumScaleFactor(0.75)
-                    .frame(maxWidth: .infinity)
-            } else {
-                Text("Focused")
-                    .font(.caption2)
-                    .lineLimit(1, reservesSpace: true)
-                    .hidden()
-                    .accessibilityHidden(true)
+                Text("Focused \(record.count) \(unit), last \(HumanTimeFormatter.label(record.lastFocusedAt))")
+                    .font(.caption)
+                    .foregroundStyle(ControlRoomColor.secondaryInk)
             }
+        }
+        .multilineTextAlignment(.leading)
+        .padding(.horizontal, 12)
+        .padding(.top, 7)
+        .padding(.bottom, 11)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var nameAndRole: some View {
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 6))
+        return layout {
+            Text(occupant.displayName)
+                .font(.callout.bold())
+                .foregroundStyle(ControlRoomColor.ink)
+                .layoutPriority(1)
+            Text(LivingOfficeCopy.roleLabel(occupant.card.sourceOrRole))
+                .font(.caption)
+                .foregroundStyle(ControlRoomColor.secondaryInk)
+        }
+        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+        .minimumScaleFactor(0.8)
+    }
+}
+
+/// The robot behind its desk, with its monitor and the thing it works with.
+struct DeskScene: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let look: PixelCharacterLook
+    let state: LivingOfficeState
+    let isMoving: Bool
+    @State private var isRaised = false
+
+    private static let cell: CGFloat = 3
+    private static let rows = 36
+    private static let desktop = 30
+    static let height = CGFloat(rows) * cell
+
+    var body: some View {
+        ZStack {
+            Canvas { context, size in
+                drawBehind(in: context, columns: columns(size))
+            }
+            Canvas { context, size in
+                context.draw(
+                    look.art,
+                    mood: state.robotMood,
+                    at: point(columns(size) - 33, Self.desktop - 21),
+                    cell: Self.cell)
+            }
+            .offset(y: isRaised ? -2 : 0)
+            Canvas { context, size in
+                drawInFront(in: context, columns: columns(size), width: size.width)
+            }
+        }
+        .frame(height: Self.height)
+        .clipped()
+        .accessibilityHidden(true)
+        .onAppear { isRaised = isMoving }
+        .onChange(of: isMoving) { _, moving in isRaised = moving }
+        .animation(
+            isMoving ? .easeInOut(duration: 1.35).repeatForever(autoreverses: true) : nil,
+            value: isRaised)
+    }
+
+    private func columns(_ size: CGSize) -> Int {
+        Int((size.width / Self.cell).rounded(.down))
+    }
+
+    private func point(_ x: Int, _ y: Int) -> CGPoint {
+        CGPoint(x: CGFloat(x) * Self.cell, y: CGFloat(y) * Self.cell)
+    }
+
+    private var monitor: PixelArt {
+        let night = colorScheme == .dark
+        switch state {
+        case .running:
+            return night ? RobotArtData.monitorWorkingNight : RobotArtData.monitorWorkingDay
+        case .blocked:
+            return night ? RobotArtData.monitorStuckNight : RobotArtData.monitorStuckDay
+        case .review:
+            return night ? RobotArtData.monitorReviewNight : RobotArtData.monitorReviewDay
+        case .queued:
+            return night ? RobotArtData.monitorReadyNight : RobotArtData.monitorReadyDay
+        case .doneForNow, .idle:
+            return night ? RobotArtData.monitorAsleepNight : RobotArtData.monitorAsleepDay
         }
     }
 
-    private var deskScene: some View {
-        ZStack(alignment: .bottom) {
-            RoundedRectangle(cornerRadius: 10)
-                .fill(Color.primary.opacity(0.025))
-
-            VStack(spacing: 2) {
-                HStack {
-                    Spacer()
-                    monitor
-                    Spacer()
-                }
-                RoundedRectangle(cornerRadius: 4)
-                    .fill(Color(red: 0.43, green: 0.34, blue: 0.27))
-                    .frame(height: 11)
-                HStack(spacing: 58) {
-                    RoundedRectangle(cornerRadius: 2)
-                        .fill(Color.secondary.opacity(0.6))
-                        .frame(width: 5, height: 17)
-                    RoundedRectangle(cornerRadius: 2)
-                        .fill(Color.secondary.opacity(0.6))
-                        .frame(width: 5, height: 17)
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.bottom, 16)
-
-            PixelCharacterView(look: occupant.card.look, size: CGSize(width: 70, height: 88))
-                .offset(y: bobbing && shouldAnimate ? -2 : 0)
-                .opacity(occupant.state == .idle || occupant.state == .doneForNow ? 0.88 : 1)
+    private func drawBehind(in context: GraphicsContext, columns: Int) {
+        let night = colorScheme == .dark
+        if night, state.tone != .quiet {
+            // At night a lit monitor glows.
+            let center = point(13, 22)
+            let radius = 15 * Self.cell
+            context.fill(
+                Path(ellipseIn: CGRect(
+                    x: center.x - radius,
+                    y: center.y - radius,
+                    width: radius * 2,
+                    height: radius * 2)),
+                with: .radialGradient(
+                    Gradient(colors: [
+                        state.tone.screenColor.opacity(0.45),
+                        state.tone.screenColor.opacity(0),
+                    ]),
+                    center: center,
+                    startRadius: 0,
+                    endRadius: radius))
         }
+        context.draw(
+            night ? RobotArtData.chairNight : RobotArtData.chairDay,
+            at: point(columns - 29, Self.desktop - 15),
+            cell: Self.cell)
     }
 
-    private var monitor: some View {
-        RoundedRectangle(cornerRadius: 4)
-            .fill(occupant.state == .running && !isDemo
-                  ? Color(red: 0.22, green: 0.67, blue: 0.80)
-                  : Color.secondary.opacity(0.16))
-            .frame(width: 43, height: 28)
-            .overlay {
-                RoundedRectangle(cornerRadius: 4)
-                    .strokeBorder(Color.primary.opacity(0.30), lineWidth: 2)
-            }
-            .overlay {
-                if occupant.state == .running && !isDemo {
-                    Image(systemName: "terminal")
-                        .font(.caption2.bold())
-                        .foregroundStyle(.white)
-                }
-            }
-            .overlay(alignment: .bottom) {
-                Rectangle()
-                    .fill(Color.secondary.opacity(0.7))
-                    .frame(width: 8, height: 5)
-                    .offset(y: 5)
-            }
-            .accessibilityHidden(true)
+    private func drawInFront(in context: GraphicsContext, columns: Int, width: CGFloat) {
+        let cell = Self.cell
+        context.draw(monitor, at: point(3, Self.desktop - 16), cell: cell)
+        let thing = look.art.deskItem
+        context.draw(
+            thing,
+            at: point(columns - 11, Self.desktop - Self.usedRows(of: thing)),
+            cell: cell)
+
+        func board(_ row: Int, _ rows: Int, _ color: Color) {
+            context.fillCells(
+                CGRect(
+                    x: 0,
+                    y: CGFloat(Self.desktop + row) * cell,
+                    width: width,
+                    height: CGFloat(rows) * cell),
+                color)
+        }
+        board(0, 6, ControlRoomColor.outline)
+        let inside = CGRect(
+            x: cell,
+            y: CGFloat(Self.desktop + 1) * cell,
+            width: max(0, width - 2 * cell),
+            height: 4 * cell)
+        context.fillCells(inside, ControlRoomColor.deskTop)
+        context.fillCells(
+            CGRect(x: inside.minX, y: inside.minY, width: inside.width, height: cell),
+            ControlRoomColor.deskLight)
+        context.fillCells(
+            CGRect(x: inside.minX, y: inside.maxY - cell, width: inside.width, height: cell),
+            ControlRoomColor.deskShade)
     }
 
-    private var stateSymbol: String {
-        switch occupant.state {
-        case .running: "bolt.fill"
-        case .blocked: "flag.fill"
-        case .review: "eye"
-        case .queued: "tray"
-        case .doneForNow: "checkmark.circle"
-        case .idle: "circle"
-        }
-    }
-
-    private var stateTint: Color {
-        switch occupant.state {
-        case .running: .green
-        case .blocked: .orange
-        case .review: .purple
-        case .queued: .blue
-        case .doneForNow, .idle: .secondary
-        }
+    /// Items differ in height; each one stands on the desk.
+    private static func usedRows(of art: PixelArt) -> Int {
+        (art.runs.map(\.y).max() ?? 0) + 1
     }
 }

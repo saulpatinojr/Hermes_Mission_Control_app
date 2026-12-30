@@ -236,11 +236,7 @@ struct DraftingFloorFocusCard: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 14))
-        .overlay {
-            RoundedRectangle(cornerRadius: 14)
-                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
-        }
+        .controlRoomPanel()
     }
 
     @ViewBuilder

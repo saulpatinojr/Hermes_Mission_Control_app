@@ -88,7 +88,7 @@ enum NativeBoardSearch {
             if name == "unassigned" {
                 label = "Unassigned"
             } else if let profile = AgentRoster.profile(callsign: name) {
-                label = profile.callsign.capitalized
+                label = NativeHumanCopy.agentDisplayName(profile.callsign)
             } else {
                 label = name.capitalized
             }

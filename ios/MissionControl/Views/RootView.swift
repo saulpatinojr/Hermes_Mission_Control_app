@@ -135,45 +135,43 @@ struct RootStatusHeader: View {
                     }
             } else {
                 VStack(alignment: .leading, spacing: 3) {
-                    HStack {
+                    HStack(alignment: .firstTextBaseline) {
                         Text(state.activeEnvironmentName)
                             .font(.headline)
                         Spacer()
-                        Text(state.identityState == .mismatch ? "CONNECTION MISMATCH" : status.badgeTitle)
-                            .font(.caption.bold())
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(Capsule().fill(state.identityState == .mismatch
-                                                        ? Color.red.opacity(0.16)
-                                                        : status.badgeTone.color.opacity(0.16)))
-                            .foregroundStyle(state.identityState == .mismatch ? Color.red : Color.primary)
-                            .overlay {
-                                Capsule().strokeBorder(
-                                    state.identityState == .mismatch
-                                        ? Color.red.opacity(0.45)
-                                        : status.badgeTone.color.opacity(0.45),
-                                    lineWidth: 0.75)
+                        WorkTag(
+                            NativeHumanCopy.sentenceCase(
+                                state.identityState == .mismatch
+                                    ? "CONNECTION MISMATCH"
+                                    : status.badgeTitle),
+                            color: state.identityState == .mismatch
+                                ? ControlRoomColor.failed
+                                : status.badgeTone.controlRoomColor)
+                    }
+                    // Nothing to say while the connection is the saved one.
+                    if state.identityState != .verified {
+                        HStack(spacing: 5) {
+                            if state.identityState == .mismatch {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .foregroundStyle(ControlRoomColor.failed)
                             }
-                    }
-                    HStack(spacing: 5) {
-                        if state.identityState == .mismatch {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .foregroundStyle(.red)
+                            Text(state.identityState.label)
+                                .foregroundStyle(state.identityState == .mismatch
+                                                 ? ControlRoomColor.failed
+                                                 : Color.secondary)
                         }
-                        Text(state.identityState.label)
-                            .foregroundStyle(state.identityState == .mismatch ? Color.red : Color.secondary)
+                        .font(.caption)
                     }
-                    .font(.caption)
                     if let message = status.bannerMessage, let bannerTone = status.bannerTone {
                         HStack(alignment: .top, spacing: 6) {
                             Circle()
-                                .fill(bannerTone.color)
+                                .fill(bannerTone.controlRoomColor)
                                 .frame(width: 6, height: 6)
                                 .padding(.top, 4)
                                 .accessibilityHidden(true)
                             Text(message)
                                 .font(.caption2)
-                                .foregroundStyle(bannerTone.color)
+                                .foregroundStyle(bannerTone.controlRoomColor)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         .accessibilityElement(children: .combine)

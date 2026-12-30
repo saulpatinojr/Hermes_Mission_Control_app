@@ -13,6 +13,10 @@ once, merge one before rebasing the next.
 
 ### Changed
 
+- The Office and Overview have a new look on iPhone, iPad and Vision Pro: a pixel control room, sunny in light mode and at night in dark mode. A wall screen shows what is working, stuck, waiting for review and ready, and each number opens its list. Agents with work sit at a desk that says who they are, how the work is going and what it is; the others wait in the break room. A strip at the top says which tasks need you. Overview uses the same panels, wall screen and faces.
+
+- Every agent on the roster has a robot of its own, drawn for its job, in the app and on notifications. Its eyes show the state: open for working, crossed for stuck, looking aside for waiting, closed for resting. `ios/scripts/generate-agent-pictures.py` draws all of them, writes `RobotArtData.swift` and the notification pictures, and replaces the pictures of ten retired agent names. Notifications now know the 18 current names, and a test keeps that list equal to the roster.
+
 - The README has a status table, and `replit.md` says correctly what `docs/TEMPLATE.md` is: a setup checklist, not a document template.
 
 ### Added
