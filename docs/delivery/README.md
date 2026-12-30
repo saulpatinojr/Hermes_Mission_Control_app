@@ -29,6 +29,7 @@ Project Hermes has two products: the **Hermes Architect Team** — a team of spe
 | 19 | [Phase 4 Design Package: Multiple Environments](19-phase-4-design-package.md) |
 | 20 | [Phase 5 Evaluation Package: Native, Wrapped, or PWA Continuation](20-phase-5-native-evaluation.md) |
 | 21 | [Living Verified-API Inventory](21-verified-api-inventory.md) |
+| 22 | [Agent Map Reconciliation](22-agent-map-reconciliation.md) |
 
 ## Project health: AMBER
 
