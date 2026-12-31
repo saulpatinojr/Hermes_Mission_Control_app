@@ -1142,7 +1142,9 @@ if os.environ.get("BRIDGE_PROBE_WRITES") == "1":
         "PUT", native_push_path, TOKEN, native_registration)
     data = json.loads(body) if body else {}
     check("native push registration returns the required response",
-          status == 200 and data == {"registered": True}, f"got {status}")
+          status == 200 and data.get("registered") is True
+          and set(data) == {"registered", "sending"}
+          and type(data["sending"]) is bool, f"got {status}")
 
     updated_preferences = {
         "finished": False,
@@ -1160,7 +1162,9 @@ if os.environ.get("BRIDGE_PROBE_WRITES") == "1":
         "PUT", native_push_path, TOKEN, updated_registration)
     data = json.loads(body) if body else {}
     check("native push repeat PUT updates the existing record",
-          status == 200 and data == {"registered": True}, f"got {status}")
+          status == 200 and data.get("registered") is True
+          and set(data) == {"registered", "sending"}
+          and type(data["sending"]) is bool, f"got {status}")
 
     push_db = os.environ.get("BRIDGE_PUSH_DB") or os.path.join(
         os.path.dirname(os.environ.get("BRIDGE_DB", "")), "bridge-push.db")

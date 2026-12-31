@@ -51,63 +51,54 @@ struct PushNotificationsSettingsSection: View {
 
             ForEach(state.registry.environments) { entry in
                 VStack(alignment: .leading, spacing: 8) {
-                    if entry.pairing != nil {
-                        // Notifications are original-connections only,
-                        // so there is no toggle to offer here.
-                        LabeledContent("Notifications for \(entry.name)", value: "Not available")
-                        Text("Notifications aren’t available for a connection the computer approved for this device.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    } else {
+                    Toggle(
+                        "Notifications for \(entry.name)",
+                        isOn: Binding(
+                            get: { state.pushConnectionSettings(for: entry.id).enabled },
+                            set: { enabled in
+                                Task { await state.setPushConnectionEnabled(enabled, environmentID: entry.id) }
+                            }))
+
+                    LabeledContent(
+                        "Status",
+                        value: state.pushRegistrationState(for: entry.id).label)
+
+                    ForEach(NativePushNotificationKind.allCases) { kind in
                         Toggle(
-                            "Notifications for \(entry.name)",
-                            isOn: Binding(
-                                get: { state.pushConnectionSettings(for: entry.id).enabled },
-                                set: { enabled in
-                                    Task { await state.setPushConnectionEnabled(enabled, environmentID: entry.id) }
-                                }))
-
-                        LabeledContent(
-                            "Status",
-                            value: state.pushRegistrationState(for: entry.id).label)
-
-                        ForEach(NativePushNotificationKind.allCases) { kind in
-                            Toggle(
-                                kind.label,
-                                isOn: Binding(
-                                    get: {
-                                        state.pushConnectionSettings(for: entry.id)
-                                            .preferences.isEnabled(for: kind)
-                                    },
-                                    set: { enabled in
-                                        state.setPushKindEnabled(
-                                            enabled,
-                                            kind: kind,
-                                            environmentID: entry.id)
-                                    }))
-                        }
-
-                        Toggle(
-                            "Show task names in notifications",
-                            isOn: Binding(
-                                get: { state.pushConnectionSettings(for: entry.id).showTaskNames },
-                                set: { enabled in
-                                    state.setPushTaskNamesEnabled(enabled, environmentID: entry.id)
-                                }))
-
-                        Toggle(
-                            "Use urgent alerts for approval requests",
+                            kind.label,
                             isOn: Binding(
                                 get: {
                                     state.pushConnectionSettings(for: entry.id)
-                                        .preferences.timeSensitiveApproval
+                                        .preferences.isEnabled(for: kind)
                                 },
                                 set: { enabled in
-                                    state.setPushApprovalTimeSensitive(
+                                    state.setPushKindEnabled(
                                         enabled,
+                                        kind: kind,
                                         environmentID: entry.id)
                                 }))
                     }
+
+                    Toggle(
+                        "Show task names in notifications",
+                        isOn: Binding(
+                            get: { state.pushConnectionSettings(for: entry.id).showTaskNames },
+                            set: { enabled in
+                                state.setPushTaskNamesEnabled(enabled, environmentID: entry.id)
+                            }))
+
+                    Toggle(
+                        "Use urgent alerts for approval requests",
+                        isOn: Binding(
+                            get: {
+                                state.pushConnectionSettings(for: entry.id)
+                                    .preferences.timeSensitiveApproval
+                            },
+                            set: { enabled in
+                                state.setPushApprovalTimeSensitive(
+                                    enabled,
+                                    environmentID: entry.id)
+                            }))
                 }
             }
         }

@@ -206,9 +206,10 @@ for the API server. Checked against the Replit deployment on December 17:
   and the extension-profile release-workflow update are VERIFIED WORKING
   in CI (latest: commit `3bd496e`, CI #127, CodeQL #175, iOS #71 with
   unsigned build, iPhone and iPad tests, and visionOS build; TestFlight
-  skipped on main); there is no Apple authentication, network sending,
-  timer, or startup behaviour yet, and on-device push remains IMPLEMENTED
-  BUT UNVERIFIED.
+  skipped on main). The bridge now also signs and sends to Apple when the
+  owner's key is set on the host (`bridge/native_push_apns.py`), proven with
+  a stand-in for Apple only; on-device push remains IMPLEMENTED BUT
+  UNVERIFIED until the key exists and a phone receives one.
 - **125% proposals:** P-01 standing bridge-contract gate is implemented
   in commit `d55a6fe` — CI gains a bridge-fixture job alongside the
   unchanged app job, running the fixture contract, event-spine, and

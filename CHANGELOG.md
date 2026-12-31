@@ -21,6 +21,8 @@ once, merge one before rebasing the next.
 
 ### Added
 
+- The bridge can send notifications to iPhone, iPad and Vision Pro. Once an Apple notification key is set on the host, `bridge/native_push_apns.py` tells each registered phone when an agent finishes, gets stuck, needs approval or fails. It sends each event once, sends nothing older than an hour after the bridge has been off, and stops when a device's access is removed. A device that was approved with a code can now turn notifications on too, and the app says when the computer isn’t set up to send yet. `deploy-bridge.ps1` copies the two notification files with the rest. Not yet tried with a real phone; `bridge/README.md` lists the settings.
+
 - `bridge/deploy-bridge.ps1`: one command on the host that checks the four bridge files and the `hermes` executable, backs up, copies, verifies, runs the doctor, and optionally restarts the bridge and replaces the shared token. `run-bridge.ps1` now runs the `bridge.py` beside it instead of a fixed path.
 
 - `.github/rulesets/`: the protection rules for `main` and for `ios-v*` release tags as importable files, with import steps. They take effect only once imported in the repository settings.

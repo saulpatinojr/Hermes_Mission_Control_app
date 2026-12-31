@@ -38,12 +38,13 @@ struct NativePushRegistrationClient {
             authKind: authKind)
     }
 
+    /// Registers this device. Returns whether the bridge can send to it yet.
     func register(
         baseURLString: String,
         bridgeToken: String,
         body: NativePushRegistrationBody,
         authKind: BridgeAuthKind = .legacy
-    ) async throws {
+    ) async throws -> Bool {
         let request = try Self.makeRegisterRequest(
             baseURLString: baseURLString,
             bridgeToken: bridgeToken,
@@ -51,7 +52,7 @@ struct NativePushRegistrationClient {
             authKind: authKind)
         let (data, response) = try await URLSession.shared.data(for: request)
         let http = try validatedResponse(response)
-        if isUnsupportedStatus(http.statusCode) {
+        if Self.isUnsupported(statusCode: http.statusCode, authKind: authKind) {
             throw NativePushRegistrationError.unsupported
         }
         guard (200..<300).contains(http.statusCode),
@@ -59,6 +60,7 @@ struct NativePushRegistrationClient {
               result.registered else {
             throw NativePushRegistrationError.failed
         }
+        return result.sending ?? false
     }
 
     func unregister(
@@ -74,7 +76,8 @@ struct NativePushRegistrationClient {
             authKind: authKind)
         let (data, response) = try await URLSession.shared.data(for: request)
         let http = try validatedResponse(response)
-        if isUnsupportedStatus(http.statusCode) {
+        if Self.isAlreadyRemoved(statusCode: http.statusCode, authKind: authKind) { return }
+        if Self.isUnsupported(statusCode: http.statusCode, authKind: authKind) {
             throw NativePushRegistrationError.unsupported
         }
         guard (200..<300).contains(http.statusCode),
@@ -91,12 +94,6 @@ struct NativePushRegistrationClient {
         body: Body,
         authKind: BridgeAuthKind
     ) throws -> URLRequest {
-        // The notification route accepts only connections added the
-        // original way. An approved device's issued secret is never
-        // put on it — not to register, and not to unregister either.
-        guard authKind == .legacy else {
-            throw NativePushRegistrationError.unsupported
-        }
         var request = try BridgeClient.makeReadRequest(
             baseURLString: baseURLString,
             path: route,
@@ -115,7 +112,15 @@ struct NativePushRegistrationClient {
         return http
     }
 
-    private func isUnsupportedStatus(_ statusCode: Int) -> Bool {
-        statusCode == 404 || statusCode == 405 || statusCode == 501
+    /// A bridge from before approved devices could register answers them
+    /// with 403.
+    static func isUnsupported(statusCode: Int, authKind: BridgeAuthKind) -> Bool {
+        [404, 405, 501].contains(statusCode) || (authKind == .paired && statusCode == 403)
+    }
+
+    /// Once the computer has removed a device's access, it has forgotten the
+    /// device's notifications too, and answers with 401.
+    static func isAlreadyRemoved(statusCode: Int, authKind: BridgeAuthKind) -> Bool {
+        authKind == .paired && statusCode == 401
     }
 }

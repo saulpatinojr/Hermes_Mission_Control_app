@@ -70,6 +70,14 @@ jobs:
         working-directory: bridge
         run: python3 run_fixture_probe.py
 
+      - name: Run native notification probes
+        working-directory: bridge
+        run: |
+          python3 -m pip install --quiet 'httpx[http2]==0.29.0' 'cryptography==51.0.1'
+          python3 native_push_sender_probe.py
+          python3 native_push_apns_probe.py
+          python3 device_auth_probe.py
+
       - name: Run event spine probe when present
         working-directory: bridge
         run: |

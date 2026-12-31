@@ -24,8 +24,8 @@ database.
 | GET | `/api/board` | Token | `200 {"ok": true, "tasks": [...], "counts": {...}, "status_order": [...]}`. Tasks carry `id, title, status, assignee, tenant, created_at`, ordered by `created_at`. Statuses in order: `triage, todo, ready, running, blocked, review, done, archived`. |
 | POST | `/api/dispatch` | Token | Runs the dispatcher (90 s timeout). An optional `Idempotency-Key` makes repeats safe for 10 minutes; the first keyed response says `"idempotent_replay": false`, a replay says `true`. A replay whose result is not yet available returns `409`. Missing keys keep the existing response and behavior. |
 | POST | `/api/tasks` | Token | Phase 2 create (deliverable 15): body `{"title", "assignee", "tenant"?, "idempotency_key"}`. The idempotency key is **mandatory** — a create without one is `400`. Runs `hermes kanban create` with `--idempotency-key`; `201 {"ok": true, "task_id": ...}`. Replaying the same key returns `200` with the original task id and `"idempotent_replay": true` instead of creating a duplicate. |
-| PUT | `/api/push/subscription` | Header token only | Register or update a native notification preference record. Requires `device_token`, `platform` (`ios` or `visionos`), `topic`, all five boolean `preferences`, and boolean `show_task_names`; success is exactly `{"registered": true}`. |
-| DELETE | `/api/push/subscription` | Header token only | Remove the native notification preference record identified by `device_token`, `platform`, and `topic`; succeeds idempotently with exactly `{"registered": false}`. |
+| PUT | `/api/push/subscription` | Header token, or a device credential of either scope | Register or update a native notification preference record. Requires `device_token`, `platform` (`ios` or `visionos`), `topic`, all five boolean `preferences`, and boolean `show_task_names`; success is `{"registered": true, "sending": <bool>}`, where `sending` says whether this bridge is set up to send to Apple. `501` when the notification files are not installed. |
+| DELETE | `/api/push/subscription` | Header token, or a device credential of either scope | Remove the native notification preference record identified by `device_token`, `platform`, and `topic`; succeeds idempotently with exactly `{"registered": false}`. |
 | POST | `/api/tasks/<id>/comment` | Token | Body `{"text", "author"?}` → `hermes kanban comment`. `404` for an unknown id, `400` without text. |
 | POST | `/api/tasks/<id>/block` | Token | Body `{"reason"}` → `hermes kanban block` (Hold). `404`/`400` as above. |
 | POST | `/api/tasks/<id>/unblock` | Token | → `hermes kanban unblock` (Retry / approve-and-resume). `404` for an unknown id. |
@@ -53,12 +53,13 @@ run means `working`; otherwise a latest run whose task is blocked means
 `blocked`; all other recorded profiles are `idle` with `idle_since` equal to
 `last_active`. Profiles without run rows are not added.
 
-The native notification route requires `X-Bridge-Token` and rejects a token
-in the URL. It checks authorization before reading the request body; malformed,
+The native notification route takes `X-Bridge-Token` or a paired device's
+`X-Device-Credential` and rejects either in the URL. It checks authorization before reading the request body; malformed,
 oversized, or invalid fields return `400`. Records live in the existing
 bridge-owned push database, in a separate table from browser subscriptions and
-the kanban database. The route never logs the device token. It stores
-preferences only; it does not send notifications.
+the kanban database. The route never logs the device token. A record made
+with a device credential carries that device's id, and is deleted once the
+device's access is removed.
 
 ### Pairing core, device credentials, and claim/collect routes
 
@@ -232,9 +233,9 @@ most one winner. Every secret comparison uses `hmac.compare_digest`.
 
 ### Native notification planning core
 
-`native_push_sender.py` is an explicitly invoked planning layer, not a sender.
-It is not called during bridge startup, has no timer, and makes no Apple
-network call. Its fixture probe is `python3 bridge/native_push_sender_probe.py`.
+`native_push_sender.py` is the planning layer: it decides what to send and
+records what happened. It has no timer and makes no network call of its own;
+`native_push_apns.py` (next section) supplies both. Its fixture probe is `python3 bridge/native_push_sender_probe.py`.
 
 Construct `NativePushPlanner` with the existing `PUSH_DB` path and the
 read-only kanban database path; it rejects identical resolved paths. It reads
@@ -274,10 +275,43 @@ is removed from the registration table. The outcome table stores only a hashed
 registration key, event id and kind, status, and attempt count. It never stores
 device tokens or payload contents, and the handler does not log them.
 
-The bridge does not call this handler from startup or request handling. Any
-injected transport must return promptly; this layer does not schedule work,
-wait between retries, or call an Apple service. A recorded `sent` status means
-the injected transport reported success, not that a device displayed it.
+Any injected transport must return promptly. A recorded `sent` status means
+the transport reported success, not that a device displayed it.
+
+### Sending notifications to Apple
+
+`native_push_apns.py` watches the event spine from the running bridge and
+sends what the planner picks. It is off, and says nothing, until these are set
+in the environment the bridge starts from:
+
+| Setting | What it is |
+|---|---|
+| `BRIDGE_APNS_KEY_FILE` | Path of the `.p8` notification key downloaded from the Apple developer site. Keep it outside the repository and readable only by the account that runs the bridge. |
+| `BRIDGE_APNS_KEY_ID` | The key's 10-character ID. |
+| `BRIDGE_APNS_TEAM_ID` | The developer team's 10-character ID. |
+| `BRIDGE_APNS_SANDBOX` | `1` only for an app installed straight from Xcode. Leave it out for TestFlight and the App Store. |
+
+It also needs two libraries on the host, in the Python that runs the bridge:
+
+```text
+python -m pip install "httpx[http2]" cryptography
+```
+
+At startup the log says `NOTIFICATIONS are on`, or `NOTIFICATIONS are off:`
+with the one thing to fix. The bridge serves the board either way.
+
+- The first start sends nothing for work that already happened. After the
+  bridge has been off, only events from the last hour are sent.
+- Each event is sent to each phone at most once. A phone that Apple reports as
+  gone is forgotten; `BadDeviceToken` is logged instead, because one wrong
+  `BRIDGE_APNS_SANDBOX` causes it for every phone.
+- The log holds Apple's status and fixed reason word. It never holds a phone's
+  token, a notification's text, or anything from the key.
+- Titles use the app's agent names, so the name table is checked against the
+  app's roster by `python3 bridge/native_push_apns_probe.py`.
+
+Proven with a stand-in for Apple only. No notification has been sent to a real
+phone yet.
 
 For dispatch, `Idempotency-Key` must contain 1–128 letters, digits, periods,
 underscores, tildes, or hyphens. The bridge checks authorization before
@@ -306,13 +340,13 @@ replay state to the kanban database.
 
 ### Retiring the shared token
 
-The shared token is still the only credential for the push routes and
-remains valid beside per-device credentials, so a leaked shared token
+The shared token is still the only credential for the browser push routes
+and remains valid beside per-device credentials, so a leaked shared token
 bypasses device revocation. It can be retired once nothing depends on it:
 
 1. Every client pairs and uses a device credential (the native pairing
    scanner and the web app's pairing flow both need to ship).
-2. The push routes accept a device credential; they are the last
+2. The browser push routes accept a device credential; they are the last
    legacy-only routes.
 3. The bridge gains a setting that refuses the shared token, the host turns
    it on, and the probe confirms the old token returns `401`.
@@ -364,8 +398,9 @@ so the app and the bridge can otherwise drift apart silently.
 - **Device scopes and route classes:** unknown, malformed, or revoked
   devices get `401`. Active `read` devices can call read routes and get
   `403` on control routes; active `controls` devices can call read and
-  control routes. The HTML page (`GET /`) and push routes remain
-  legacy-only (`403` for devices). Unknown paths on supported methods fail
+  control routes. Both can set their own phone's notifications
+  (`/api/push/subscription`); the browser push routes remain legacy-only
+  (`403` for devices). Unknown paths on supported methods fail
   closed (`403`) before any handler runs, and unsupported HTTP methods (such
   as `PATCH`) fail closed (`501`) before any handler runs.
 - **Mid-stream revocation:** open device-authenticated SSE streams
@@ -491,6 +526,8 @@ bridge still binds to loopback and only adds an extra address supplied through
 These values remain environment-only: `BRIDGE_TOKEN`, `BRIDGE_PAIRING_DB`,
 `BRIDGE_TAILNET_IP`, `BRIDGE_LOG_ROOT`, `BRIDGE_WORKSPACES_ROOT`,
 `BRIDGE_ATTACH_ROOT`, `BRIDGE_PUSH_DB`, `BRIDGE_VAPID_PUBLIC_KEY`,
+`BRIDGE_APNS_KEY_FILE`, `BRIDGE_APNS_KEY_ID`, `BRIDGE_APNS_TEAM_ID`,
+`BRIDGE_APNS_SANDBOX`,
 `BRIDGE_SPINE_BUFFER`, `BRIDGE_SPINE_POLL_SECONDS`,
 `BRIDGE_SPINE_HEARTBEAT_SECONDS`, `BRIDGE_SPINE_MAX_STREAMS`,
 `BRIDGE_DEVICE_STREAM_RECHECK_SECONDS`, `BRIDGE_PAIRING_RATE_WINDOW_SECONDS`,
@@ -550,7 +587,8 @@ contents, or identity values.
 
 - Files to copy to the host together: `bridge.py` and `settings.py` (both
   required), `pairing.py` (needed for device-credential auth and pairing),
-  and `doctor.py` (the read-only setup check).
+  `doctor.py` (the read-only setup check), and `native_push_sender.py` with
+  `native_push_apns.py` (phone notifications).
 - `deploy-bridge.ps1` does the copy. Run it on the host from a checkout of
   this repository:
 
@@ -561,7 +599,7 @@ contents, or identity values.
   It stops before copying anything if a file is missing or does not compile,
   or if `hermes` is missing or is a `.cmd`/`.bat` file. Otherwise it backs up
   the current files under `backup\<date-time>` in the bridge folder, copies
-  the four files, confirms each by checksum, runs `doctor.py`, restarts the
+  the six files, confirms each by checksum, runs `doctor.py`, restarts the
   scheduled task that runs `run-bridge.ps1`, and confirms that
   `/api/health` reports the expected `protocol_version`. Add `-RotateToken`
   to replace the shared token: the new token goes to the `BRIDGE_TOKEN` user

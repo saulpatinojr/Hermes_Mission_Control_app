@@ -579,8 +579,7 @@ extension PairingFlowTests {
         for action in NativeWriteAction.allCases {
             XCTAssertFalse(approved.allows(action))
         }
-        // After the existing checking and enablement, changes work,
-        // but notifications remain original-connections only.
+        // After the existing checking and enablement, changes work.
         let full = HermesCapabilities.effective(
             verified: .contractBaseline, identityState: .verified)
         let enabled = HermesCapabilities.applyingPairedAccess(.controls, to: full)
@@ -799,7 +798,7 @@ extension PairingFlowTests {
         XCTAssertEqual(controlsEnabled.verifiedCapabilities?.flags.push.subscribe, false)
     }
 
-    func testApprovedDeviceNeverReachesTheNotificationRoute() throws {
+    func testApprovedDeviceUsesItsOwnSecretForNotifications() throws {
         let register = NativePushRegistrationBody(
             deviceToken: "synthetic-device-token", platform: .ios,
             topic: "example.test", preferences: NativePushNotificationPreferences(),
@@ -807,22 +806,29 @@ extension PairingFlowTests {
         let unregister = NativePushUnregistrationBody(
             deviceToken: "synthetic-device-token", platform: .ios, topic: "example.test")
 
-        // Neither direction is even built for an approved device.
-        let builds: [() throws -> URLRequest] = [
-            { try NativePushRegistrationClient.makeRegisterRequest(
+        let requests = [
+            try NativePushRegistrationClient.makeRegisterRequest(
                 baseURLString: "https://bridge.example.test",
-                bridgeToken: self.issuedSecret, body: register, authKind: .paired) },
-            { try NativePushRegistrationClient.makeUnregisterRequest(
+                bridgeToken: issuedSecret, body: register, authKind: .paired),
+            try NativePushRegistrationClient.makeUnregisterRequest(
                 baseURLString: "https://bridge.example.test",
-                bridgeToken: self.issuedSecret, body: unregister, authKind: .paired) },
+                bridgeToken: issuedSecret, body: unregister, authKind: .paired),
         ]
-        for build in builds {
-            XCTAssertThrowsError(try build()) { error in
-                guard case NativePushRegistrationError.unsupported = error else {
-                    return XCTFail("expected notifications to be unsupported")
-                }
-            }
+        XCTAssertEqual(requests.map(\.httpMethod), ["PUT", "DELETE"])
+        for request in requests {
+            XCTAssertEqual(request.value(forHTTPHeaderField: "X-Device-Credential"), issuedSecret)
+            XCTAssertNil(request.value(forHTTPHeaderField: "X-Bridge-Token"))
+            XCTAssertEqual(request.url?.absoluteString, "https://bridge.example.test/api/push/subscription")
         }
+
+        // A bridge from before this answers an approved device with 403,
+        // and one that removed the device answers with 401.
+        typealias Client = NativePushRegistrationClient
+        XCTAssertTrue(Client.isUnsupported(statusCode: 403, authKind: .paired))
+        XCTAssertFalse(Client.isUnsupported(statusCode: 403, authKind: .legacy))
+        XCTAssertTrue(Client.isUnsupported(statusCode: 501, authKind: .legacy))
+        XCTAssertTrue(Client.isAlreadyRemoved(statusCode: 401, authKind: .paired))
+        XCTAssertFalse(Client.isAlreadyRemoved(statusCode: 401, authKind: .legacy))
 
         // An original connection is unchanged.
         let legacy = try NativePushRegistrationClient.makeUnregisterRequest(

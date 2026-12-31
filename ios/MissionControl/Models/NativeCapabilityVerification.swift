@@ -119,8 +119,7 @@ enum NativeCapabilityPosture {
         // them and gain the document list and previews they prove.
         // What the computer approved is applied to the stored set
         // itself, not only to the effective one, so no stored set
-        // ever says a viewing-only device may change anything, and
-        // notifications stay original-connections only.
+        // ever says a viewing-only device may change anything.
         enabled.verifiedCapabilities = EnvironmentEntry.VerifiedCapabilities(
             flags: HermesCapabilities.applyingPairedAccess(
                 entry.pairing?.scope,

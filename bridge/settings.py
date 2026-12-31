@@ -28,6 +28,10 @@ ENVIRONMENT_ONLY_KEYS = {
     "BRIDGE_ATTACH_ROOT",
     "BRIDGE_PUSH_DB",
     "BRIDGE_VAPID_PUBLIC_KEY",
+    "BRIDGE_APNS_KEY_FILE",
+    "BRIDGE_APNS_KEY_ID",
+    "BRIDGE_APNS_TEAM_ID",
+    "BRIDGE_APNS_SANDBOX",
     "BRIDGE_SPINE_BUFFER",
     "BRIDGE_SPINE_POLL_SECONDS",
     "BRIDGE_SPINE_HEARTBEAT_SECONDS",
@@ -108,7 +112,7 @@ def _environment_only_key(key):
             or any(part in normalized for part in (
                 "token", "secret", "credential", "password",
                 "pairingstore", "pairingrate", "tailnet",
-                "bindaddress", "push", "vapid",
+                "bindaddress", "push", "vapid", "apns",
             )))
 
 
