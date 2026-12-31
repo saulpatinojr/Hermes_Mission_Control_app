@@ -177,6 +177,17 @@ def main():
         c.commit()
         print("unblocked")
         return 0
+    if verb in ("complete", "reopen-review"):
+        task_or_die(c, rest[0])
+        row = c.execute("SELECT status FROM tasks WHERE id = ?", (rest[0],)).fetchone()
+        if row[0] != "review":
+            print(f"cannot {verb} {rest[0]}: not in review", file=sys.stderr)
+            return 1
+        c.execute("UPDATE tasks SET status = ? WHERE id = ?",
+                  ("done" if verb == "complete" else "ready", rest[0]))
+        c.commit()
+        print(verb)
+        return 0
     if verb == "assign":
         task_or_die(c, rest[0])
         assignee = None if rest[1] == "none" else rest[1]
@@ -366,6 +377,11 @@ def make_fixture(tmp):
         "INSERT INTO task_runs (task_id, profile, outcome, status, started_at,"
         " ended_at, last_heartbeat_at) VALUES ('t_finished1', 'finished-agent',"
         " 'done', 'done', 10, 11, 11)")
+    # Two finished pieces of work that wait for a person's answer.
+    con.executemany(
+        "INSERT INTO tasks (id, title, assignee, status, tenant, created_at)"
+        " VALUES (?, 'Task in review', 'review-agent', 'review', 'hcw', 12)",
+        [("t_review1",), ("t_review2",)])
     con.commit()
     con.close()
     bin_dir = os.path.join(tmp, "bin")

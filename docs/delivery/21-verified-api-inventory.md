@@ -21,6 +21,7 @@ Detailed evidence remains in deliverables 05, 11, and 15–20.
 | Reclaim | VERIFIED WORKING | R-14 work: stops and requeues; alone it is not a durable Stop |
 | Composite Stop | VERIFIED WORKING | Reclaim-then-block as one server-side sequence, confirmed at process level with no respawn in the observation window |
 | Approval | VERIFIED as a pattern only | No approve verb exists: `review-required:` block, reviewer comment, then unblock |
+| Answer a task in `review` | DOCUMENTED, NOT YET EXERCISED LIVE | `complete` finishes it, `reopen-review` returns it to its agent (Hermes kanban documentation, read December 31, 2026); the bridge offers both as `approve` and `send-back` |
 | Native cancel | UNSUPPORTED | No native cancel verb; honest labels are Stop, Hold, and Withdraw |
 | Bridge complete | NOT STARTED / not exposed | Operator completion exists in the kanban surface, but the bridge exposes no complete verb and clients keep it off |
 | Atomic duplicate-decomposition claim | PARTIAL | Local safeguard replay-verified; atomic claim and uniqueness remain upstream |

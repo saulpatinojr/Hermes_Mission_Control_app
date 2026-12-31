@@ -76,9 +76,16 @@ def environment_identity():
 # contract: no token in any URL and no HTML page.
 PROTOCOL_VERSION = 1
 
+# What this bridge can do to an existing task, served in /api/health so an
+# app can offer only the answers the bridge it reached understands. A bridge
+# that predates this list has everything except the two review answers.
+TASK_VERBS = ("comment", "block", "unblock", "assign", "archive", "stop",
+              "approve", "send-back")
+
 def health_payload(counts):
     payload = {"ok": True, "service": "mission-control-bridge",
                "protocol_version": PROTOCOL_VERSION,
+               "task_verbs": list(TASK_VERBS),
                "counts": counts}
     ident = environment_identity()
     if ident is not None:
@@ -1181,7 +1188,7 @@ _TASK_READ_PATTERNS = (
     re.compile(r"\A/api/task/[^/]+/outputs/[^/]+/provenance\Z"),
 )
 _TASK_CONTROLS_RE = re.compile(
-    r"\A/api/tasks/[^/]+/(?:comment|block|unblock|assign|archive|stop)\Z")
+    r"\A/api/tasks/[^/]+/(?:" + "|".join(TASK_VERBS) + r")\Z")
 _DEVICE_QUERY_PARAMS = frozenset(("token", "credential", "device_credential"))
 
 
@@ -2454,6 +2461,42 @@ class H(BaseHTTPRequestHandler):
             return self._json({"ok": False, "error": "not found"}, 404)
         ok, out = run_kanban(args)
         return self._json({"ok": ok, "task_id": task_id, "output": out})
+    def _task_review(self, task_id, verb):
+        """Answer a task that waits in ``review``: finish it (approve) or
+        return it to the agent that did the work (send-back). A blocked
+        task is answered with a comment and unblock instead, so any other
+        status is refused before anything is written. The person's words
+        are recorded first; if that fails, the task is left alone."""
+        detail = task_detail(task_id)
+        if detail is None:
+            return self._json({"ok": False, "error": "task not found"}, 404)
+        body = self._read_json()
+        if body is None:
+            return self._json({"ok": False, "error": "invalid JSON body"}, 400)
+        text = (body.get("text") or "").strip()
+        if verb == "send-back" and not text:
+            return self._json({"ok": False, "error": "text is required"}, 400)
+        status = detail["task"].get("status")
+        if status != "review":
+            return self._json({"ok": False, "status": status,
+                               "error": "the task is not waiting for review"}, 409)
+        if text:
+            ok, out = run_kanban(["hermes", "kanban", "comment", task_id, text])
+            if not ok:
+                return self._json({"ok": False, "task_id": task_id,
+                                   "comment_saved": False,
+                                   "error": "the note could not be saved",
+                                   "output": out})
+        if verb == "approve":
+            args = ["hermes", "kanban", "complete", task_id]
+        else:
+            args = ["hermes", "kanban", "reopen-review", task_id]
+        ok, out = run_kanban(args)
+        response = {"ok": ok, "task_id": task_id,
+                    "comment_saved": bool(text), "output": out}
+        if not ok:
+            response["error"] = "the board did not accept the change"
+        return self._json(response)
     def _task_stop(self, task_id):
         """Composite Stop (deliverable 17): ONE server-side sequence —
         reclaim (fallback: terminate the worker_bound pid), then block
@@ -2718,9 +2761,11 @@ class H(BaseHTTPRequestHandler):
         elif u.path == "/api/push/unsubscribe":
             self._push_unsubscribe()
         else:
-            m = re.fullmatch(r"/api/tasks/([^/]+)/(comment|block|unblock|assign|archive|stop)", u.path)
+            m = re.fullmatch(r"/api/tasks/([^/]+)/(" + "|".join(TASK_VERBS) + ")", u.path)
             if m and m.group(2) == "stop":
                 self._task_stop(m.group(1))
+            elif m and m.group(2) in ("approve", "send-back"):
+                self._task_review(m.group(1), m.group(2))
             elif m:
                 self._task_write(m.group(1), m.group(2))
             else:

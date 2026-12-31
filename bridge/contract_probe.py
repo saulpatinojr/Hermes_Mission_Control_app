@@ -510,6 +510,11 @@ check("health reports an integer protocol_version of at least 1",
       type(data.get("protocol_version")) is int and data["protocol_version"] >= 1,
       f"got {data.get('protocol_version')!r}")
 
+check("health lists what can be done to a task",
+      {"comment", "unblock", "approve", "send-back"}
+      <= set(data.get("task_verbs") or []),
+      f"got {data.get('task_verbs')!r}")
+
 status, _, _ = req("GET", "/api/board")
 check("board anonymous is 401", status == 401, f"got {status}")
 
@@ -761,6 +766,38 @@ if os.environ.get("BRIDGE_PROBE_WRITES") == "1":
         check("no /cancel endpoint exists (404)", status == 404, f"got {status}")
     else:
         check("write probes need a created task", False, "create returned no task id")
+
+    # Answers to finished work that waits in review.
+    status, _, _ = req("POST", "/api/tasks/t_review1/approve", body={})
+    check("approve anonymous is 401", status == 401, f"got {status}")
+    status, _, _ = req("POST", "/api/tasks/no-such-task-id/approve", TOKEN, {})
+    check("approve on unknown task id is 404", status == 404, f"got {status}")
+    status, _, body = req("POST", "/api/tasks/t_review1/approve", TOKEN,
+                          {"text": "probe approval"})
+    data = json.loads(body) if body else {}
+    check("approve finishes a task in review",
+          status == 200 and data.get("ok") is True
+          and data.get("comment_saved") is True
+          and (board_task(TOKEN, "t_review1") or {}).get("status") == "done",
+          f"got {status} {data}")
+    _, _, body = req("GET", "/api/task/t_review1/comments", TOKEN)
+    comments = (json.loads(body) if body else {}).get("comments") or []
+    check("the approval note is on the task",
+          any("probe approval" in str(v) for c in comments for v in c.values()))
+    status, _, _ = req("POST", "/api/tasks/t_review1/approve", TOKEN, {"text": "again"})
+    _, _, body = req("GET", "/api/task/t_review1/comments", TOKEN)
+    after = (json.loads(body) if body else {}).get("comments") or []
+    check("approving a task that left review is 409 and writes nothing",
+          status == 409 and len(after) == len(comments), f"got {status}")
+    status, _, _ = req("POST", "/api/tasks/t_review2/send-back", TOKEN, {})
+    check("send-back without a reason is 400", status == 400, f"got {status}")
+    status, _, body = req("POST", "/api/tasks/t_review2/send-back", TOKEN,
+                          {"text": "probe change request"})
+    data = json.loads(body) if body else {}
+    check("send-back returns a task in review to its agent",
+          status == 200 and data.get("ok") is True
+          and (board_task(TOKEN, "t_review2") or {}).get("status") == "ready",
+          f"got {status} {data}")
 
     # Composite Stop (deliverable 17) against the fixture's seeded
     # running task: one POST must reclaim + block and leave no new run.
