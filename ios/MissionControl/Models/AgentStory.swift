@@ -66,7 +66,7 @@ struct AgentStory: Equatable {
             goodAt: ["Runbooks", "Sorting notes", "Finding past answers", "Handovers"]),
         "watcher": AgentStory(
             purpose: "Is Hermes itself: takes what you ask it directly and can start the others.",
-            goodAt: ["Mixed small jobs", "Starting other agents", "Answering questions"]),
+            goodAt: ["Mixed small jobs", "Starting other agents", "Answering questions", "Looking things up"]),
     ]
 }
 
