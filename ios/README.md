@@ -143,6 +143,14 @@ these names are:
 | `PROVISIONING_PROFILE_VISIONOS` | Secret | Base64 of the visionOS `.mobileprovision` |
 | `PROVISIONING_PROFILE_NOTIFICATION_SERVICE_IOS` | Secret | Base64 of the iOS notification service profile |
 | `PROVISIONING_PROFILE_NOTIFICATION_SERVICE_VISIONOS` | Secret | Base64 of the visionOS notification service profile |
+| `PROVISIONING_PROFILE_WIDGET_IOS` | Secret | Base64 of the iOS widget profile |
+
+The home screen widget (`com.hybridcloudworks.missioncontrol.widget`) needs the
+App Group `group.com.hybridcloudworks.missioncontrol`, switched on for both the
+app's and the widget's App ID, a profile named `Mission Control Widget App
+Store`, and a new `Mission Control App Store` profile made after the group was
+switched on. It shows four counts and the time they are from, never a task
+name, and it never contacts the computer.
 
 ## Living Office
 

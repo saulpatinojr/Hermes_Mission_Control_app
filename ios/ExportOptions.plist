@@ -24,6 +24,8 @@
 		<string>Mission Control Vision App Store</string>
 		<key>com.hybridcloudworks.missioncontrol.notificationservice</key>
 		<string>Mission Control Notification Service App Store</string>
+		<key>com.hybridcloudworks.missioncontrol.widget</key>
+		<string>Mission Control Widget App Store</string>
 		<key>com.hybridcloudworks.missioncontrol.vision.notificationservice</key>
 		<string>Mission Control Vision Notification App Store</string>
 	</dict>

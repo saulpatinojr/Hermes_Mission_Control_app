@@ -563,6 +563,7 @@ final class AppState: ObservableObject {
         unsupportedEnvironmentIDs.remove(id)
         if source == .environment(id: id) {
             stopNativeLiveUpdates()
+            clearWidget()
         }
         registry.environments.removeAll { $0.id == id }
         if registry.activeId == id { registry.activeId = nil }

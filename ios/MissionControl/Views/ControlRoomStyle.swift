@@ -252,54 +252,6 @@ struct ControlRoomHeading: View {
     }
 }
 
-/// A number in the wall screen's own digits. It grows with the text size.
-struct PixelNumber: View {
-    let value: Int
-    let color: Color
-    @ScaledMetric private var cell: CGFloat
-
-    init(_ value: Int, color: Color, cell: CGFloat) {
-        self.value = value
-        self.color = color
-        _cell = ScaledMetric(wrappedValue: cell, relativeTo: .body)
-    }
-
-    private static let digits: [Character: [String]] = [
-        "0": [".##.", "#..#", "#..#", "#..#", "#..#", "#..#", ".##."],
-        "1": ["..#.", ".##.", "..#.", "..#.", "..#.", "..#.", ".###"],
-        "2": [".##.", "#..#", "...#", "..#.", ".#..", "#...", "####"],
-        "3": ["###.", "...#", "...#", ".##.", "...#", "...#", "###."],
-        "4": ["#..#", "#..#", "#..#", "####", "...#", "...#", "...#"],
-        "5": ["####", "#...", "###.", "...#", "...#", "#..#", ".##."],
-        "6": [".##.", "#...", "#...", "###.", "#..#", "#..#", ".##."],
-        "7": ["####", "...#", "...#", "..#.", "..#.", ".#..", ".#.."],
-        "8": [".##.", "#..#", "#..#", ".##.", "#..#", "#..#", ".##."],
-        "9": [".##.", "#..#", "#..#", ".###", "...#", "...#", ".##."],
-    ]
-
-    var body: some View {
-        let characters = Array(String(max(0, value)))
-        Canvas { context, _ in
-            for (index, character) in characters.enumerated() {
-                let rows = Self.digits[character] ?? []
-                for (y, row) in rows.enumerated() {
-                    for (x, mark) in row.enumerated() where mark == "#" {
-                        context.fillCells(
-                            CGRect(
-                                x: CGFloat(index * 5 + x) * cell,
-                                y: CGFloat(y) * cell,
-                                width: cell,
-                                height: cell),
-                            color)
-                    }
-                }
-            }
-        }
-        .frame(width: CGFloat(characters.count * 5 - 1) * cell, height: 7 * cell)
-        .accessibilityLabel("\(value)")
-    }
-}
-
 /// Small two-color marks for the rows of the Overview.
 enum ControlRoomGlyph {
     case board

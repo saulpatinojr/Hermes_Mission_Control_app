@@ -1,4 +1,7 @@
 import Foundation
+#if os(iOS)
+import WidgetKit
+#endif
 
 /// What the pages read from the app's state, in one place.
 extension AppState {
@@ -81,6 +84,7 @@ extension AppState {
         let store = LastLookStore()
         if hasLeft {
             store.leave()
+            updateWidget()
         } else if isLooking, let since = store.comeBack() {
             awaySince = since
         }
@@ -105,6 +109,34 @@ extension AppState {
         watch.record(trouble, at: date)
         connectionWatches[environmentID] = watch
         store.save(watch, environmentID: environmentID)
+        if trouble == nil { updateWidget() }
+    }
+
+    /// Gives the home screen widget the counts of the board that was just
+    /// checked. The demo never reaches the home screen.
+    func updateWidget() {
+        #if os(iOS)
+        guard source != .demo, let date = HumanTimeFormatter.date(from: fetchedAt) else { return }
+        let board = boardPageModel()
+        let counts = WidgetCounts(
+            working: board.working.count,
+            stuck: board.needsYou.filter { $0.kind == .stuck }.count,
+            forYou: board.needsYou.filter { $0.kind == .review }.count,
+            ready: board.nextUp.filter { $0.task.status == .ready }.count,
+            date: date)
+        if WidgetCountsStore().save(counts) {
+            WidgetCenter.shared.reloadTimelines(ofKind: WidgetCountsStore.widgetKind)
+        }
+        #endif
+    }
+
+    /// The counts of a removed connection leave the home screen with it.
+    func clearWidget() {
+        #if os(iOS)
+        if WidgetCountsStore().save(nil) {
+            WidgetCenter.shared.reloadTimelines(ofKind: WidgetCountsStore.widgetKind)
+        }
+        #endif
     }
 
     func connectionPageModel(now: Date = Date()) -> ConnectionPageModel {
