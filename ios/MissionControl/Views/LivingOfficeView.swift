@@ -56,15 +56,6 @@ struct LivingOfficeView: View {
                     }
                     .accessibilityLabel(isListMode ? "Show room view" : "Show list view")
 
-                    if state.canOpenRecordedActivity {
-                        Button {
-                            destination = .recordedActivity
-                        } label: {
-                            Image(systemName: "clock.arrow.circlepath")
-                        }
-                        .accessibilityLabel("Look back at recent activity")
-                    }
-
                     Button {
                         Task { await refreshOffice() }
                     } label: {
@@ -114,9 +105,6 @@ struct LivingOfficeView: View {
                         .environmentObject(state)
                 case .document(let output):
                     DocumentSheet(output: output)
-                        .environmentObject(state)
-                case .recordedActivity:
-                    RecordedActivityView()
                         .environmentObject(state)
                 case .planSimulation:
                     PlanSimulationView(
@@ -348,7 +336,6 @@ private enum LivingOfficeDestination: Identifiable {
     case inTray
     case workload(WorkloadCounter)
     case document(HermesOutput)
-    case recordedActivity
     case planSimulation
 
     var id: String {
@@ -360,7 +347,6 @@ private enum LivingOfficeDestination: Identifiable {
         case .inTray: "in-tray"
         case .workload(let counter): "workload:\(counter.id)"
         case .document(let output): "document:\(output.taskId):\(output.id)"
-        case .recordedActivity: "recorded-activity"
         case .planSimulation: "plan-simulation"
         }
     }
