@@ -148,7 +148,7 @@ struct LivingOfficeView: View {
     }
 
     /// Nothing runs, nothing is stuck and nothing waits for the person.
-    private func isQuiet(_ model: NativeOfficeScreenModel) -> Bool {
+    private func nothingHappens(_ model: NativeOfficeScreenModel) -> Bool {
         guard !isListMode, state.connectionTrouble == nil, model.exception.sentence == nil,
               model.floor.unassignedTasks.isEmpty else { return false }
         return !state.requests.contains { [.running, .blocked, .review].contains($0.status) }
@@ -178,7 +178,7 @@ struct LivingOfficeView: View {
 
     @ViewBuilder
     private func officeContent(model: NativeOfficeScreenModel) -> some View {
-        let isQuiet = isQuiet(model)
+        let isQuiet = nothingHappens(model)
         ScrollView {
             if hasBoardSnapshot {
                 VStack(alignment: .leading, spacing: 0) {
