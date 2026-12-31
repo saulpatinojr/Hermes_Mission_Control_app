@@ -36,6 +36,16 @@ struct HistoryPage: View {
             if daysBack == 0 { stillToCome }
         }
         .navigationTitle("History")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                NavigationLink {
+                    SearchPage()
+                } label: {
+                    Label("Search everything", systemImage: "magnifyingglass")
+                        .labelStyle(.iconOnly)
+                }
+            }
+        }
         .refreshable {
             await state.loadBoardEvents(force: true)
             await state.loadPressure(force: true)

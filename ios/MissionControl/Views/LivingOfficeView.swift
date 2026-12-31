@@ -5,6 +5,7 @@ struct LivingOfficeView: View {
     @State private var destination: LivingOfficeDestination?
     @State private var isForgetConfirmationPresented = false
     @State private var isListMode = false
+    @State private var isSearching = false
     @State private var focusedOccupantID: String?
 
     private var hasBoardSnapshot: Bool {
@@ -18,6 +19,12 @@ struct LivingOfficeView: View {
             .navigationTitle("Office")
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button {
+                        isSearching = true
+                    } label: {
+                        Label("Search everything", systemImage: "magnifyingglass")
+                            .labelStyle(.iconOnly)
+                    }
                     Menu {
                         Button {
                             destination = .planSimulation
@@ -67,6 +74,7 @@ struct LivingOfficeView: View {
                     .accessibilityLabel("Refresh office")
                 }
             }
+            .navigationDestination(isPresented: $isSearching) { SearchPage() }
             .task { await loadOfficeFeeds() }
             .onChange(of: state.source) { _, _ in
                 focusedOccupantID = nil
@@ -101,8 +109,8 @@ struct LivingOfficeView: View {
                 case .workload(let counter):
                     WorkloadTaskListSheet(counter: counter)
                         .environmentObject(state)
-                case .provenance(let output):
-                    OutputProvenanceInspector(output: output)
+                case .document(let output):
+                    DocumentSheet(output: output)
                         .environmentObject(state)
                 case .recordedActivity:
                     RecordedActivityView()
@@ -162,7 +170,7 @@ struct LivingOfficeView: View {
                             focusRecord: { state.focusRecord(for: .desk($0.id)) },
                             onSelect: selectAgent,
                             onNeedsAttention: { destination = .triage },
-                            onSelectDocument: { destination = .provenance($0) },
+                            onSelectDocument: { destination = .document($0) },
                             onShowInTray: { destination = .inTray })
                         boardDetails(model: model)
                     }
@@ -235,7 +243,7 @@ struct LivingOfficeView: View {
         LivingOfficeLatestPanels(
             pulse: model.pulse,
             documentTitlesByOutputKey: model.documentTitlesByOutputKey,
-            onSelectDocument: { destination = .provenance($0) })
+            onSelectDocument: { destination = .document($0) })
         NativeWorkloadCard(
             workload: model.workload,
             pressure: state.pressureSnapshot,
@@ -283,7 +291,7 @@ private enum LivingOfficeDestination: Identifiable {
     case triage
     case inTray
     case workload(WorkloadCounter)
-    case provenance(HermesOutput)
+    case document(HermesOutput)
     case recordedActivity
     case planSimulation
 
@@ -294,7 +302,7 @@ private enum LivingOfficeDestination: Identifiable {
         case .triage: "triage"
         case .inTray: "in-tray"
         case .workload(let counter): "workload:\(counter.id)"
-        case .provenance(let output): "provenance:\(output.taskId):\(output.id)"
+        case .document(let output): "document:\(output.taskId):\(output.id)"
         case .recordedActivity: "recorded-activity"
         case .planSimulation: "plan-simulation"
         }

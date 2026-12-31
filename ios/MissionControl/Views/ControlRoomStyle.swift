@@ -21,6 +21,8 @@ enum ControlRoomColor {
     static let secondaryInk = dynamic(day: 0x51607A, night: 0xA7B5CE)
     static let accent = dynamic(day: 0x1D62C9, night: 0x86BDFF)
     static let onAccent = dynamic(day: 0xFFFFFF, night: 0x0B1A30)
+    /// The page a document is read on.
+    static let paper = dynamic(day: 0xFFFDF8, night: 0x101C35)
     static let deskTop = dynamic(day: 0xC9935C, night: 0x8A6A4C)
     static let deskLight = dynamic(day: 0xD9B38D, night: 0xAD9782)
     static let deskShade = dynamic(day: 0x86694D, night: 0x5E4E42)
