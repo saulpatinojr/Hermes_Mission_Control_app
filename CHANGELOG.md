@@ -13,6 +13,12 @@ once, merge one before rebasing the next.
 
 ### Changed
 
+- A connection page says what the app can see right now, since when it has been running, and which interruptions it saw before. Tap the tag at the top of any page to open it. While the board can’t be reached, the work board and the Office say why, from when the shown board is, and dim the room.
+
+- When nothing runs and nothing waits for you, the Office shows a quiet moment: what got finished today on a shelf, what can start next, and everyone resting.
+
+- Settings has four short groups. Connection checks, addresses and tokens moved under Technical details.
+
 - Documents are grouped by day, with the agent that wrote each one, the task it is for and a choice of agents at the top. A document opens on a clean page with headings, lists and paragraphs in place of raw text, four text sizes and a share button, and work that waits for your review can be approved or sent back right under it. Pictures and other files say that they open on your computer only.
 
 - One search finds tasks, documents and agents, also by what an agent is good at. It opens from the work board, the Office and History.

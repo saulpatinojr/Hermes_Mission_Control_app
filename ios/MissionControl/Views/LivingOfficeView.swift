@@ -100,6 +100,9 @@ struct LivingOfficeView: View {
                 case .agent(let occupant):
                     AgentSheet(card: occupant.card)
                         .environmentObject(state)
+                case .handOver:
+                    HandOverSheet()
+                        .environmentObject(state)
                 case .triage:
                     DraftingFloorTriageSheet()
                         .environmentObject(state)
@@ -138,14 +141,53 @@ struct LivingOfficeView: View {
         }
     }
 
+    /// The time of the last good check, while the board can't be reached.
+    private var stoppedAt: String? {
+        guard state.connectionTrouble != nil else { return nil }
+        return HumanTimeFormatter.date(from: state.fetchedAt).map { HumanTimeFormatter.moment($0) }
+    }
+
+    /// Nothing runs, nothing is stuck and nothing waits for the person.
+    private func isQuiet(_ model: NativeOfficeScreenModel) -> Bool {
+        guard !isListMode, state.connectionTrouble == nil, model.exception.sentence == nil,
+              model.floor.unassignedTasks.isEmpty else { return false }
+        return !state.requests.contains { [.running, .blocked, .review].contains($0.status) }
+    }
+
+    private func wallMessage(isQuiet: Bool) -> ControlRoomWall.Message? {
+        if isQuiet {
+            return .init(title: "A quiet moment", words: "Nothing is running or waiting for you.")
+        }
+        guard state.connectionTrouble != nil,
+              let date = HumanTimeFormatter.date(from: state.fetchedAt) else { return nil }
+        return .init(
+            title: HumanTimeFormatter.clock(date),
+            words: "The clock stopped at the last good check",
+            isStopped: true)
+    }
+
+    private func quietOffice(model: NativeOfficeScreenModel) -> some View {
+        let board = state.boardPageModel()
+        return QuietOffice(
+            finished: board.finishedToday,
+            next: board.nextUp,
+            resting: (model.office.occupants + model.office.alsoHere).filter { $0.state != .queued },
+            onSelect: selectAgent,
+            onHandOver: { destination = .handOver })
+    }
+
     @ViewBuilder
     private func officeContent(model: NativeOfficeScreenModel) -> some View {
+        let isQuiet = isQuiet(model)
         ScrollView {
             if hasBoardSnapshot {
                 VStack(alignment: .leading, spacing: 0) {
                     VStack(alignment: .leading, spacing: 12) {
                         if state.source == .demo {
                             demoNotice
+                        }
+                        if let trouble = state.connectionTrouble {
+                            DisconnectedStrip(trouble: trouble)
                         }
                         needsYouStrip(model: model)
                     }
@@ -157,21 +199,34 @@ struct LivingOfficeView: View {
                         title: state.connection == .cached ? "Saved copy" : "Right now",
                         note: state.fetchedAt.map { "Checked \(HumanTimeFormatter.label($0))" },
                         workload: model.workload,
-                        onSelect: { destination = .workload($0) })
+                        onSelect: { destination = .workload($0) },
+                        message: wallMessage(isQuiet: isQuiet))
 
                     VStack(alignment: .leading, spacing: 26) {
                         if let focusedOccupant = model.occupant(id: focusedOccupantID) {
                             focusCard(for: focusedOccupant)
                         }
-                        OfficeFloorView(
-                            model: model,
-                            isListMode: isListMode,
-                            focusedOccupantID: model.occupant(id: focusedOccupantID)?.id,
-                            focusRecord: { state.focusRecord(for: .desk($0.id)) },
-                            onSelect: selectAgent,
-                            onNeedsAttention: { destination = .triage },
-                            onSelectDocument: { destination = .document($0) },
-                            onShowInTray: { destination = .inTray })
+                        if isQuiet {
+                            quietOffice(model: model)
+                        } else {
+                            OfficeFloorView(
+                                model: model,
+                                isListMode: isListMode,
+                                focusedOccupantID: model.occupant(id: focusedOccupantID)?.id,
+                                focusRecord: { state.focusRecord(for: .desk($0.id)) },
+                                onSelect: selectAgent,
+                                onNeedsAttention: { destination = .triage },
+                                onSelectDocument: { destination = .document($0) },
+                                onShowInTray: { destination = .inTray },
+                                stoppedWords: stoppedAt.map { "As of \($0)" })
+                        }
+                        if state.connectionTrouble != nil {
+                            Text("You can read everything here. Approving and handing over wait until the board is back.")
+                                .font(.subheadline)
+                                .foregroundStyle(ControlRoomColor.secondaryInk)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.horizontal, 6)
+                        }
                         boardDetails(model: model)
                     }
                     .padding(.horizontal, 14)
@@ -288,6 +343,7 @@ struct LivingOfficeView: View {
 private enum LivingOfficeDestination: Identifiable {
     case insights
     case agent(LivingOfficeOccupant)
+    case handOver
     case triage
     case inTray
     case workload(WorkloadCounter)
@@ -299,6 +355,7 @@ private enum LivingOfficeDestination: Identifiable {
         switch self {
         case .insights: "insights"
         case .agent(let occupant): "agent:\(occupant.id)"
+        case .handOver: "hand-over"
         case .triage: "triage"
         case .inTray: "in-tray"
         case .workload(let counter): "workload:\(counter.id)"

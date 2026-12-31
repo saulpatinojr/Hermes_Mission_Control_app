@@ -17,6 +17,9 @@ struct BoardView: View {
         let model = state.boardPageModel()
         NavigationStack {
             ControlRoomPage {
+                if let trouble = state.connectionTrouble {
+                    DisconnectedStrip(trouble: trouble)
+                }
                 VStack(alignment: .leading, spacing: 12) {
                     SearchLink()
                     FilterChips(

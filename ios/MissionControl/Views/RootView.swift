@@ -116,6 +116,7 @@ struct RootView: View {
 
 struct RootStatusHeader: View {
     @EnvironmentObject private var state: AppState
+    @State private var isShowingConnection = false
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
@@ -139,14 +140,23 @@ struct RootStatusHeader: View {
                         Text(state.activeEnvironmentName)
                             .font(.headline)
                         Spacer()
-                        WorkTag(
-                            NativeHumanCopy.sentenceCase(
-                                state.identityState == .mismatch
-                                    ? "CONNECTION MISMATCH"
-                                    : status.badgeTitle),
-                            color: state.identityState == .mismatch
-                                ? ControlRoomColor.failed
-                                : status.badgeTone.controlRoomColor)
+                        Button {
+                            isShowingConnection = true
+                        } label: {
+                            WorkTag(
+                                NativeHumanCopy.sentenceCase(
+                                    state.identityState == .mismatch
+                                        ? "CONNECTION MISMATCH"
+                                        : status.badgeTitle),
+                                color: state.identityState == .mismatch
+                                    ? ControlRoomColor.failed
+                                    : status.badgeTone.controlRoomColor)
+                                .padding(.vertical, 6)
+                                .padding(.leading, 12)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityHint("Shows what is running and what was interrupted.")
                     }
                     // Nothing to say while the connection is the saved one.
                     if state.identityState != .verified {
@@ -180,6 +190,9 @@ struct RootStatusHeader: View {
                 .padding(.horizontal)
                 .padding(.vertical, 7)
             }
+        }
+        .sheet(isPresented: $isShowingConnection) {
+            ConnectionSheet().environmentObject(state)
         }
     }
 

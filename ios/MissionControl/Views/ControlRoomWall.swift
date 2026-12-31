@@ -9,6 +9,15 @@ struct ControlRoomWall: View {
     let note: String?
     let workload: NativeWorkloadSnapshot
     let onSelect: (WorkloadCounter) -> Void
+    /// Shown in place of the four counts.
+    var message: Message?
+
+    struct Message: Equatable {
+        var title: String
+        var words: String
+        /// The room is dim while the board can't be reached.
+        var isStopped = false
+    }
 
     static let counters: [WorkloadCounter] = [.workingNow, .stuck, .waitingForReview, .linedUp]
 
@@ -28,7 +37,11 @@ struct ControlRoomWall: View {
                         drawWall(in: context, width: size.width)
                     }
                     .accessibilityHidden(true)
-                    counts
+                    if message?.isStopped == true {
+                        Color.black.opacity(0.45)
+                            .accessibilityHidden(true)
+                    }
+                    screenContent
                         .padding(.horizontal, 6)
                         .padding(.vertical, 9)
                         .frame(
@@ -38,6 +51,26 @@ struct ControlRoomWall: View {
                 }
             }
             .frame(height: CGFloat(Self.rows) * Self.cell)
+        }
+    }
+
+    @ViewBuilder
+    private var screenContent: some View {
+        if let message {
+            VStack(spacing: 5) {
+                Text(message.title)
+                    .font(message.isStopped ? .largeTitle.weight(.heavy) : .title3.bold())
+                    .foregroundStyle(message.isStopped ? ControlRoomColor.screenQuiet : .white)
+                Text(message.words)
+                    .font(.footnote)
+                    .foregroundStyle(ControlRoomColor.screenText)
+                    .multilineTextAlignment(.center)
+            }
+            .minimumScaleFactor(0.7)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .accessibilityElement(children: .combine)
+        } else {
+            counts
         }
     }
 
@@ -86,15 +119,15 @@ struct ControlRoomWall: View {
     /// With very large text the scene makes room for the words.
     private var largeTextScreen: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(title)
+            Text(message?.title ?? title)
                 .font(.headline)
                 .foregroundStyle(.white)
-            if let note {
-                Text(note)
+            if let words = message?.words ?? note {
+                Text(words)
                     .font(.caption)
                     .foregroundStyle(ControlRoomColor.screenText)
             }
-            ForEach(Self.counters) { counter in
+            ForEach(message == nil ? Self.counters : []) { counter in
                 let count = workload.counter(counter)?.count ?? 0
                 Button {
                     onSelect(counter)
