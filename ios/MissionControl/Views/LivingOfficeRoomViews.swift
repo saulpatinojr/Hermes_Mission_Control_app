@@ -13,6 +13,8 @@ struct OfficeFloorView: View {
     let onNeedsAttention: () -> Void
     let onSelectDocument: (HermesOutput) -> Void
     let onShowInTray: () -> Void
+    /// "As of yesterday, 3:00 PM" while the board can't be reached.
+    var stoppedWords: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 26) {
@@ -94,7 +96,8 @@ struct OfficeFloorView: View {
                         frequentlyOpenedRecord: focusRecord(occupant),
                         action: { onSelect(occupant) },
                         onNeedsAttention: onNeedsAttention,
-                        onSelectDocument: onSelectDocument)
+                        onSelectDocument: onSelectDocument,
+                        stoppedWords: stoppedWords)
                 }
             }
         }
@@ -181,11 +184,6 @@ struct OfficeFloorView: View {
         model.floor.standby + model.floor.alsoHereStandby
     }
 
-    private var breakRoomColumns: [GridItem] {
-        let minimum: CGFloat = dynamicTypeSize.isAccessibilitySize ? 150 : 78
-        return [GridItem(.adaptive(minimum: minimum), spacing: 6, alignment: .top)]
-    }
-
     @ViewBuilder
     private var breakRoom: some View {
         if !resting.isEmpty {
@@ -194,40 +192,54 @@ struct OfficeFloorView: View {
                 if isListMode {
                     desks(resting)
                 } else {
-                    LazyVGrid(columns: breakRoomColumns, alignment: .leading, spacing: 14) {
-                        ForEach(resting) { occupant in
-                            Button {
-                                onSelect(occupant)
-                            } label: {
-                                VStack(spacing: 3) {
-                                    RobotView(
-                                        look: occupant.card.look,
-                                        mood: .resting,
-                                        cell: 7.0 / 3.0)
-                                    Text(occupant.displayName)
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(ControlRoomColor.ink)
-                                        .multilineTextAlignment(.center)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                    Text(LivingOfficeCopy.roleLabel(occupant.card.sourceOrRole))
-                                        .font(.caption2)
-                                        .foregroundStyle(ControlRoomColor.secondaryInk)
-                                        .multilineTextAlignment(.center)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                }
-                                .frame(maxWidth: .infinity)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .opacity(isDimmed(occupant) ? 0.38 : 1)
-                            .accessibilityLabel(occupant.accessibleDescription)
-                        }
-                        PixelArtView(art: RobotArtData.coffeeMachine, cell: 7.0 / 3.0)
-                            .padding(.top, 10)
-                            .frame(maxWidth: .infinity)
-                    }
+                    BreakRoomGrid(occupants: resting, isDimmed: isDimmed, onSelect: onSelect)
                 }
             }
+        }
+    }
+}
+
+/// The agents without work, together at the coffee machine.
+struct BreakRoomGrid: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    let occupants: [LivingOfficeOccupant]
+    let isDimmed: (LivingOfficeOccupant) -> Bool
+    let onSelect: (LivingOfficeOccupant) -> Void
+
+    private var columns: [GridItem] {
+        let minimum: CGFloat = dynamicTypeSize.isAccessibilitySize ? 150 : 78
+        return [GridItem(.adaptive(minimum: minimum), spacing: 6, alignment: .top)]
+    }
+
+    var body: some View {
+        LazyVGrid(columns: columns, alignment: .leading, spacing: 14) {
+            ForEach(occupants) { occupant in
+                Button {
+                    onSelect(occupant)
+                } label: {
+                    VStack(spacing: 3) {
+                        RobotView(look: occupant.card.look, mood: .resting, cell: 7.0 / 3.0)
+                        Text(occupant.displayName)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(ControlRoomColor.ink)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text(LivingOfficeCopy.roleLabel(occupant.card.sourceOrRole))
+                            .font(.caption2)
+                            .foregroundStyle(ControlRoomColor.secondaryInk)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .opacity(isDimmed(occupant) ? 0.38 : 1)
+                .accessibilityLabel(occupant.accessibleDescription)
+            }
+            PixelArtView(art: RobotArtData.coffeeMachine, cell: 7.0 / 3.0)
+                .padding(.top, 10)
+                .frame(maxWidth: .infinity)
         }
     }
 }
@@ -259,9 +271,10 @@ struct LivingOfficeDesk: View {
     let action: () -> Void
     let onNeedsAttention: () -> Void
     let onSelectDocument: (HermesOutput) -> Void
+    var stoppedWords: String?
 
     private var shouldAnimate: Bool {
-        LivingOfficeMotionPolicy.shouldAnimate(
+        stoppedWords == nil && LivingOfficeMotionPolicy.shouldAnimate(
             state: occupant.state,
             reduceMotion: reduceMotion,
             isDemo: isDemo)
@@ -278,7 +291,7 @@ struct LivingOfficeDesk: View {
                 VStack(spacing: 0) {
                     DeskScene(
                         look: occupant.card.look,
-                        state: occupant.state,
+                        state: stoppedWords == nil ? occupant.state : .idle,
                         isMoving: shouldAnimate)
                     front
                 }
@@ -313,7 +326,7 @@ struct LivingOfficeDesk: View {
                 }
                 .padding(.top, DeskScene.height - 3)
         }
-        .opacity(isDimmed ? 0.38 : 1)
+        .opacity(isDimmed ? 0.38 : stoppedWords == nil ? 1 : 0.7)
     }
 
     private var front: some View {
@@ -325,7 +338,11 @@ struct LivingOfficeDesk: View {
                 .foregroundStyle(ControlRoomColor.ink)
                 .nativeReservedLineLimit(2, dynamicTypeSize: dynamicTypeSize)
                 .padding(.top, 2)
-            if let task = occupant.representativeTask {
+            if let stoppedWords {
+                Text(stoppedWords)
+                    .font(.caption)
+                    .foregroundStyle(ControlRoomColor.secondaryInk)
+            } else if let task = occupant.representativeTask {
                 Text("Created \(HumanTimeFormatter.label(task.createdAt))")
                     .font(.caption)
                     .foregroundStyle(ControlRoomColor.secondaryInk)

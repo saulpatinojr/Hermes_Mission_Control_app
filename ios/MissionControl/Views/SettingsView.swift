@@ -1,9 +1,9 @@
 import SwiftUI
 
-/// Settings: the data-source picker (Demo axis + saved environments)
-/// and the environment registry manager. Tokens are entered here and
-/// stored only in the Keychain; the registry record never holds one.
-struct SettingsView: View {
+/// The connections themselves: which one is used, what it may do, its checks
+/// and its address. Tokens are entered here and stored only in the Keychain;
+/// the registry record never holds one.
+struct TechnicalDetailsPage: View {
     @EnvironmentObject private var state: AppState
     @State private var editorTarget: EditorTarget?
     @State private var pendingRemoval: EnvironmentEntry?
@@ -23,22 +23,8 @@ struct SettingsView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        Group {
             Form {
-                Section("Appearance") {
-                    Picker("Color scheme", selection: Binding(
-                        get: { state.appearance },
-                        set: { state.setAppearance($0) }
-                    )) {
-                        ForEach(AppAppearance.allCases) { appearance in
-                            Text(appearance.label).tag(appearance)
-                        }
-                    }
-                }
-
-                NativeLocalFeaturesSection()
-                PushNotificationsSettingsSection()
-
                 Section("Where your agents run") {
                     sourceRow(title: "Demo", subtitle: "Demo data — not your real board", isSelected: state.source == .demo) {
                         state.selectDemo()
@@ -53,8 +39,6 @@ struct SettingsView: View {
                         }
                     }
                 }
-
-                NativeAddonsSection()
 
                 if let entry = state.activeEnvironment {
                     Section(entry.pairing?.scope == .read ? "Documents for \(entry.name)" : "Allow changes for \(entry.name)") {
@@ -224,10 +208,8 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            .navigationTitle("Settings")
-            .task(id: state.source) {
-                await state.loadAddons()
-            }
+            .navigationTitle("Technical details")
+            .navigationBarTitleDisplayMode(.inline)
             .sheet(isPresented: $isPairingPresented) {
                 PairingFlowView()
             }

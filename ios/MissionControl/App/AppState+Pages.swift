@@ -61,4 +61,58 @@ extension AppState {
         await loadBoardEvents(force: true)
         await loadPressure(force: true)
     }
+
+    // MARK: Connection
+
+    var connectionWatch: ConnectionWatch {
+        guard case .environment(let id) = source else { return ConnectionWatch() }
+        return connectionWatches[id] ?? ConnectionWatchStore().load(environmentID: id)
+    }
+
+    /// Set while the selected board can't be reached.
+    var connectionTrouble: ConnectionTrouble? {
+        guard source != .demo, connection != .live else { return nil }
+        return connectionWatch.current?.trouble
+    }
+
+    func noteConnection(_ trouble: ConnectionTrouble?, environmentID: String, at date: Date = Date()) {
+        let store = ConnectionWatchStore()
+        var watch = connectionWatches[environmentID] ?? store.load(environmentID: environmentID)
+        watch.record(trouble, at: date)
+        connectionWatches[environmentID] = watch
+        store.save(watch, environmentID: environmentID)
+    }
+
+    func connectionPageModel(now: Date = Date()) -> ConnectionPageModel {
+        ConnectionPageModel.derive(
+            .init(
+                device: DeviceWord.this,
+                connection: connection,
+                liveUpdates: eventStreamState,
+                isOtherComputer: identityState == .mismatch,
+                watch: connectionWatch,
+                boardFrom: HumanTimeFormatter.date(from: fetchedAt),
+                lastChange: boardEvents.compactMap { HumanTimeFormatter.date(from: $0.createdAt) }.max(),
+                isChecking: isRefreshing,
+                notifications: notificationFacts),
+            now: now)
+    }
+
+    /// The state of notifications for the selected connection, in words.
+    var notificationFacts: (tag: String, words: String, isOn: Bool) {
+        guard let id = activeEnvironment?.id else { return ("Off", "The demo never sends any", false) }
+        switch pushRegistrationState(for: id) {
+        case .registered: return ("On", "For what you chose in Settings", true)
+        case .waitingForSender: return ("Not set up yet", "Needs one step at Apple", false)
+        case .unsupported: return ("Not set up yet", "Your computer needs the newest version", false)
+        case .settingUp: return ("Setting up", "One moment", false)
+        case .turningOff: return ("Turning off", "One moment", false)
+        case .needsConnection: return ("Not set up yet", "They wait for the connection", false)
+        case .needsDevicePermission: return ("Off", "Not allowed on this device", false)
+        case .failed: return ("Not working", "Setting them up didn’t work", false)
+        case .removalFailed: return ("Not sure", "Turning them off didn’t reach your computer", false)
+        case .off: return ("Off", "Turn them on in Settings", false)
+        case .demo: return ("Off", "The demo never sends any", false)
+        }
+    }
 }

@@ -40,6 +40,8 @@ final class AppState: ObservableObject {
         }
     }
     @Published private(set) var connection: ConnectionState = .offline
+    /// What this device saw of each connection, by its id.
+    @Published var connectionWatches: [String: ConnectionWatch] = [:]
     @Published private(set) var identityState: IdentityState = .unverified {
         didSet {
             if oldValue != identityState { invalidateOfficeScreenModel() }
@@ -564,6 +566,8 @@ final class AppState: ObservableObject {
         pushRegistrationStates.removeValue(forKey: id)
         localFeatureStore.removeEnvironmentData(environmentID: id)
         eventStreamCursors.clear(environmentID: id)
+        connectionWatches.removeValue(forKey: id)
+        ConnectionWatchStore().clear(environmentID: id)
         authBlockedEnvironmentIDs.remove(id)
         unsupportedEnvironmentIDs.remove(id)
         if source == .environment(id: id) {
@@ -2228,6 +2232,7 @@ final class AppState: ObservableObject {
             fetchedAt = stamp
             store.saveCachedBoard(environmentId: entry.id, requests: board, fetchedAt: stamp)
             statusDetail = "The board for \(entry.name) was checked just now."
+            noteConnection(nil, environmentID: entry.id)
         } catch {
             let detail = (error as? BridgeError)?.description ?? error.localizedDescription
             if let cached = store.loadCachedBoard(environmentId: entry.id) {
@@ -2239,6 +2244,11 @@ final class AppState: ObservableObject {
                 if !requests.isEmpty { requests = [] }
                 connection = .offline
                 statusDetail = "Couldn't reach your agents, and no saved work board is available. Details: \(detail)"
+            }
+            if applicationIsActive,
+               let trouble = ConnectionTrouble.of(
+                   error, computerAnswered: healthReceivedEnvironmentID == entry.id) {
+                noteConnection(trouble, environmentID: entry.id)
             }
         }
     }
@@ -2747,6 +2757,7 @@ final class AppState: ObservableObject {
             connection = .live
             fetchedAt = stamp
             statusDetail = "The board for \(activeEnvironmentName) is up to date."
+            noteConnection(nil, environmentID: configuration.environmentID)
             agentsFeed = NativeFeedState(status: .live, fetchedAt: stamp, error: nil)
             store.saveCachedBoard(
                 environmentId: configuration.environmentID,
