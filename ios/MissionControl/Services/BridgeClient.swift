@@ -116,6 +116,9 @@ enum BridgeWriteRoute {
     static func assign(taskID: String) -> String { taskPath(taskID) + "/assign" }
     static func withdraw(taskID: String) -> String { taskPath(taskID) + "/archive" }
     static func stop(taskID: String) -> String { taskPath(taskID) + "/stop" }
+    /// Both answer finished work that waits in review, and nothing else.
+    static func approveReview(taskID: String) -> String { taskPath(taskID) + "/approve" }
+    static func sendBackReview(taskID: String) -> String { taskPath(taskID) + "/send-back" }
 
     static func approveAndResume(taskID: String) -> [String] {
         [comment(taskID: taskID), unblock(taskID: taskID)]
@@ -124,7 +127,8 @@ enum BridgeWriteRoute {
     static func all(taskID: String) -> [String] {
         [create, comment(taskID: taskID), hold(taskID: taskID),
          unblock(taskID: taskID), assign(taskID: taskID),
-         withdraw(taskID: taskID), stop(taskID: taskID)]
+         withdraw(taskID: taskID), stop(taskID: taskID),
+         approveReview(taskID: taskID), sendBackReview(taskID: taskID)]
     }
 
     private static func taskPath(_ taskID: String) -> String {
@@ -442,6 +446,34 @@ struct BridgeClient {
         }
     }
 
+    /// Runs the writes of one answer in order and stops at the first that
+    /// fails, saying what had already gone through.
+    func send(_ steps: [TaskAnswerStep], taskID: String, token: String) async throws {
+        for (index, step) in steps.enumerated() {
+            do {
+                switch step {
+                case .comment(let text):
+                    try await addComment(taskID: taskID, text: text, token: token)
+                case .unblock:
+                    try await unblockTask(taskID: taskID, token: token)
+                case .assign(let agent):
+                    try await reassignTask(taskID: taskID, assignee: agent, token: token)
+                case .approveReview(let text):
+                    _ = try await postJSON(
+                        path: BridgeWriteRoute.approveReview(taskID: taskID),
+                        token: token, body: ["text": text], operation: "approval")
+                case .sendBackReview(let text):
+                    _ = try await postJSON(
+                        path: BridgeWriteRoute.sendBackReview(taskID: taskID),
+                        token: token, body: ["text": text], operation: "send back")
+                }
+            } catch where index > 0 {
+                throw BridgeError.partial(
+                    "Only part of your answer went through. Your note is saved, but the task still waits. Details: \(error)")
+            }
+        }
+    }
+
     func reassignTask(taskID: String, assignee: String, token: String) async throws {
         let cleanAssignee = assignee.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanAssignee.isEmpty else { throw BridgeError.invalidRequest("An assignee is required.") }
@@ -497,6 +529,7 @@ struct BridgeClient {
         var health = BridgeHealth(ok: ok, statusText: statusText, taskCounts: counts,
                                   identity: identity, checkedAt: Date())
         health.protocolVersion = BridgeProtocolStatus.reportedVersion(in: record)
+        health.taskVerbs = Set(record["task_verbs"] as? [String] ?? [])
         return health
     }
 

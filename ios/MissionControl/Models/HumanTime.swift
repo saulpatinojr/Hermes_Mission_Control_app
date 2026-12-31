@@ -62,6 +62,25 @@ enum HumanTimeFormatter {
         return formatted(date, format: format, timeZone: timeZone)
     }
 
+    /// A clock time today, "yesterday, 3:00 PM", or the day itself.
+    static func moment(
+        _ date: Date,
+        relativeTo now: Date = Date(),
+        timeZone: TimeZone = .current
+    ) -> String {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        if calendar.isDate(date, inSameDayAs: now) {
+            return clockString(date, timeZone: timeZone)
+        }
+        if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
+           calendar.isDate(date, inSameDayAs: yesterday) {
+            return "yesterday, \(clockString(date, timeZone: timeZone))"
+        }
+        let sameYear = calendar.component(.year, from: now) == calendar.component(.year, from: date)
+        return formatted(date, format: sameYear ? "MMM d" : "MMM d, yyyy", timeZone: timeZone)
+    }
+
     static func date(from rawValue: String?) -> Date? {
         guard let value = rawValue?.trimmingCharacters(in: .whitespacesAndNewlines),
               !value.isEmpty else { return nil }

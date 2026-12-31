@@ -81,6 +81,8 @@ struct OutputCard: View {
     @EnvironmentObject private var state: AppState
     @State private var isShowingProvenance = false
     let output: HermesOutput
+    /// Off on the page of the task itself.
+    var showsTask = true
 
     private var parentRequest: HermesRequest? {
         state.requests.first { $0.id == output.taskId }
@@ -116,7 +118,9 @@ struct OutputCard: View {
             Text("From \(NativeHumanCopy.assigneeDisplayName(output.producingAgent)) · \(HumanTimeFormatter.label(output.createdAt))")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            if let parentRequest {
+            if !showsTask {
+                EmptyView()
+            } else if let parentRequest {
                 NavigationLink {
                     RequestDetailView(task: parentRequest)
                 } label: {

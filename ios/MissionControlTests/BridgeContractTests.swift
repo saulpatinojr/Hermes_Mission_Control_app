@@ -306,7 +306,7 @@ final class BridgeContractTests: XCTestCase {
             identityState: .verified, capabilities: readPosture))
     }
 
-    func testNativeWriteSurfaceHasNoCancelCompleteOrApproveEndpoint() {
+    func testNativeWriteSurfaceHasNoCancelOrCompleteEndpoint() {
         let taskID = "task-42"
         let routes = BridgeWriteRoute.all(taskID: taskID)
         let actionLabels = NativeWriteAction.allCases.map { $0.label.lowercased() }
@@ -319,8 +319,10 @@ final class BridgeContractTests: XCTestCase {
             "/api/tasks/task-42/assign",
             "/api/tasks/task-42/archive",
             "/api/tasks/task-42/stop",
+            "/api/tasks/task-42/approve",
+            "/api/tasks/task-42/send-back",
         ])
-        XCTAssertFalse(routes.contains { $0.contains("/cancel") || $0.contains("/complete") || $0.contains("/approve") })
+        XCTAssertFalse(routes.contains { $0.contains("/cancel") || $0.contains("/complete") })
         XCTAssertFalse(actionLabels.contains { $0.contains("cancel") || $0.contains("complete") })
         XCTAssertEqual(
             BridgeWriteRoute.approveAndResume(taskID: taskID),
