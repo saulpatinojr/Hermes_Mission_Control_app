@@ -107,7 +107,7 @@ struct RootView: View {
         switch destination {
         case .board: BoardView()
         case .office: LivingOfficeView()
-        case .outputs: OutputsView()
+        case .outputs: NavigationStack { OutputsView() }
         case .notifications: NavigationStack { HistoryPage() }
         case .settings: SettingsView()
         }

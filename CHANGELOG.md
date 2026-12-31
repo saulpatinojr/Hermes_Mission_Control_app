@@ -13,6 +13,10 @@ once, merge one before rebasing the next.
 
 ### Changed
 
+- Documents are grouped by day, with the agent that wrote each one, the task it is for and a choice of agents at the top. A document opens on a clean page with headings, lists and paragraphs in place of raw text, four text sizes and a share button, and work that waits for your review can be approved or sent back right under it. Pictures and other files say that they open on your computer only.
+
+- One search finds tasks, documents and agents, also by what an agent is good at. It opens from the work board, the Office and History.
+
 - Updates is now History. It shows one day at a time, today and the four days before: how many tasks finished, failed, got stuck or came to you, then each one with its agent, its time and how long it took or why it stopped. Today also says what is still to come. Older changes stay loaded when the board refreshes.
 
 - An agent has one page everywhere, in place of two sheets and the agent list: its robot, what it is for, what it is good at, its record, what it is doing and what it finished.

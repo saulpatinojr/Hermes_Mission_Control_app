@@ -340,6 +340,91 @@ final class BoardPageTests: XCTestCase {
         XCTAssertTrue(HandOver.isStarted(task("a", .running)))
     }
 
+    // MARK: Documents and search
+
+    private func output(
+        _ id: String, _ title: String, type: String = "text/markdown",
+        by agent: String = "beast", at date: String = "2026-12-31T15:29:00Z", available: Bool = true
+    ) -> HermesOutput {
+        HermesOutput(
+            id: id, taskId: "a", runId: nil, title: title, producingAgent: agent, status: .draft,
+            kind: .file, contentType: type, size: 10, createdAt: date, available: available)
+    }
+
+    func testDocumentsSayWhatTheyAreAndStandUnderTheirDay() {
+        let rows = [
+            output("1", "network-diagram.png", type: "image/png", at: "2026-12-30T15:00:00Z"),
+            output("2", "backup-article.md"),
+            output("3", "old.txt", type: "text/plain; charset=utf-8", at: "2026-12-28T15:00:00Z", available: false),
+        ].map { DocumentRow(output: $0, task: task("a", .running), terms: nil) }
+        XCTAssertEqual(rows.map(\.title), ["Network Diagram", "Backup Article", "Old"])
+        XCTAssertEqual(rows.map { $0.words(now: now, timeZone: zone) }, [
+            "Picture, opens on your computer only", "Text, 12 minutes ago", "Text, no longer on your computer",
+        ])
+        let days = DocumentDay.group(rows, now: now, timeZone: zone)
+        XCTAssertEqual(days.map(\.title), ["Today", "Yesterday", "Monday, Dec 28"])
+        XCTAssertTrue(rows[1].matches("backup beast"))
+        XCTAssertFalse(rows[1].matches("backup thor"))
+    }
+
+    func testADocumentIsCutIntoTheParagraphsAPageNeeds() {
+        let source = """
+        ---
+        title: hidden
+        ---
+        # Cost summary
+
+        Storage grew
+        by 12%.
+
+        ## Three savings
+        1. Keep backups for 90 days
+           instead of a year.
+        - Turn off servers
+          - at night
+        - [x] Checked
+        > Said by Fury
+        ***
+        | a | b |
+        | - | - |
+
+        ```swift
+        let a = 1
+
+        ```
+        #nottitle
+        """
+        XCTAssertEqual(DocumentBlock.parse(source), [
+            .heading(level: 1, text: "Cost summary"),
+            .paragraph("Storage grew by 12%."),
+            .heading(level: 2, text: "Three savings"),
+            .item(mark: "1.", text: "Keep backups for 90 days instead of a year.", depth: 0),
+            .item(mark: "•", text: "Turn off servers", depth: 0),
+            .item(mark: "•", text: "at night", depth: 1),
+            .item(mark: "✓", text: "Checked", depth: 0),
+            .quote("Said by Fury"),
+            .line,
+            .fixed("| a | b |\n| - | - |"),
+            .fixed("let a = 1\n"),
+            .paragraph("#nottitle"),
+        ])
+        XCTAssertEqual(DocumentBlock.parse(""), [])
+        XCTAssertEqual(DocumentBlock.parse("```\nopen"), [.fixed("open")])
+    }
+
+    func testSearchLooksThroughTasksAndWhatAgentsAreGoodAt() throws {
+        let requests = [task("a", .running, "beast"), task("b", .done, "thor")]
+        XCTAssertEqual(PageSearch.tasks("task beast", in: requests).map(\.id), ["a"])
+        XCTAssertTrue(PageSearch.tasks(" ", in: requests).isEmpty)
+        let cards = AgentRoster.makeCards(agents: [], requests: requests, isDemo: false)
+        let found = PageSearch.agents("backup", in: cards)
+        XCTAssertEqual(found.map(\.callsign), ["panther"])
+        XCTAssertEqual(
+            PageSearch.agentWords(try XCTUnwrap(found.first), query: "backup"),
+            "Terraform builder. Good at: backup and restore")
+        XCTAssertEqual(PageSearch.agents("cost analyst", in: cards).map(\.callsign), ["fury"])
+    }
+
     // MARK: Pages
 
     /// Lays out every new page once, by day, at night and with large text.
@@ -353,6 +438,9 @@ final class BoardPageTests: XCTestCase {
             AnyView(BoardView()),
             AnyView(NavigationStack { RequestDetailView(task: waiting.task) }),
             AnyView(NavigationStack { HistoryPage() }),
+            AnyView(NavigationStack { OutputsView() }),
+            AnyView(DocumentSheet(output: DemoBoard.outputs[0])),
+            AnyView(NavigationStack { SearchPage() }),
             AnyView(AgentSheet(card: try XCTUnwrap(state.rosterScreenModel().cards.first))),
             AnyView(HandOverSheet(agent: "fury")),
             AnyView(TaskAnswerSheet(request: TaskAnswerRequest(kind: .giveToAnother, task: waiting.task))),

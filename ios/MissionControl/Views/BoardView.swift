@@ -7,37 +7,26 @@ struct BoardView: View {
     @State private var isHandingOver = false
     @State private var answerRequest: TaskAnswerRequest?
     @State private var chip = BoardChip.all
-    @State private var query = ""
     @State private var showsAllFinished = false
     @State private var isShowingOverview = false
 
     /// How many finished tasks show before "Show the others".
     private static let shownFinished = 3
 
-    private var trimmedQuery: String {
-        query.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
     var body: some View {
         let model = state.boardPageModel()
         NavigationStack {
             ControlRoomPage {
                 VStack(alignment: .leading, spacing: 12) {
-                    PageSearchField(prompt: "Search the board", text: $query)
-                    if trimmedQuery.isEmpty {
-                        FilterChips(
-                            choices: BoardChip.allCases.map { FilterChoice(value: $0, label: $0.label) },
-                            selection: $chip)
-                    }
+                    SearchLink()
+                    FilterChips(
+                        choices: BoardChip.allCases.map { FilterChoice(value: $0, label: $0.label) },
+                        selection: $chip)
                 }
                 if let notice = state.writeNotice {
                     PageNotice(text: notice)
                 }
-                if trimmedQuery.isEmpty {
-                    sections(model)
-                } else {
-                    results(model)
-                }
+                sections(model)
             }
             .navigationTitle("Work board")
             .toolbar {
@@ -181,26 +170,6 @@ struct BoardView: View {
                 ? "Couldn’t reach your computer, and no board has been saved on this device yet. It comes back by itself once the computer answers."
                 : "There is nothing on the board yet. Use the plus at the top to hand over your first task.",
             isQuiet: true)
-    }
-
-    @ViewBuilder
-    private func results(_ model: BoardPageModel) -> some View {
-        let found = NativeBoardSearch.filter(
-            state.requests, using: BoardTaskFilters(query: trimmedQuery))
-        PageSection("Found", note: Self.tasks(found.count)) {
-            if found.isEmpty {
-                PanelText("No task has “\(trimmedQuery)” in its title or its agent’s name.", isQuiet: true)
-            } else {
-                PanelRows(found) { task in
-                    NavigationLink {
-                        RequestDetailView(task: task)
-                    } label: {
-                        TaskRow(task: task, words: model.words(for: task))
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-        }
     }
 
     // MARK: Rows

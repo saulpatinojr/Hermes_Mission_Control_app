@@ -243,11 +243,12 @@ struct RequestDetailView: View {
         let outputs = detailState?.outputs ?? []
         PageSection("Documents", note: outputs.isEmpty ? nil : "\(outputs.count)") {
             if !outputs.isEmpty {
-                PanelRows(outputs) { output in
-                    OutputCard(output: output, showsTask: false)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 5)
-                }
+                PanelRows(outputs.map { output in
+                    DocumentRow(
+                        output: output,
+                        task: task,
+                        terms: state.outputTextSummary(taskID: output.taskId, outputID: output.id))
+                }) { DocumentRowLink(row: $0, showsTask: false) }
             } else if detailState?.isLoading == true {
                 PanelText("Looking for documents…", isQuiet: true)
             } else if state.source != .demo && !state.capabilities.outputs.list {

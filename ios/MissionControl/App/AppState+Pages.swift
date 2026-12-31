@@ -27,6 +27,17 @@ extension AppState {
             time: taskTime(for: task.id))
     }
 
+    func documentRows() -> [DocumentRow] {
+        guard source == .demo || capabilities.outputs.list else { return [] }
+        let tasks = Dictionary(requests.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return boardOutputs.map { output in
+            DocumentRow(
+                output: output,
+                task: tasks[output.taskId],
+                terms: outputTextSummary(taskID: output.taskId, outputID: output.id))
+        }
+    }
+
     /// What the board page needs besides the task list.
     func loadBoardPage(force: Bool = false) async {
         await loadBoardEvents(force: force)
