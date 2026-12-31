@@ -162,31 +162,6 @@ enum DraftingFloorTriageKind: String, Equatable {
         case .review: "Waiting for review"
         }
     }
-
-    var actions: [DraftingFloorTriageAction] {
-        switch self {
-        case .approvalRequired, .blocked:
-            [.approveAndResume, .comment, .reassign, .open]
-        case .stoppedUnexpectedly, .review:
-            [.open, .comment]
-        }
-    }
-}
-
-enum DraftingFloorTriageAction: String, CaseIterable, Hashable {
-    case approveAndResume
-    case comment
-    case reassign
-    case open
-
-    var label: String {
-        switch self {
-        case .approveAndResume: "Approve and continue"
-        case .comment: "Add note"
-        case .reassign: "Change assignee"
-        case .open: "Open"
-        }
-    }
 }
 
 struct DraftingFloorTriageItem: Equatable, Identifiable {
@@ -197,7 +172,6 @@ struct DraftingFloorTriageItem: Equatable, Identifiable {
     var reason: String?
 
     var id: String { task.id }
-    var actions: [DraftingFloorTriageAction] { kind.actions }
 }
 
 struct DraftingFloorTriage: Equatable {

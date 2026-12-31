@@ -402,23 +402,6 @@ struct BridgeClient {
             operation: "unblock")
     }
 
-    /// The bridge has no approve endpoint. Approval is the documented
-    /// review-required comment followed by unblock, in that order.
-    func approveAndResume(taskID: String, comment: String, token: String) async throws {
-        let cleanComment = comment.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanComment.isEmpty else {
-            throw BridgeError.invalidRequest("An approval comment is required before resuming.")
-        }
-        let routes = BridgeWriteRoute.approveAndResume(taskID: taskID)
-        _ = try await postJSON(
-            path: routes[0], token: token, body: ["text": cleanComment], operation: "approval comment")
-        do {
-            _ = try await postJSON(path: routes[1], token: token, body: [:], operation: "resume")
-        } catch {
-            throw BridgeError.partial("The approval comment was recorded, but the task could not be resumed: \(error)")
-        }
-    }
-
     /// Runs the writes of one answer in order and stops at the first that
     /// fails, saying what had already gone through.
     func send(_ steps: [TaskAnswerStep], taskID: String, token: String) async throws {

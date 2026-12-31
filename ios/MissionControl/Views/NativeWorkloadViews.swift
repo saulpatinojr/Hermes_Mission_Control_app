@@ -222,57 +222,6 @@ struct NativeWorkloadCard: View {
     }
 }
 
-struct WorkloadTaskListSheet: View {
-    @EnvironmentObject private var state: AppState
-    @Environment(\.dismiss) private var dismiss
-    let counter: WorkloadCounter
-
-    private var eventsLoaded: Bool {
-        state.source != .demo
-            && (state.notificationsFeed.status == .live || state.notificationsFeed.status == .cached)
-    }
-
-    private var tasks: [HermesRequest] {
-        let snapshot = NativeWorkloadSnapshot.derive(
-            requests: state.requests,
-            events: eventsLoaded ? state.boardEvents : [],
-            eventsLoaded: eventsLoaded)
-        return snapshot.counter(counter)?.tasks ?? []
-    }
-
-    var body: some View {
-        NavigationStack {
-            List {
-                if tasks.isEmpty {
-                    Text("No tasks are in this group.")
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(tasks) { task in
-                        NavigationLink {
-                            RequestDetailView(task: task)
-                        } label: {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(task.title)
-                                    .font(.headline)
-                                Text("\(task.status.label) · \(NativeHumanCopy.assigneeDisplayName(task.assignee))")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                }
-            }
-            .navigationTitle(counter.label)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") { dismiss() }
-                }
-            }
-        }
-    }
-}
-
 struct OfficeDocumentMarkerList: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let title: String
