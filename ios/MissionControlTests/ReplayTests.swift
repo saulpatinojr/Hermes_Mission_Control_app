@@ -81,14 +81,32 @@ final class ReplayTests: XCTestCase {
         XCTAssertEqual(store.comeBack(at: now), since)
     }
 
+    /// Shows the page in a window, as the app does, and lets it play its one
+    /// change. Drawing it straight to a picture can't work: a page with a title
+    /// bar needs a window.
     @MainActor
-    func testTheReplayDraws() throws {
+    func testTheReplayDrawsAndPlays() throws {
         let replay = try XCTUnwrap(Replay.derive(
             requests: [task("a", .done)],
             events: [event(1, "a", "completed", minute: 1)], since: since, now: now))
-        let view = ReplayView(replay: replay).environmentObject(AppState())
-        let renderer = ImageRenderer(content: view.frame(width: 393, height: 852))
-        XCTAssertNotNil(renderer.uiImage)
-        XCTAssertNotNil(ImageRenderer(content: ReplayCard(replay: replay) {}.frame(width: 365)).uiImage)
+        try show(ReplayView(replay: replay).environmentObject(AppState()), seconds: Replay.secondsPerStep + 1)
+        try show(ReplayCard(replay: replay) {}, seconds: 0.1)
+    }
+
+    @MainActor
+    private func show<Content: View>(_ view: Content, seconds: Double) throws {
+        let scene = try XCTUnwrap(
+            UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
+        let host = UIHostingController(rootView: view)
+        window.rootViewController = host
+        window.isHidden = false
+        host.view.frame = window.bounds
+        host.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(seconds))
+        XCTAssertGreaterThan(host.sizeThatFits(in: window.bounds.size).height, 0)
+        window.isHidden = true
+        window.rootViewController = nil
     }
 }
