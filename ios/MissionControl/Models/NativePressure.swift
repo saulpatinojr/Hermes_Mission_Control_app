@@ -110,6 +110,19 @@ enum NativePressureLoadState: Equatable {
 }
 
 enum NativeDurationFormatter {
+    /// "28 min" or "1 h 10 min", for the narrow column of a screen.
+    static func short(_ seconds: Double) -> String {
+        guard seconds.isFinite, seconds >= 0 else { return "unknown" }
+        let minutes = Int(min(seconds, 100_000_000_000)) / 60
+        if minutes < 1 { return "under 1 min" }
+        if minutes < 60 { return "\(minutes) min" }
+        let hours = minutes / 60
+        if hours < 24 {
+            return minutes % 60 == 0 ? "\(hours) h" : "\(hours) h \(minutes % 60) min"
+        }
+        return hours / 24 == 1 ? "1 day" : "\(hours / 24) days"
+    }
+
     static func label(_ seconds: Double) -> String {
         guard seconds.isFinite, seconds >= 0 else { return "unknown" }
         let wholeSeconds = Int(min(seconds.rounded(.down), 100_000_000_000))
@@ -126,7 +139,7 @@ enum NativeDurationFormatter {
             if remainingMinutes == 0 {
                 return "\(hours) \(hours == 1 ? "hour" : "hours")"
             }
-            return "\(hours) \(hours == 1 ? "hour" : "hours") and \(remainingMinutes) minutes"
+            return "\(hours) \(hours == 1 ? "hour" : "hours") and \(remainingMinutes) \(remainingMinutes == 1 ? "minute" : "minutes")"
         }
         let days = hours / 24
         return "\(days) \(days == 1 ? "day" : "days")"

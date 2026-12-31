@@ -13,6 +13,10 @@ once, merge one before rebasing the next.
 
 ### Changed
 
+- The work board is new. It starts with the tasks that need you, each with the agent’s own question and the answer right there: Approve or Send back for work that waits for your review, Answer or Give to another for work that is stuck. Under them stand what is being worked on and for how long, what comes next, and what was finished today and how long it took. Four choices (All, Waiting on you, Stuck, Today) replace the three filter menus. Before an answer is sent, the app reads the task once more and stops if it changed.
+
+- A task has one page everywhere. It shows who has the task, what they ask, where the time went, what came out of it, its documents and notes, and what happened in plain words. Hold, stop, put away and give to another moved into the menu at the top.
+
 - Agents are easier to tell apart. Every robot on the roster holds the tool of its job (a blueprint, a key, a calculator, a pencil), and each team wears a uniform of its own: a work vest for the builders, a striped scarf for the storytellers. A two-word job, such as "Azure architect" or "Cost analyst", stands under every name in the Office, the Overview and the agent pages.
 
 - The Office and Overview have a new look on iPhone, iPad and Vision Pro: a pixel control room, sunny in light mode and at night in dark mode. A wall screen shows what is working, stuck, waiting for review and ready, and each number opens its list. Agents with work sit at a desk that says who they are, how the work is going and what it is; the others wait in the break room. A strip at the top says which tasks need you. Overview uses the same panels, wall screen and faces.

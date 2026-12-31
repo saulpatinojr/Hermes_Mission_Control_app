@@ -49,6 +49,8 @@ final class AppState: ObservableObject {
     /// How the connection's contract version compares with this app's, from the
     /// last answered health check; nil until one is answered for this connection.
     @Published private(set) var bridgeProtocol: BridgeProtocolStatus?
+    /// What the connection can do to a task, from the same health check.
+    @Published private(set) var taskVerbs: Set<String> = []
     @Published private(set) var fetchedAt: String?
     @Published private(set) var statusDetail: String = "No tasks have loaded yet."
     @Published private(set) var isRefreshing = false
@@ -390,6 +392,7 @@ final class AppState: ObservableObject {
         identityState = .unverified
         bridgeIdentity = nil
         bridgeProtocol = nil
+        taskVerbs = []
         if let cached = store.loadCachedBoard(environmentId: id) {
             if requests != cached.requests { requests = cached.requests }
             fetchedAt = cached.fetchedAt
@@ -500,6 +503,7 @@ final class AppState: ObservableObject {
                 identityState = .unverified
                 bridgeIdentity = nil
                 bridgeProtocol = nil
+                taskVerbs = []
                 connection = .offline
                 if !requests.isEmpty { requests = [] }
                 fetchedAt = nil
@@ -2019,6 +2023,34 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// Sends the person's answer. The task is read again first, and nothing
+    /// is sent when it is no longer the one they saw.
+    func answerTask(_ answer: TaskAnswer, to task: HermesRequest, seen: TaskSeen, environmentID: String) async {
+        for action in answer.actions(for: task.status) where !canWrite(action) {
+            clearWriteFeedback()
+            writeError = writeReadinessMessage
+            return
+        }
+        let action = answer.actions(for: task.status).first ?? .comment
+        await performWrite(action, environmentID: environmentID) { client, token, _ in
+            guard let now = try await client.getTaskDetail(task.id, token: token) else {
+                throw BridgeError.invalidRequest("This task is no longer on the board, so nothing was sent.")
+            }
+            if let change = seen.change(since: now) { throw BridgeError.invalidRequest(change) }
+            guard let steps = answer.steps(for: now.request.status) else {
+                throw BridgeError.invalidRequest("This answer doesn’t fit the task any more, so nothing was sent.")
+            }
+            try await client.send(steps, taskID: task.id, token: token)
+            return answer.sentMessage(for: task)
+        }
+    }
+
+    /// Finished work that waits in review needs a computer that knows how to
+    /// close or return it; everything else works with any version.
+    func canAnswerReview(_ task: HermesRequest) -> Bool {
+        source == .demo || task.status != .review || TaskAnswer.reviewVerbs.isSubset(of: taskVerbs)
+    }
+
     func reassignTask(taskID: String, assignee: String, environmentID: String) async {
         await performWrite(.reassign, environmentID: environmentID) { client, token, environmentName in
             try await client.reassignTask(taskID: taskID, assignee: assignee, token: token)
@@ -2113,6 +2145,7 @@ final class AppState: ObservableObject {
             identityState = .unverified
             bridgeIdentity = nil
             bridgeProtocol = nil
+            taskVerbs = []
             fetchedAt = nil
             statusDetail = "Demo data — not your real board. No agent connection is contacted."
             return
@@ -2198,6 +2231,7 @@ final class AppState: ObservableObject {
         bridgeIdentity = health.identity
         let protocolStatus = BridgeProtocolStatus.classify(reported: health.protocolVersion)
         if bridgeProtocol != protocolStatus { bridgeProtocol = protocolStatus }
+        if taskVerbs != health.taskVerbs { taskVerbs = health.taskVerbs }
         identityState = classifyIdentity(recorded: entry.identity, reported: health.identity)
         if let reported = health.identity, entry.identity == nil,
            let index = registry.environments.firstIndex(where: { $0.id == entry.id }) {

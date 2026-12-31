@@ -376,4 +376,6 @@ struct BridgeHealth {
     /// The contract version the connection reported, or nil when it reported
     /// none (a connection that predates the version field).
     var protocolVersion: Int? = nil
+    /// What the connection can do to a task; empty when it predates the list.
+    var taskVerbs: Set<String> = []
 }
