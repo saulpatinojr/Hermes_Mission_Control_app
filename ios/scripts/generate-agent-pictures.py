@@ -14,7 +14,7 @@ Run it after changing a drawing, then commit what it wrote:
 It needs nothing beyond the Python standard library. Every robot is our own
 design. It holds the tool of its job, so agents can be told apart by shape and
 not only by color, and it wears the uniform of its team: a work vest for the
-builders, a striped scarf for the storytellers.
+builders, a striped scarf for the storytellers. The Watcher belongs to neither.
 """
 
 from pathlib import Path
@@ -579,6 +579,29 @@ def dazzler():
     return r, i
 
 
+def watcher():
+    """A small lighthouse: the lamp room is the face, the stripes the coat."""
+    r = Robot("#C8463C")
+    r.rect(11, 0, 2, 1, "#8A97AE")
+    r.block(8, 1, 8, 2, "#C8463C", 1)
+    r.rect(6, 3, 12, 1, "#8E2F2A")
+    r.block(6, 4, 12, 8, "#FFE08A", 0)
+    r.face(7, 5, 10, "#FFF3C4", 6)
+    r.rect(4, 12, 16, 1, "#8A97AE")
+    r.rect(4, 11, 1, 1, "#8A97AE")
+    r.rect(19, 11, 1, 1, "#8A97AE")
+    r.rect(7, 15, 10, 2, "#FFFFFF")
+    r.rect(7, 19, 10, 2, "#FFFFFF")
+    r.hold(["..KKK..", ".K...K.", "KKKKKKK", ".YYYYY.", ".YWWWY.", ".YWWWY.", ".YYYYY.", "KKKKKKK"],
+           {"K": "#4A5A78", "Y": "#F2C037", "W": "#FFF8DC"}, x=-3, y=2)
+    i = item()
+    i.block(1, 2, 7, 5, "#F2C037", 1)
+    i.rect(0, 7, 9, 1, "#C98A1C")
+    i.rect(4, 0, 1, 2, "#C98A1C")
+    i.rect(4, 8, 1, 1, "#8A97AE")
+    return r, i
+
+
 def plain(tint):
     r = Robot(tint)
     r.block(6, 4, 12, 9, tint)
@@ -594,6 +617,7 @@ def plain(tint):
 AGENTS = [
     cap, thor, doctorstrange, vision, wanda, panther, antman, spidey, ironman,
     hulk, hawkeye, fury, widow, captainmarvel, xavier, beast, cyclops, dazzler,
+    watcher,
 ]
 
 

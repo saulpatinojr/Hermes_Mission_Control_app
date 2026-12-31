@@ -360,7 +360,7 @@ struct BridgeClient {
 
         var body: [String: Any] = [
             "title": cleanTitle,
-            "assignee": cleanAssignee,
+            "assignee": AgentRoster.boardName(for: cleanAssignee),
             "idempotency_key": cleanKey,
         ]
         if let tenant = tenant?.trimmingCharacters(in: .whitespacesAndNewlines), !tenant.isEmpty {
@@ -453,7 +453,7 @@ struct BridgeClient {
         _ = try await postJSON(
             path: BridgeWriteRoute.assign(taskID: taskID),
             token: token,
-            body: ["assignee": cleanAssignee],
+            body: ["assignee": AgentRoster.boardName(for: cleanAssignee)],
             operation: "assignment")
     }
 

@@ -134,7 +134,8 @@ enum AgentRoster {
     // The live fleet, reconciled December 30, 2026 (see
     // docs/delivery/22-agent-map-reconciliation.md): 13 Avengers holding
     // the architecture seats, 4 X-Men holding the HCW content seats, and
-    // Captain Marvel, adopted alongside the Avengers.
+    // Captain Marvel, adopted alongside the Avengers. The Watcher is Hermes
+    // itself and stands beside the teams.
     static let profiles: [AgentRosterProfile] = [
         profile("cap", team: "Avengers", source: "agentic-orchestrator", job: "Team lead"),
         profile("thor", team: "Avengers", source: "azure-cloud-architect", job: "Azure architect"),
@@ -154,6 +155,8 @@ enum AgentRoster {
         profile("cyclops", team: "X-Men", source: "editor", job: "Content editor"),
         profile("dazzler", team: "X-Men", source: "social", job: "Social writer"),
         profile("captainmarvel", team: "Avengers", source: "icm-knowledge-architect", job: "Knowledge keeper"),
+        // Hermes itself. The board calls it "default"; see `boardName(for:)`.
+        profile("watcher", team: "Hermes", source: "main-orchestrator", job: "Main assistant"),
     ]
 
     /// Every agent on the roster has a robot of its own, under its callsign.
@@ -190,6 +193,8 @@ enum AgentRoster {
         "bishop": "fury",
         "psylocke": "widow",
         "loki": "beast",
+        // The board's own name for the main profile.
+        "default": "watcher",
         // HCW role words → the live agent holding that seat now.
         "strategist": "xavier",
         "writer": "beast",
@@ -313,6 +318,12 @@ enum AgentRoster {
         return canonicalName(for: trimmed) ?? trimmed
     }
 
+    /// The name to send to the board, which starts nothing for a name it
+    /// doesn't know.
+    static func boardName(for callsign: String) -> String {
+        callsign == "watcher" ? "default" : callsign
+    }
+
     static func profile(callsign: String) -> AgentRosterProfile? {
         profiles.first { $0.callsign == callsign }
     }
@@ -341,10 +352,7 @@ enum AgentRoster {
     }
 
     private static func canonicalName(for agent: HermesAgent) -> String? {
-        if agent.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "default" {
-            return nil
-        }
-        return canonicalName(for: agent.name) ?? canonicalName(for: agent.role)
+        canonicalName(for: agent.name) ?? canonicalName(for: agent.role)
     }
 
     private static func canonicalName(for rawName: String) -> String? {
