@@ -4,7 +4,7 @@ import SwiftUI
 /// comes next and what got finished. Waiting tasks are answered right here.
 struct BoardView: View {
     @EnvironmentObject private var state: AppState
-    @State private var writeForm: NativeWriteForm?
+    @State private var isHandingOver = false
     @State private var answerRequest: TaskAnswerRequest?
     @State private var chip = BoardChip.all
     @State private var query = ""
@@ -43,12 +43,11 @@ struct BoardView: View {
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button {
-                        startNewTask()
+                        isHandingOver = true
                     } label: {
                         Label("Hand over a task", systemImage: "plus")
                             .labelStyle(.iconOnly)
                     }
-                    .disabled(!state.canWrite(.create))
                     Menu {
                         Button {
                             isShowingOverview = true
@@ -76,9 +75,8 @@ struct BoardView: View {
             .onChange(of: state.capabilities.execution.events) { _, _ in
                 Task { await state.loadBoardPage() }
             }
-            .sheet(item: $writeForm) { form in
-                TaskWriteFormView(form: form)
-                    .environmentObject(state)
+            .sheet(isPresented: $isHandingOver) {
+                HandOverSheet().environmentObject(state)
             }
             .sheet(item: $answerRequest) { request in
                 TaskAnswerSheet(request: request)
@@ -268,16 +266,6 @@ struct BoardView: View {
     }
 
     // MARK: Actions
-
-    private func startNewTask() {
-        guard state.canWrite(.create), let environment = state.activeEnvironment else { return }
-        state.clearWriteFeedback()
-        writeForm = NativeWriteForm(
-            kind: .newRequest,
-            task: nil,
-            environmentID: environment.id,
-            environmentName: environment.name)
-    }
 
     private func shareSummary() -> String {
         let brief = state.boardScreenModel(filters: BoardTaskFilters()).brief

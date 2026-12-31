@@ -245,6 +245,101 @@ final class BoardPageTests: XCTestCase {
         XCTAssertEqual(NativeDurationFormatter.label(3_660), "1 hour and 1 minute")
     }
 
+    // MARK: Agents and history
+
+    func testEveryAgentOnTheRosterSaysWhatItIsFor() throws {
+        for profile in AgentRoster.profiles {
+            let story = try XCTUnwrap(AgentStory.story(callsign: profile.callsign), profile.callsign)
+            XCTAssertTrue(story.purpose.hasSuffix("."), profile.callsign)
+            XCTAssertEqual(Set(story.goodAt).count, 4, profile.callsign)
+        }
+        XCTAssertNil(AgentStory.story(callsign: nil))
+    }
+
+    func testAnAgentsRecordUsesOnlyWhatTheBoardReports() throws {
+        let requests = [task("a", .done), task("b", .done), task("c", .running)]
+        var card = try XCTUnwrap(AgentRoster.makeCards(agents: [], requests: requests, isDemo: false)
+            .first { $0.callsign == "fury" })
+        XCTAssertEqual(
+            AgentRecord.derive(card: card, tasks: requests, pressure: nil),
+            AgentRecord(finished: nil, failed: nil, minutesPerTask: nil))
+        card.doneCount = 31
+        card.failedCount = 2
+        let times = try pressure([
+            ["task_id": "a", "status": "done", "time_in_state_seconds": ["running": 2_100]],
+            ["task_id": "b", "status": "done", "time_in_state_seconds": ["running": 3_660]],
+            ["task_id": "c", "status": "running", "time_in_state_seconds": ["running": 90_000]],
+        ])
+        XCTAssertEqual(
+            AgentRecord.derive(card: card, tasks: requests, pressure: times),
+            AgentRecord(finished: 31, failed: 2, minutesPerTask: 48))
+        let work = BoardPageModel.derive(requests: requests + [task("d", .review, "thor")], events: [])
+            .tasks(of: "fury")
+        XCTAssertEqual(work.open.map(\.id), ["c"])
+        XCTAssertEqual(work.finished.map(\.id), ["a", "b"])
+        XCTAssertTrue(work.waiting.isEmpty)
+    }
+
+    func testHistoryShowsOneDayAndCountsIt() throws {
+        let days = HistoryDay.lastDays(5, now: now, timeZone: zone)
+        XCTAssertEqual(days.map(\.name), ["Today", "Wed", "Tue", "Mon", "Sun"])
+        XCTAssertEqual(days.map(\.number), [nil, "30", "29", "28", "27"])
+        XCTAssertEqual(days.map(\.title).prefix(2), ["Today, Thursday", "Wednesday, Dec 30"])
+
+        let events = [
+            event(9, "a", "completed", at: "2026-12-31T15:21:00Z"),
+            event(8, "a", "heartbeat", at: "2026-12-31T15:20:00Z"),
+            event(7, "b", "blocked", payload: #"{"reason":"No access"}"#, at: "2026-12-31T14:40:00Z"),
+            event(6, "c", "blocked", message: "review-required: Enough?", at: "2026-12-31T13:54:00Z"),
+            event(5, "d", "gave_up", at: "2026-12-31T05:59:00Z"),
+        ]
+        let times = try pressure([
+            ["task_id": "a", "status": "done", "time_in_state_seconds": ["running": 1_080]],
+        ])
+        let today = HistoryPageModel.derive(
+            day: days[0], requests: [task("a", .done, "spidey")], events: events,
+            hasOlderEvents: true, pressure: times, timeZone: zone)
+        XCTAssertEqual(today.entries.map(\.kind), [.finished, .stuck, .review])
+        XCTAssertEqual(today.entries.map(\.words), ["Took 18 minutes", "No access", "Enough?"])
+        XCTAssertEqual(today.entries.first?.assignee, "spidey")
+        XCTAssertEqual(today.count(.finished), 1)
+        XCTAssertEqual(today.count(.failed), 0)
+        XCTAssertTrue(today.isWholeDay)
+
+        // 11:59 PM the evening before belongs to the day before.
+        let yesterday = HistoryPageModel.derive(
+            day: days[1], requests: [], events: events, hasOlderEvents: true, timeZone: zone)
+        XCTAssertEqual(yesterday.entries.map(\.kind), [.failed])
+        XCTAssertFalse(yesterday.isWholeDay)
+    }
+
+    func testARefreshKeepsTheOlderDaysThatWereLoaded() {
+        let older = [event(5, "a", "completed"), event(4, "a", "claimed"), event(2, "a", "created")]
+        let page = HermesBoardEventPage(
+            events: [event(6, "b", "completed"), event(5, "a", "completed")], nextBefore: "5")
+        let joined = page.joined(to: older, olderNextBefore: "2")
+        XCTAssertEqual(joined.events.map(\.eventId), [6, 5, 4, 2])
+        XCTAssertEqual(joined.nextBefore, "2")
+        // A gap in between would hide changes, so the older ones go.
+        let far = HermesBoardEventPage(events: [event(90, "b", "completed")], nextBefore: "90")
+        XCTAssertEqual(far.joined(to: older, olderNextBefore: "2"), far)
+        XCTAssertEqual(page.joined(to: [], olderNextBefore: nil), page)
+    }
+
+    func testHandingOverNeedsATitleAndKeepsItsKey() {
+        var draft = HandOver(key: "k")
+        XCTAssertEqual(draft.agentName, "Cap")
+        draft.title = "  "
+        XCTAssertFalse(draft.canSend)
+        draft.title = " Compare the two backup services "
+        XCTAssertTrue(draft.canSend)
+        XCTAssertEqual(draft.cleanTitle, "Compare the two backup services")
+        XCTAssertEqual(draft.key, "k")
+        XCTAssertFalse(HandOver.isStarted(nil))
+        XCTAssertFalse(HandOver.isStarted(task("a", .ready)))
+        XCTAssertTrue(HandOver.isStarted(task("a", .running)))
+    }
+
     // MARK: Pages
 
     /// Lays out every new page once, by day, at night and with large text.
@@ -257,6 +352,9 @@ final class BoardPageTests: XCTestCase {
         let pages: [AnyView] = [
             AnyView(BoardView()),
             AnyView(NavigationStack { RequestDetailView(task: waiting.task) }),
+            AnyView(NavigationStack { HistoryPage() }),
+            AnyView(AgentSheet(card: try XCTUnwrap(state.rosterScreenModel().cards.first))),
+            AnyView(HandOverSheet(agent: "fury")),
             AnyView(TaskAnswerSheet(request: TaskAnswerRequest(kind: .giveToAnother, task: waiting.task))),
         ]
         for page in pages {

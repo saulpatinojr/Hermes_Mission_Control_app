@@ -78,10 +78,10 @@ struct LivingOfficeLatestPanels: View {
             }
         } else if state.source != .demo && state.notificationsFeed.status != .capabilityOff {
             NavigationLink {
-                NotificationsView()
+                HistoryPage()
             } label: {
                 panel("Recent activity") {
-                    quiet("Open Updates to load recent activity.")
+                    quiet("Open History to load recent activity.")
                 }
             }
             .buttonStyle(.plain)

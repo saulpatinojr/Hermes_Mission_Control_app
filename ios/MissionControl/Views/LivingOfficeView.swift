@@ -25,11 +25,6 @@ struct LivingOfficeView: View {
                             Label("Try a what-if", systemImage: "slider.horizontal.3")
                         }
                         Button {
-                            destination = .roster
-                        } label: {
-                            Label("Agents", systemImage: "person.2")
-                        }
-                        Button {
                             destination = .insights
                         } label: {
                             Label("Overview", systemImage: "chart.bar")
@@ -90,16 +85,12 @@ struct LivingOfficeView: View {
             .refreshable { await refreshOffice() }
             .sheet(item: $destination) { destination in
                 switch destination {
-                case .roster:
-                    AgentsView().environmentObject(state)
                 case .insights:
                     NavigationStack {
                         InsightsView().environmentObject(state)
                     }
                 case .agent(let occupant):
-                    LivingOfficeAgentDetailSheet(
-                        occupant: occupant,
-                        recentWork: model.roster.recentWork(for: occupant.card))
+                    AgentSheet(card: occupant.card)
                         .environmentObject(state)
                 case .triage:
                     DraftingFloorTriageSheet()
@@ -287,7 +278,6 @@ struct LivingOfficeView: View {
 }
 
 private enum LivingOfficeDestination: Identifiable {
-    case roster
     case insights
     case agent(LivingOfficeOccupant)
     case triage
@@ -299,7 +289,6 @@ private enum LivingOfficeDestination: Identifiable {
 
     var id: String {
         switch self {
-        case .roster: "roster"
         case .insights: "insights"
         case .agent(let occupant): "agent:\(occupant.id)"
         case .triage: "triage"
