@@ -83,6 +83,11 @@ final class NativePushNotificationsTests: XCTestCase {
             NativePushRegistrationResponse.self,
             from: Data(#"{"registered":false}"#.utf8))
         XCTAssertEqual(registeredResponse, NativePushRegistrationResponse(registered: true))
+        let sendingResponse = try JSONDecoder().decode(
+            NativePushRegistrationResponse.self,
+            from: Data(#"{"registered":true,"sending":true}"#.utf8))
+        XCTAssertEqual(sendingResponse.sending, true)
+        XCTAssertNil(registeredResponse.sending)
         XCTAssertEqual(removedResponse, NativePushRegistrationResponse(registered: false))
     }
 
@@ -198,6 +203,9 @@ final class NativePushNotificationsTests: XCTestCase {
         XCTAssertEqual(
             NativePushRegistrationState.registered.label,
             "Notifications are on for this connection.")
+        XCTAssertEqual(
+            NativePushRegistrationState.waitingForSender.label,
+            "This device is ready. The computer isn’t set up to send notifications yet.")
         XCTAssertEqual(
             NativePushRegistrationState.needsDevicePermission.label,
             "Allow notifications on this device first.")

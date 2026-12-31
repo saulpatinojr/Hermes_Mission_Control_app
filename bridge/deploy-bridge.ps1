@@ -8,12 +8,13 @@
     powershell -ExecutionPolicy Bypass -File bridge\deploy-bridge.ps1 -Restart -TaskName KodaBridge
 
   In order, it:
-    1. checks that the four bridge files are in the source folder and compile;
+    1. checks that the six bridge files are in the source folder and compile;
     2. checks that the hermes command is a real executable (the bridge starts
        it directly and refuses a .cmd or .bat file);
     3. backs up the files it is about to replace;
-    4. copies bridge.py, settings.py, pairing.py and doctor.py together and
-       confirms each copy by checksum;
+    4. copies bridge.py, settings.py, pairing.py, doctor.py,
+       native_push_sender.py and native_push_apns.py together and confirms
+       each copy by checksum;
     5. runs the read-only setup check (doctor.py);
     6. with -RotateToken, replaces the shared token (see below);
     7. with -Restart, restarts the bridge and confirms /api/health.
@@ -62,7 +63,8 @@ param(
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
-$BridgeFiles = @('bridge.py', 'settings.py', 'pairing.py', 'doctor.py')
+$BridgeFiles = @('bridge.py', 'settings.py', 'pairing.py', 'doctor.py',
+    'native_push_sender.py', 'native_push_apns.py')
 $ExpectedProtocol = 1
 # Windows PowerShell 5.1 has no $IsWindows; it only runs on Windows.
 $OnWindows = (-not (Test-Path variable:IsWindows)) -or $IsWindows
@@ -122,7 +124,7 @@ if (-not (Test-Path -LiteralPath $SourceDir -PathType Container)) {
 $SourceDir = (Resolve-Path -LiteralPath $SourceDir).ProviderPath
 foreach ($name in $BridgeFiles) {
     if (-not (Test-Path -LiteralPath (Join-Path $SourceDir $name) -PathType Leaf)) {
-        Stop-Deploy "$name is missing from $SourceDir. All four files are copied together."
+        Stop-Deploy "$name is missing from $SourceDir. All six files are copied together."
     }
 }
 if (Test-Path -LiteralPath $TargetDir) {
@@ -144,7 +146,7 @@ $compileCheck = 'import sys; [compile(open(p, encoding=''utf-8'').read(), p, ''e
 $sourcePaths = $BridgeFiles | ForEach-Object { Join-Path $SourceDir $_ }
 & $python -c $compileCheck @sourcePaths
 if ($LASTEXITCODE -ne 0) { Stop-Deploy 'A bridge file does not compile. Nothing was copied.' }
-Write-Host '   four files present and valid'
+Write-Host '   six files present and valid'
 
 # --- 2. The hermes command ---------------------------------------------------
 Write-Step 'Checking the hermes command'

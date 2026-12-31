@@ -31,6 +31,17 @@ except ImportError:
         from . import pairing as _pairing
     except ImportError:
         _pairing = None
+# Optional too: a host with only bridge.py and settings.py still serves the
+# board. It just can't take notification registrations.
+try:
+    import native_push_apns as _native_push
+    import native_push_sender as _native_push_store
+except ImportError:
+    try:
+        from . import native_push_apns as _native_push
+        from . import native_push_sender as _native_push_store
+    except ImportError:
+        _native_push = _native_push_store = None
 # 1 MiB leaves ample room for long task/comment text and JSON overhead while
 # keeping ordinary write requests far below an unbounded read.
 MAX_JSON_BODY_BYTES = 1_048_576
@@ -662,16 +673,7 @@ def _native_push_con():
     """Open the bridge-owned push store; never the read-only kanban store."""
     con = sqlite3.connect(PUSH_DB, timeout=10)
     con.row_factory = sqlite3.Row
-    con.execute(
-        "CREATE TABLE IF NOT EXISTS native_push_subscriptions ("
-        " device_token TEXT NOT NULL,"
-        " platform TEXT NOT NULL CHECK(platform IN ('ios', 'visionos')),"
-        " topic TEXT NOT NULL,"
-        " preferences_json TEXT NOT NULL,"
-        " show_task_names INTEGER NOT NULL CHECK(show_task_names IN (0, 1)),"
-        " created_at INTEGER NOT NULL,"
-        " updated_at INTEGER NOT NULL,"
-        " PRIMARY KEY(device_token, platform, topic))")
+    _native_push_store.ensure_registration_table(con)
     return con
 
 def _validate_native_push_identity(body, expected_fields):
@@ -716,8 +718,11 @@ def validate_native_push_registration(body):
 def validate_native_push_removal(body):
     return _validate_native_push_identity(body, _NATIVE_PUSH_REMOVE_FIELDS)
 
-def native_push_subscribe(subscription):
-    """Insert or update one native device preference record."""
+def native_push_subscribe(subscription, device_id=None):
+    """Insert or update one native device preference record.
+
+    ``device_id`` is the paired device that asked, or None for the shared
+    token. The latest registration of a phone decides which one it is."""
     now = int(time.time())
     preferences_json = json.dumps(
         subscription["preferences"], sort_keys=True, separators=(",", ":"))
@@ -727,15 +732,16 @@ def native_push_subscribe(subscription):
             con.execute(
                 "INSERT INTO native_push_subscriptions"
                 " (device_token, platform, topic, preferences_json,"
-                " show_task_names, created_at, updated_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?)"
+                " show_task_names, created_at, updated_at, device_id)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
                 " ON CONFLICT(device_token, platform, topic) DO UPDATE SET"
                 " preferences_json = excluded.preferences_json,"
                 " show_task_names = excluded.show_task_names,"
-                " updated_at = excluded.updated_at",
+                " updated_at = excluded.updated_at,"
+                " device_id = excluded.device_id",
                 (subscription["device_token"], subscription["platform"],
                  subscription["topic"], preferences_json,
-                 int(subscription["show_task_names"]), now, now))
+                 int(subscription["show_task_names"]), now, now, device_id))
             con.commit()
         finally:
             con.close()
@@ -753,6 +759,9 @@ def native_push_remove(identity):
             con.commit()
         finally:
             con.close()
+
+# True once this process has started sending to Apple; set at startup.
+NATIVE_PUSH_SENDING = False
 
 DISPATCH_IDEMPOTENCY_WINDOW_SECONDS = 10 * 60
 _dispatch_idempotency_lock = threading.Lock()
@@ -1160,8 +1169,10 @@ _EXACT_ROUTE_CLASSES = {
     ("POST", "/api/tasks"): ROUTE_CONTROLS,
     ("POST", "/api/push/subscribe"): ROUTE_LEGACY_ONLY,
     ("POST", "/api/push/unsubscribe"): ROUTE_LEGACY_ONLY,
-    ("PUT", "/api/push/subscription"): ROUTE_LEGACY_ONLY,
-    ("DELETE", "/api/push/subscription"): ROUTE_LEGACY_ONLY,
+    # A phone's own notification choices change nothing on the board, so
+    # access to read the board is enough to set them.
+    ("PUT", "/api/push/subscription"): ROUTE_READ,
+    ("DELETE", "/api/push/subscription"): ROUTE_READ,
 }
 _TASK_READ_PATTERNS = (
     re.compile(r"\A/api/task/[^/]+\Z"),
@@ -1296,6 +1307,18 @@ def _device_is_active(device_id):
         return store.device_status(device_id) == _pairing.DEVICE_ACTIVE
     except (ValueError, sqlite3.Error, OSError):
         return False
+
+
+def _device_keeps_notifications(device_id):
+    """Whether a paired device may still be told about work.
+
+    Unlike ``_device_is_active`` this lets a store error through: the caller
+    deletes what is no longer allowed, and must not do that over a busy or
+    unreadable file."""
+    if _pairing is None or not PAIRING_DB:
+        return False
+    store = _pairing.PairingStore.open_existing(PAIRING_DB)
+    return store.device_status(device_id) == _pairing.DEVICE_ACTIVE
 
 
 def _touch_device_best_effort(store, device_id):
@@ -2704,21 +2727,30 @@ class H(BaseHTTPRequestHandler):
                 self._json({"ok": False, "error": "not found"}, 404)
     def do_PUT(self):
         u = urlparse(self.path); q = parse_qs(u.query, keep_blank_values=True)
+        device_id = None
         if self._has_device_credential():
-            if self._authorize_device("PUT", u) is None:
+            device_id = self._authorize_device("PUT", u)
+            if device_id is None:
                 return
         elif not self._native_push_auth(q):
             return
         if u.path != "/api/push/subscription":
             return self._json({"ok": False, "error": "not found"}, 404)
+        if _native_push is None:
+            return self._json(
+                {"ok": False,
+                 "error": "notifications are not installed on this bridge"},
+                501)
         body = self._read_native_push_json()
         if body is None:
             return self._json({"ok": False, "error": "invalid JSON body"}, 400)
         subscription, error = validate_native_push_registration(body)
         if error:
             return self._json({"ok": False, "error": error}, 400)
-        native_push_subscribe(subscription)
-        return self._json({"registered": True})
+        native_push_subscribe(subscription, device_id)
+        # Say whether anything will arrive, so the app never promises more.
+        return self._json(
+            {"registered": True, "sending": NATIVE_PUSH_SENDING})
     def do_DELETE(self):
         u = urlparse(self.path); q = parse_qs(u.query, keep_blank_values=True)
         if self._has_device_credential():
@@ -2728,6 +2760,11 @@ class H(BaseHTTPRequestHandler):
             return
         if u.path != "/api/push/subscription":
             return self._json({"ok": False, "error": "not found"}, 404)
+        if _native_push is None:
+            return self._json(
+                {"ok": False,
+                 "error": "notifications are not installed on this bridge"},
+                501)
         body = self._read_native_push_json()
         if body is None:
             return self._json({"ok": False, "error": "invalid JSON body"}, 400)
@@ -2739,6 +2776,9 @@ class H(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     SPINE.ensure_started()
+    if _native_push is not None:
+        NATIVE_PUSH_SENDING = _native_push.start(
+            PUSH_DB, DB, SPINE, _device_keeps_notifications)
     servers = []
     hosts = ["127.0.0.1"]
     tailnet_ip = os.environ.get("BRIDGE_TAILNET_IP", "").strip()

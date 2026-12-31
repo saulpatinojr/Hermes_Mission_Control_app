@@ -2,7 +2,7 @@
 
 This module only builds bounded payload plans and records their cursor and
 deduplication state in the bridge-owned push database. It has no transport,
-startup hook, timer, or Apple service integration.
+startup hook, or timer of its own; native_push_apns.py supplies those.
 """
 
 import hashlib
@@ -52,6 +52,37 @@ _COPY = {
         "Failed: ",
     ),
 }
+
+
+def ensure_registration_table(con):
+    """Create the registration table, or add the column older ones lack.
+
+    ``device_id`` names the paired device that registered, so its
+    notifications end when its access does. It is empty for a phone that
+    connected with the shared token.
+    """
+    con.execute(
+        "CREATE TABLE IF NOT EXISTS native_push_subscriptions ("
+        " device_token TEXT NOT NULL,"
+        " platform TEXT NOT NULL CHECK(platform IN ('ios', 'visionos')),"
+        " topic TEXT NOT NULL,"
+        " preferences_json TEXT NOT NULL,"
+        " show_task_names INTEGER NOT NULL CHECK(show_task_names IN (0, 1)),"
+        " created_at INTEGER NOT NULL,"
+        " updated_at INTEGER NOT NULL,"
+        " device_id TEXT,"
+        " PRIMARY KEY(device_token, platform, topic))"
+    )
+    columns = {row[1] for row in con.execute(
+        "PRAGMA table_info(native_push_subscriptions)")}
+    if "device_id" not in columns:
+        try:
+            con.execute(
+                "ALTER TABLE native_push_subscriptions ADD COLUMN device_id TEXT")
+        except sqlite3.OperationalError as exc:
+            # Another connection added it between the look and the change.
+            if "duplicate column" not in str(exc).lower():
+                raise
 
 
 @dataclass(frozen=True)
@@ -264,18 +295,8 @@ class NativePushPlanner:
     def _connect(self):
         con = sqlite3.connect(self.push_db_path, timeout=10)
         con.row_factory = sqlite3.Row
-        # Match the existing registration store. This is not the kanban DB.
-        con.execute(
-            "CREATE TABLE IF NOT EXISTS native_push_subscriptions ("
-            " device_token TEXT NOT NULL,"
-            " platform TEXT NOT NULL CHECK(platform IN ('ios', 'visionos')),"
-            " topic TEXT NOT NULL,"
-            " preferences_json TEXT NOT NULL,"
-            " show_task_names INTEGER NOT NULL CHECK(show_task_names IN (0, 1)),"
-            " created_at INTEGER NOT NULL,"
-            " updated_at INTEGER NOT NULL,"
-            " PRIMARY KEY(device_token, platform, topic))"
-        )
+        # The registration store is the bridge's own. This is not the kanban DB.
+        ensure_registration_table(con)
         con.execute(
             "CREATE TABLE IF NOT EXISTS native_push_sender_state ("
             " sender_id TEXT PRIMARY KEY,"
@@ -315,6 +336,50 @@ class NativePushPlanner:
                 (SENDER_ID,),
             ).fetchone()
             return row["event_cursor"] if row else None
+        finally:
+            con.close()
+
+    def restart_at(self, current_head_event_id):
+        """Follow a replaced board: its event numbers started again."""
+        head = _head_id(current_head_event_id)
+        con = self._connect()
+        try:
+            con.execute(
+                "UPDATE native_push_sender_state SET event_cursor = ? "
+                "WHERE sender_id = ?", (head, SENDER_ID))
+            # Records of the old board's numbers would hide the new board's.
+            con.execute("DELETE FROM native_push_event_records")
+            con.execute(
+                "DELETE FROM native_push_delivery_outcomes"
+                if con.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+                    "AND name = 'native_push_delivery_outcomes'").fetchone()
+                else "SELECT 1")
+            con.commit()
+        except Exception:
+            con.rollback()
+            raise
+        finally:
+            con.close()
+
+    def forget_devices_unless(self, is_active):
+        """Drop the registrations of paired devices that lost their access."""
+        con = self._connect()
+        try:
+            device_ids = [row["device_id"] for row in con.execute(
+                "SELECT DISTINCT device_id FROM native_push_subscriptions "
+                "WHERE device_id IS NOT NULL")]
+            gone = [device_id for device_id in device_ids
+                    if not is_active(device_id)]
+            for device_id in gone:
+                con.execute(
+                    "DELETE FROM native_push_subscriptions WHERE device_id = ?",
+                    (device_id,))
+            con.commit()
+            return len(gone)
+        except Exception:
+            con.rollback()
+            raise
         finally:
             con.close()
 

@@ -18,6 +18,7 @@ import sys
 import tempfile
 import time
 import unittest
+from contextlib import closing
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
@@ -428,15 +429,13 @@ class DeviceAuthProbe(unittest.TestCase):
 
     # -- legacy-only routes ----------------------------------------------
 
-    def test_push_routes_are_legacy_only(self):
+    def test_browser_push_routes_are_legacy_only(self):
         legacy_only = (
             ("GET", "/api/push/key", None),
             ("GET", "/api/push/status", None),
             ("POST", "/api/push/subscribe", {"endpoint": "https://push.example.test/1",
                                              "keys": {"p256dh": "k", "auth": "a"}}),
             ("POST", "/api/push/unsubscribe", {"endpoint": "https://push.example.test/1"}),
-            ("PUT", "/api/push/subscription", {}),
-            ("DELETE", "/api/push/subscription", {}),
         )
         for device in (self.read_dev, self.ctrl_dev):
             for method, path, body in legacy_only:
@@ -450,6 +449,33 @@ class DeviceAuthProbe(unittest.TestCase):
             status, _, _ = self.bridge.request(
                 method, path, headers=self._legacy_hdr(), body=body)
             self.assertNotIn(status, (401, 403))
+
+    def test_paired_devices_set_their_own_notifications(self):
+        phone = {"device_token": "c3" * 32, "platform": "ios",
+                 "topic": "com.fixture.missioncontrol"}
+        body = {**phone, "show_task_names": False, "preferences": {
+            "finished": True, "stuck": True, "needs_approval": True,
+            "failed": True, "time_sensitive_approval": False}}
+        def owners():
+            with closing(sqlite3.connect(self.bridge.push_db)) as con:
+                return [row[0] for row in con.execute(
+                    "SELECT device_id FROM native_push_subscriptions"
+                    " WHERE device_token = ?", (phone["device_token"],))]
+
+        for device in (self.read_dev, self.ctrl_dev):
+            with self.subTest(scope=device.scope):
+                status, _, data = self.bridge.request(
+                    "PUT", "/api/push/subscription",
+                    headers=self._dev_hdr(device), body=body)
+                self.assertEqual(status, 200)
+                self.assertEqual(json.loads(data),
+                                 {"registered": True, "sending": False})
+                self.assertEqual(owners(), [device.device_id])
+        status, _, _ = self.bridge.request(
+            "DELETE", "/api/push/subscription",
+            headers=self._dev_hdr(self.read_dev), body=phone)
+        self.assertEqual(status, 200)
+        self.assertEqual(owners(), [])
 
     # -- secret-safe logs -------------------------------------------------
 

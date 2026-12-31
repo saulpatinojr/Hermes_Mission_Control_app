@@ -184,17 +184,18 @@ stuck or waiting work, approval requests, and failures. Time-sensitive delivery
 for `needs_approval` notifications is a separate setting, applies only to that
 kind, and is off by default.
 
-The app-side registration contract for a future bridge sender is:
+The registration contract with the bridge is:
 
 | Request | Fields |
 | --- | --- |
 | `PUT /api/push/subscription` | `device_token` (Apple-provided token), `platform` (`ios` or `visionos`), `topic` (the app bundle ID), `preferences` (`finished`, `stuck`, `needs_approval`, `failed`, `time_sensitive_approval` booleans), and `show_task_names` (boolean) |
 | `DELETE /api/push/subscription` | `device_token`, `platform`, and `topic` |
-| Successful registration response | `registered` is `true` |
+| Successful registration response | `registered` is `true`; `sending` says whether the bridge has an Apple key and can send. Without it the app says the device is ready but the computer is not. |
 | Successful removal response | `registered` is `false` |
 
 Both requests use the existing authenticated connection and its
-`X-Bridge-Token` header; the token is never placed in a URL. The device token
+`X-Bridge-Token` header, or `X-Device-Credential` on a device the computer
+approved; neither is ever placed in a URL. The device token
 is sent only in the authenticated request body. A bridge that does not support
 these requests is shown as unable to send notifications; the app does not claim
 that registration succeeded.
@@ -244,6 +245,7 @@ banner presentation still need on-device verification.
 
 1. Write controls with named confirmations, enabled per environment
    only after that environment's own verification.
-2. Bridge-side push registration and notification sending.
+2. A first notification on a real device (the bridge can send once its Apple
+   key is set; see `bridge/README.md`).
 3. visionOS-specific UI polish (the visionOS target shares the
    SwiftUI sources today and compiles as-is).

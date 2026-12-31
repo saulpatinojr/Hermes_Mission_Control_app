@@ -140,6 +140,8 @@ enum NativePushRegistrationState: Equatable {
     case settingUp
     case turningOff
     case registered
+    /// This device is registered, but the computer has no Apple key yet.
+    case waitingForSender
     case unsupported
     case failed
     case removalFailed
@@ -153,6 +155,7 @@ enum NativePushRegistrationState: Equatable {
         case .settingUp: "Setting up notifications…"
         case .turningOff: "Turning off notifications…"
         case .registered: "Notifications are on for this connection."
+        case .waitingForSender: "This device is ready. The computer isn’t set up to send notifications yet."
         case .unsupported: "This connection can’t send notifications yet."
         case .failed: "Couldn’t set up notifications for this connection."
         case .removalFailed: "Couldn’t turn off notifications for this connection."
@@ -203,6 +206,9 @@ struct NativePushUnregistrationBody: Codable, Equatable {
 
 struct NativePushRegistrationResponse: Decodable, Equatable {
     var registered: Bool
+    /// Whether the bridge is set up to send. A bridge that doesn't say is
+    /// older than sending itself.
+    var sending: Bool?
 }
 
 struct NativePushPayload: Equatable {
