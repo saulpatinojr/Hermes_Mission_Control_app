@@ -1701,10 +1701,13 @@ final class AppState: ObservableObject {
         defer { isLoadingNotifications = false }
         do {
             let client = try BridgeClient(bridgeUrl: entry.bridgeUrl, authKind: entry.authKind)
-            let page = try await client.listBoardEvents(
+            let newest = try await client.listBoardEvents(
                 token: KeychainStore.token(for: entry.id) ?? "",
                 limit: 50)
             guard currentScope == scope else { return }
+            let page = feedWasLive
+                ? newest.joined(to: boardEvents, olderNextBefore: notificationsNextBefore)
+                : newest
             if boardEvents != page.events { boardEvents = page.events }
             let fetchedNotifications = deriveNotifications(events: page.events)
             if notifications != fetchedNotifications { notifications = fetchedNotifications }
@@ -2000,6 +2003,22 @@ final class AppState: ObservableObject {
                 token: token)
             return "Task created for \(environmentName)."
         }
+    }
+
+    /// Puts a new task on the board and returns its number there, or nil when
+    /// it didn't go through. The draft's key makes a second try safe.
+    func handOver(_ draft: HandOver, environmentID: String) async -> String? {
+        var created: String?
+        await performWrite(.create, environmentID: environmentID) { client, token, _ in
+            created = try await client.createTask(
+                title: draft.cleanTitle,
+                assignee: draft.agent,
+                tenant: nil,
+                idempotencyKey: draft.key,
+                token: token)
+            return "\(draft.agentName) has the task."
+        }
+        return created
     }
 
     func addComment(taskID: String, text: String, environmentID: String) async {

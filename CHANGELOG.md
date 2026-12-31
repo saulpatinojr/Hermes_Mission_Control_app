@@ -13,6 +13,12 @@ once, merge one before rebasing the next.
 
 ### Changed
 
+- Updates is now History. It shows one day at a time, today and the four days before: how many tasks finished, failed, got stuck or came to you, then each one with its agent, its time and how long it took or why it stopped. Today also says what is still to come. Older changes stay loaded when the board refreshes.
+
+- An agent has one page everywhere, in place of two sheets and the agent list: its robot, what it is for, what it is good at, its record, what it is doing and what it finished.
+
+- Handing over a task is a page of its own. You pick the agent by its robot, write the task and what the agent should know, and see it arrive: on the board, with its instructions, and picked up.
+
 - The work board is new. It starts with the tasks that need you, each with the agent’s own question and the answer right there: Approve or Send back for work that waits for your review, Answer or Give to another for work that is stuck. Under them stand what is being worked on and for how long, what comes next, and what was finished today and how long it took. Four choices (All, Waiting on you, Stuck, Today) replace the three filter menus. Before an answer is sent, the app reads the task once more and stops if it changed.
 
 - A task has one page everywhere. It shows who has the task, what they ask, where the time went, what came out of it, its documents and notes, and what happened in plain words. Hold, stop, put away and give to another moved into the menu at the top.

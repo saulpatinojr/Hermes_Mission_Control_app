@@ -62,6 +62,10 @@ enum HumanTimeFormatter {
         return formatted(date, format: format, timeZone: timeZone)
     }
 
+    static func clock(_ date: Date, timeZone: TimeZone = .current) -> String {
+        clockString(date, timeZone: timeZone)
+    }
+
     /// A clock time today, "yesterday, 3:00 PM", or the day itself.
     static func moment(
         _ date: Date,

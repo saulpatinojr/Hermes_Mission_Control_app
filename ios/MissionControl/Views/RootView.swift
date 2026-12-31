@@ -79,7 +79,7 @@ struct RootView: View {
                 .tabItem { Label("Documents", systemImage: RootDestination.outputs.symbol) }
                 .tag(Optional(RootDestination.outputs))
             rootSurface(.notifications)
-                .tabItem { Label("Updates", systemImage: RootDestination.notifications.symbol) }
+                .tabItem { Label("History", systemImage: RootDestination.notifications.symbol) }
                 .badge(state.notificationsUnreadCount)
                 .tag(Optional(RootDestination.notifications))
             rootSurface(.settings)
@@ -108,7 +108,7 @@ struct RootView: View {
         case .board: BoardView()
         case .office: LivingOfficeView()
         case .outputs: OutputsView()
-        case .notifications: NotificationsView()
+        case .notifications: NavigationStack { HistoryPage() }
         case .settings: SettingsView()
         }
     }
@@ -213,7 +213,7 @@ private enum RootDestination: String, CaseIterable, Identifiable, Hashable {
         case .board: "Work board"
         case .office: "Office"
         case .outputs: "Documents"
-        case .notifications: "Updates"
+        case .notifications: "History"
         case .settings: "Settings"
         }
     }
@@ -223,7 +223,7 @@ private enum RootDestination: String, CaseIterable, Identifiable, Hashable {
         case .board: "rectangle.grid.1x2"
         case .office: "building.2"
         case .outputs: "doc.text"
-        case .notifications: "bell"
+        case .notifications: "clock.arrow.circlepath"
         case .settings: "gearshape"
         }
     }
@@ -236,9 +236,7 @@ private struct PushAgentTapThroughView: View {
     var body: some View {
         let model = state.officeScreenModel()
         if let occupant = model.occupant(id: agentID) {
-            LivingOfficeAgentDetailSheet(
-                occupant: occupant,
-                recentWork: model.roster.recentWork(for: occupant.card))
+            AgentSheet(card: occupant.card)
         } else {
             NavigationStack {
                 ContentUnavailableView(
