@@ -71,7 +71,8 @@ enum RobotMood: CaseIterable, Equatable {
 }
 
 struct RobotArt {
-    /// The body with an empty face; the mood adds the eyes.
+    /// The body with an empty face, holding the tool of its job; the mood
+    /// adds the eyes.
     let body: PixelArt
     let eyeColor: UInt32
     let awake: [[Int]]

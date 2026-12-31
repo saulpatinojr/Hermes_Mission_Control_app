@@ -305,7 +305,10 @@ enum LivingOfficeMotionPolicy {
 }
 
 enum LivingOfficeCopy {
+    /// The job line under an agent's name. Agents on the roster have their
+    /// own two words; for the rest, the role they report is shortened.
     static func roleLabel(_ rawRole: String) -> String {
+        if let job = AgentRoster.job(forSource: rawRole) { return job }
         let words = rawRole
             .replacingOccurrences(of: "-", with: " ")
             .replacingOccurrences(of: "_", with: " ")

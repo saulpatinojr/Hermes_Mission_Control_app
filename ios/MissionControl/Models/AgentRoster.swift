@@ -4,6 +4,8 @@ struct AgentRosterProfile: Equatable, Identifiable {
     var callsign: String
     var team: String
     var source: String
+    /// The job in two words, for the line under the agent's name.
+    var job: String
     var look: PixelCharacterLook
 
     var id: String { callsign }
@@ -134,32 +136,38 @@ enum AgentRoster {
     // the architecture seats, 4 X-Men holding the HCW content seats, and
     // Captain Marvel, adopted alongside the Avengers.
     static let profiles: [AgentRosterProfile] = [
-        profile("cap", team: "Avengers", source: "agentic-orchestrator"),
-        profile("thor", team: "Avengers", source: "azure-cloud-architect"),
-        profile("doctorstrange", team: "Avengers", source: "aws-cloud-architect"),
-        profile("vision", team: "Avengers", source: "google-cloud-architect"),
-        profile("wanda", team: "Avengers", source: "google-cloud-expert-designer"),
-        profile("panther", team: "Avengers", source: "terraform-expert-engineer"),
-        profile("antman", team: "Avengers", source: "docker-senior-engineer"),
-        profile("spidey", team: "Avengers", source: "github-expert-engineer"),
-        profile("ironman", team: "Avengers", source: "python-distinguished-engineer"),
-        profile("hulk", team: "Avengers", source: "typescript-distinguished-engineer"),
-        profile("hawkeye", team: "Avengers", source: "infrastructure-pr-reviewer"),
-        profile("fury", team: "Avengers", source: "finops-professional-practitioner"),
-        profile("widow", team: "Avengers", source: "cloud-cybersecurity-engineer"),
-        profile("xavier", team: "X-Men", source: "strategist"),
-        profile("beast", team: "X-Men", source: "writer"),
-        profile("cyclops", team: "X-Men", source: "editor"),
-        profile("dazzler", team: "X-Men", source: "social"),
-        profile("captainmarvel", team: "Avengers", source: "icm-knowledge-architect"),
+        profile("cap", team: "Avengers", source: "agentic-orchestrator", job: "Team lead"),
+        profile("thor", team: "Avengers", source: "azure-cloud-architect", job: "Azure architect"),
+        profile("doctorstrange", team: "Avengers", source: "aws-cloud-architect", job: "AWS architect"),
+        profile("vision", team: "Avengers", source: "google-cloud-architect", job: "Google architect"),
+        profile("wanda", team: "Avengers", source: "google-cloud-expert-designer", job: "Google designer"),
+        profile("panther", team: "Avengers", source: "terraform-expert-engineer", job: "Terraform builder"),
+        profile("antman", team: "Avengers", source: "docker-senior-engineer", job: "Container builder"),
+        profile("spidey", team: "Avengers", source: "github-expert-engineer", job: "GitHub engineer"),
+        profile("ironman", team: "Avengers", source: "python-distinguished-engineer", job: "Python engineer"),
+        profile("hulk", team: "Avengers", source: "typescript-distinguished-engineer", job: "TypeScript engineer"),
+        profile("hawkeye", team: "Avengers", source: "infrastructure-pr-reviewer", job: "Change reviewer"),
+        profile("fury", team: "Avengers", source: "finops-professional-practitioner", job: "Cost analyst"),
+        profile("widow", team: "Avengers", source: "cloud-cybersecurity-engineer", job: "Security engineer"),
+        profile("xavier", team: "X-Men", source: "strategist", job: "Content planner"),
+        profile("beast", team: "X-Men", source: "writer", job: "Article writer"),
+        profile("cyclops", team: "X-Men", source: "editor", job: "Content editor"),
+        profile("dazzler", team: "X-Men", source: "social", job: "Social writer"),
+        profile("captainmarvel", team: "Avengers", source: "icm-knowledge-architect", job: "Knowledge keeper"),
     ]
 
     /// Every agent on the roster has a robot of its own, under its callsign.
-    private static func profile(_ callsign: String, team: String, source: String) -> AgentRosterProfile {
+    private static func profile(
+        _ callsign: String,
+        team: String,
+        source: String,
+        job: String
+    ) -> AgentRosterProfile {
         AgentRosterProfile(
             callsign: callsign,
             team: team,
             source: source,
+            job: job,
             look: PixelCharacterLook(robotID: callsign))
     }
 
@@ -307,6 +315,12 @@ enum AgentRoster {
 
     static func profile(callsign: String) -> AgentRosterProfile? {
         profiles.first { $0.callsign == callsign }
+    }
+
+    /// The two-word job of the roster agent with this source role.
+    static func job(forSource source: String) -> String? {
+        let name = source.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return profiles.first { $0.source == name }?.job
     }
 
     static func look(forAssignee assignee: String) -> PixelCharacterLook {

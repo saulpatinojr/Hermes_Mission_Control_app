@@ -118,6 +118,9 @@ struct OfficeFloorView: View {
                     Text(occupant.displayName)
                         .font(.subheadline.bold())
                         .foregroundStyle(ControlRoomColor.ink)
+                    Text(LivingOfficeCopy.roleLabel(occupant.card.sourceOrRole))
+                        .font(.caption)
+                        .foregroundStyle(ControlRoomColor.secondaryInk)
                     WorkTag(occupant.state.deskLabel, tone: occupant.state.tone)
                     if let task = occupant.representativeTask {
                         Text(task.title)
@@ -204,6 +207,11 @@ struct OfficeFloorView: View {
                                     Text(occupant.displayName)
                                         .font(.caption.weight(.semibold))
                                         .foregroundStyle(ControlRoomColor.ink)
+                                        .multilineTextAlignment(.center)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    Text(LivingOfficeCopy.roleLabel(occupant.card.sourceOrRole))
+                                        .font(.caption2)
+                                        .foregroundStyle(ControlRoomColor.secondaryInk)
                                         .multilineTextAlignment(.center)
                                         .fixedSize(horizontal: false, vertical: true)
                                 }
@@ -342,14 +350,10 @@ struct LivingOfficeDesk: View {
     }
 
     private var nameAndRole: some View {
-        let layout = dynamicTypeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
-            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 6))
-        return layout {
+        VStack(alignment: .leading, spacing: 0) {
             Text(occupant.displayName)
                 .font(.callout.bold())
                 .foregroundStyle(ControlRoomColor.ink)
-                .layoutPriority(1)
             Text(LivingOfficeCopy.roleLabel(occupant.card.sourceOrRole))
                 .font(.caption)
                 .foregroundStyle(ControlRoomColor.secondaryInk)
@@ -370,6 +374,8 @@ struct DeskScene: View {
     private static let cell: CGFloat = 3
     private static let rows = 36
     private static let desktop = 30
+    /// From the robot's left edge, tool included, to the end of the desk.
+    private static let robotColumns = 37
     static let height = CGFloat(rows) * cell
 
     var body: some View {
@@ -381,7 +387,7 @@ struct DeskScene: View {
                 context.draw(
                     look.art,
                     mood: state.robotMood,
-                    at: point(columns(size) - 33, Self.desktop - 21),
+                    at: point(columns(size) - Self.robotColumns, Self.desktop - 21),
                     cell: Self.cell)
             }
             .offset(y: isRaised ? -2 : 0)
