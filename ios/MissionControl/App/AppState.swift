@@ -125,13 +125,16 @@ final class AppState: ObservableObject {
     @Published private(set) var eventStreamState: EventStreamState = .off
     private(set) var eventStreamStateAssignmentCount = 0
 
-    private let store = RegistryStore()
+    private let store: RegistryStore
+    private let savedToken: (String) -> String?
+    private let reconnectDelay: (Int) -> TimeInterval
     private let appearanceStore: AppearancePreferenceStore
     private let localFeatureStore: NativeLocalFeatureStore
     private let pushPreferenceStore: NativePushPreferenceStore
     private let pushRegistrationClient = NativePushRegistrationClient()
-    private let notificationCursors = NotificationCursorStore()
-    private let eventStreamCursors = EventStreamCursorStore()
+    private let notificationCursors: NotificationCursorStore
+    private let eventStreamCursors: EventStreamCursorStore
+    private let notificationPermission: () async -> UNAuthorizationStatus
     private let eventStreamTransport: EventStreamTransport
     private var rosterDataRevision: UInt64 = 0
     private var officeDataRevision: UInt64 = 0
@@ -142,6 +145,12 @@ final class AppState: ObservableObject {
     private var eventStreamTask: Task<Void, Never>?
     private var fallbackRefreshTask: Task<Void, Never>?
     private var quietBoardRefreshTask: Task<Void, Never>?
+    /// Waits for a connection that did not answer, then opens it again.
+    private var connectionRetryTask: Task<Void, Never>?
+    private var connectionRetryAttempt = 0
+    /// The last board read was refused, or could never be sent, so asking
+    /// again would not change the answer.
+    private var boardReadWasRefused = false
     private var eventBatchFlushTask: Task<Void, Never>?
     private var eventRefetchTask: Task<Void, Never>?
     private var eventStreamGeneration = 0
@@ -203,8 +212,24 @@ final class AppState: ObservableObject {
     init(
         eventStreamTransport: EventStreamTransport = URLSessionEventStreamTransport(),
         localFeatureStore: NativeLocalFeatureStore = NativeLocalFeatureStore(),
-        pushPreferenceStore: NativePushPreferenceStore = NativePushPreferenceStore()
+        pushPreferenceStore: NativePushPreferenceStore = NativePushPreferenceStore(),
+        registryStore: RegistryStore = RegistryStore(),
+        notificationCursors: NotificationCursorStore = NotificationCursorStore(),
+        eventStreamCursors: EventStreamCursorStore = EventStreamCursorStore(),
+        notificationPermission: @escaping () async -> UNAuthorizationStatus = {
+            await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+        },
+        savedToken: @escaping (String) -> String? = { KeychainStore.token(for: $0) },
+        reconnectDelay: @escaping (Int) -> TimeInterval = {
+            EventStreamSupervisor.backoffDelay(attempt: $0, randomUnit: Double.random(in: 0...1))
+        }
     ) {
+        self.store = registryStore
+        self.notificationCursors = notificationCursors
+        self.eventStreamCursors = eventStreamCursors
+        self.notificationPermission = notificationPermission
+        self.savedToken = savedToken
+        self.reconnectDelay = reconnectDelay
         self.eventStreamTransport = eventStreamTransport
         self.localFeatureStore = localFeatureStore
         self.pushPreferenceStore = pushPreferenceStore
@@ -577,7 +602,7 @@ final class AppState: ObservableObject {
     }
 
     func hasToken(for environmentId: String) -> Bool {
-        !(KeychainStore.token(for: environmentId) ?? "")
+        !(savedToken(environmentId) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .isEmpty
     }
@@ -630,8 +655,7 @@ final class AppState: ObservableObject {
     }
 
     func refreshPushPermissionState() async {
-        let settings = await UNUserNotificationCenter.current().notificationSettings()
-        pushPermissionState = NativePushPermissionState(authorizationStatus: settings.authorizationStatus)
+        pushPermissionState = NativePushPermissionState(authorizationStatus: await notificationPermission())
         if pushPermissionState != .allowed, pushDeviceEnabled, source != .demo {
             await setPushDeviceEnabled(false)
         }
@@ -1175,7 +1199,7 @@ final class AppState: ObservableObject {
         do {
             let client = try BridgeClient(bridgeUrl: entry.bridgeUrl, authKind: entry.authKind)
             let fetched = try await client.listAgents(
-                token: KeychainStore.token(for: entry.id) ?? "",
+                token: savedToken(entry.id) ?? "",
                 requests: requests)
             guard currentScope == scope else { return }
             let stamp = nowStamp()
@@ -1227,7 +1251,7 @@ final class AppState: ObservableObject {
         do {
             let client = try BridgeClient(bridgeUrl: entry.bridgeUrl, authKind: entry.authKind)
             let fetched = try await client.listBoardOutputs(
-                token: KeychainStore.token(for: entry.id) ?? "",
+                token: savedToken(entry.id) ?? "",
                 tasks: requests,
                 runsByTask: taskDetailStates.mapValues(\.runs),
                 limit: 100)
@@ -1267,7 +1291,7 @@ final class AppState: ObservableObject {
         do {
             let client = try BridgeClient(bridgeUrl: entry.bridgeUrl, authKind: entry.authKind)
             let page = try await client.listBoardOutputs(
-                token: KeychainStore.token(for: entry.id) ?? "",
+                token: savedToken(entry.id) ?? "",
                 tasks: requests,
                 runsByTask: taskDetailStates.mapValues(\.runs),
                 limit: 100,
@@ -1698,7 +1722,7 @@ final class AppState: ObservableObject {
         do {
             let client = try BridgeClient(bridgeUrl: entry.bridgeUrl, authKind: entry.authKind)
             let page = try await client.listBoardEvents(
-                token: KeychainStore.token(for: entry.id) ?? "",
+                token: savedToken(entry.id) ?? "",
                 limit: 50)
             guard currentScope == scope else { return }
             if boardEvents != page.events { boardEvents = page.events }
@@ -2085,6 +2109,7 @@ final class AppState: ObservableObject {
         guard applicationIsActive != active else { return }
         applicationIsActive = active
         if active {
+            showConnectingIfExpected()
             await refreshPushPermissionState()
             if source != .demo, pushDeviceEnabled, pushPermissionState == .allowed {
                 _ = NativePushAppDelegate.registerForRemoteNotifications()
@@ -2124,6 +2149,7 @@ final class AppState: ObservableObject {
                 statusDetail = "This connection was removed. Choose Demo or another connection in Settings."
                 return
             }
+            if tryEventStream { showConnectingIfExpected() }
             await refreshEnvironment(entry)
             if connection == .live {
                 let pushSettings = pushConnectionSettings(for: id)
@@ -2152,6 +2178,7 @@ final class AppState: ObservableObject {
         do {
             client = try BridgeClient(bridgeUrl: entry.bridgeUrl, authKind: entry.authKind)
         } catch {
+            boardReadWasRefused = true
             connection = .offline
             statusDetail = "We couldn’t prepare the agent connection. Details: \((error as? BridgeError)?.description ?? error.localizedDescription)"
             let cachedRequests = store.loadCachedBoard(environmentId: entry.id)?.requests ?? []
@@ -2167,9 +2194,10 @@ final class AppState: ObservableObject {
             applyHealth(health, to: entry)
         }
 
-        let token = KeychainStore.token(for: entry.id) ?? ""
+        let token = savedToken(entry.id) ?? ""
         do {
             let board = try await client.fetchBoard(token: token)
+            boardReadWasRefused = false
             if requests != board { requests = board }
             connection = .live
             let stamp = ISO8601DateFormatter().string(from: Date())
@@ -2177,6 +2205,7 @@ final class AppState: ObservableObject {
             store.saveCachedBoard(environmentId: entry.id, requests: board, fetchedAt: stamp)
             statusDetail = "The board for \(entry.name) was checked just now."
         } catch {
+            boardReadWasRefused = !EventStreamSupervisor.isWorthRetrying(error)
             let detail = (error as? BridgeError)?.description ?? error.localizedDescription
             if let cached = store.loadCachedBoard(environmentId: entry.id) {
                 if requests != cached.requests { requests = cached.requests }
@@ -2240,7 +2269,7 @@ final class AppState: ObservableObject {
             stopNativeLiveUpdates()
             return
         }
-        let cleanToken = (KeychainStore.token(for: environmentID) ?? "")
+        let cleanToken = (savedToken(environmentID) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let eligible = EventStreamSupervisor.canStart(
             isEnvironment: true,
@@ -2254,6 +2283,8 @@ final class AppState: ObservableObject {
             if !applicationIsActive || cleanToken.isEmpty
                 || !capabilities.execution.events || identityState == .mismatch {
                 stopNativeLiveUpdates()
+            } else {
+                keepTryingToConnect(environmentID: environmentID)
             }
             return
         }
@@ -2261,6 +2292,9 @@ final class AppState: ObservableObject {
             stopNativeLiveUpdates()
             return
         }
+        connectionRetryTask?.cancel()
+        connectionRetryTask = nil
+        connectionRetryAttempt = 0
         if eventStreamTask != nil { return }
         if unsupportedEnvironmentIDs.contains(environmentID), !forceProbe {
             setEventStreamState(.checkingRegularly)
@@ -2298,17 +2332,99 @@ final class AppState: ObservableObject {
         streamHelloReceived = false
         streamActivityReceived = false
         streamResyncRequested = false
-        setEventStreamState(.reconnecting)
+        // Coming back from a lost connection stays "Reconnecting" until it
+        // is live. Every other start is a normal one and says "Connecting".
+        let resumesLostConnection = eventStreamState == .reconnecting
+        setEventStreamState(EventStreamSupervisor.waitingState(interrupted: resumesLostConnection))
         eventStreamTask = Task { [weak self] in
             guard let self else { return }
-            await self.runEventStream(configuration: configuration, generation: generation)
+            await self.runEventStream(
+                configuration: configuration,
+                generation: generation,
+                resumesLostConnection: resumesLostConnection)
             if EventStreamSupervisor.isCurrentGeneration(generation, current: self.eventStreamGeneration) {
                 self.eventStreamTask = nil
             }
         }
     }
 
-    private func runEventStream(configuration: EventStreamConfiguration, generation: Int) async {
+    private func keepTryingToConnect(environmentID: String) {
+        // A running stream or the regular checks already keep trying.
+        guard eventStreamTask == nil, fallbackRefreshTask == nil else { return }
+        guard !boardReadWasRefused, !authBlockedEnvironmentIDs.contains(environmentID) else {
+            stopNativeLiveUpdates()
+            return
+        }
+        guard connectionRetryTask == nil else { return }
+        setEventStreamState(.reconnecting)
+        connectionRetryTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                await self.waitBeforeReconnect(attempt: self.connectionRetryAttempt)
+                guard self.isWaitingForConnection(environmentID) else { return }
+                if self.isAnyReadOrWriteBusy { continue }
+                self.connectionRetryAttempt += 1
+                // Only the health address is asked while waiting, so the
+                // screens stay still until something answers.
+                let answered = await self.connectionAnswers(environmentID)
+                guard self.isWaitingForConnection(environmentID) else { return }
+                guard answered, !self.isAnyReadOrWriteBusy else { continue }
+                self.connectionRetryTask = nil
+                await self.refreshAfterReconnect()
+                return
+            }
+        }
+    }
+
+    private func isWaitingForConnection(_ environmentID: String) -> Bool {
+        !Task.isCancelled && applicationIsActive && source == .environment(id: environmentID)
+    }
+
+    private func connectionAnswers(_ environmentID: String) async -> Bool {
+        guard let entry = registry.entry(id: environmentID),
+              let client = try? BridgeClient(bridgeUrl: entry.bridgeUrl, authKind: entry.authKind) else {
+            return false
+        }
+        return (try? await client.fetchHealth()) != nil
+    }
+
+    /// One normal refresh, plus the lists that failed to load while nothing
+    /// answered. Opening live updates again, or waiting some more, follows.
+    private func refreshAfterReconnect() async {
+        await refresh(tryEventStream: false)
+        if connection == .live {
+            if agentsFeed.error != nil { await loadAgents(force: true) }
+            if notificationsFeed.error != nil { await loadBoardEvents(force: true) }
+            // Documents also read as turned off until the identity is confirmed.
+            if capabilities.outputs.list,
+               outputsFeed.error != nil || outputsFeed.status == .capabilityOff {
+                await loadBoardOutputs(force: true)
+            }
+        }
+        startEventStreamIfEligible(forceProbe: true)
+    }
+
+    /// Says "Connecting" while a first attempt has no answer yet, instead of
+    /// showing the outcome of an attempt that has not finished.
+    private func showConnectingIfExpected() {
+        guard eventStreamState == .off,
+              applicationIsActive,
+              case .environment(let environmentID) = source,
+              hasToken(for: environmentID),
+              capabilities.execution.events,
+              identityState != .mismatch,
+              !authBlockedEnvironmentIDs.contains(environmentID) else { return }
+        setEventStreamState(.connecting)
+    }
+
+    private func runEventStream(
+        configuration: EventStreamConfiguration,
+        generation: Int,
+        resumesLostConnection: Bool
+    ) async {
+        // True once there was something to interrupt: an attempt failed, or
+        // live updates had been connected.
+        var interrupted = resumesLostConnection
         var attempt = 0
         var transientFailures = 0
         var needsSnapshot = streamCursor == nil
@@ -2329,6 +2445,7 @@ final class AppState: ObservableObject {
                     stopNativeLiveUpdates()
                     return
                 case .transient:
+                    interrupted = true
                     transientFailures += 1
                     attempt += 1
                     if EventStreamSupervisor.shouldEnterFallback(transientFailures: transientFailures) {
@@ -2353,6 +2470,7 @@ final class AppState: ObservableObject {
                     cursor: streamCursor,
                     authKind: configuration.authKind)
             } catch {
+                interrupted = true
                 transientFailures += 1
                 attempt += 1
                 if EventStreamSupervisor.shouldEnterFallback(transientFailures: transientFailures) {
@@ -2367,7 +2485,7 @@ final class AppState: ObservableObject {
                 continue
             }
 
-            setEventStreamState(.reconnecting)
+            setEventStreamState(EventStreamSupervisor.waitingState(interrupted: interrupted))
             quietBoardRefreshTask?.cancel()
             quietBoardRefreshTask = nil
             let result = await consumeEventStream(
@@ -2389,9 +2507,11 @@ final class AppState: ObservableObject {
                     clearCursor: false)
                 return
             case .resync:
-                setEventStreamState(.reconnecting)
+                if eventStreamState == .live { interrupted = true }
+                setEventStreamState(EventStreamSupervisor.waitingState(interrupted: interrupted))
                 needsSnapshot = true
             case .transient:
+                interrupted = true
                 transientFailures += 1
                 attempt += 1
                 if EventStreamSupervisor.shouldEnterFallback(transientFailures: transientFailures) {
@@ -2409,6 +2529,7 @@ final class AppState: ObservableObject {
                     transientFailures = 0
                 }
                 attempt += 1
+                interrupted = true
                 setEventStreamState(.reconnecting)
                 await waitBeforeReconnect(attempt: attempt - 1)
             }
@@ -2496,8 +2617,8 @@ final class AppState: ObservableObject {
                 // heartbeat comments, which never become frames or
                 // messages. Once the hello has been accepted, the next
                 // heartbeat is the activity that marks the stream live;
-                // without this, a quiet board sits at reconnecting
-                // forever on a healthy stream.
+                // without this, a quiet board never leaves connecting
+                // on a healthy stream.
                 if streamHelloReceived {
                     if let heartbeatCommentCountAtHello {
                         if parser.heartbeatCommentCount > heartbeatCommentCountAtHello,
@@ -2858,12 +2979,16 @@ final class AppState: ObservableObject {
                     configuration: configuration,
                     generation: generation)
                 guard self.isCurrentEventStream(configuration, generation: generation) else { return }
-                if probeDue {
+                // Nothing answered, so this is a lost connection and not one
+                // without live updates. Waiting for it to answer brings live
+                // updates back at once instead of at the next probe.
+                if probeDue || self.connection != .live {
                     nextProbeAt = Date().addingTimeInterval(
                         EventStreamSupervisor.streamProbeIntervalSeconds)
                     self.fallbackRefreshTask = nil
                     self.startEventStreamIfEligible(forceProbe: true)
-                    if self.eventStreamTask != nil { return }
+                    if self.eventStreamTask != nil || self.connectionRetryTask != nil { return }
+                    guard self.isCurrentEventStream(configuration, generation: generation) else { return }
                     self.setEventStreamState(.checkingRegularly)
                     self.startFallbackRefreshes(
                         configuration: configuration,
@@ -2897,9 +3022,7 @@ final class AppState: ObservableObject {
     }
 
     private func waitBeforeReconnect(attempt: Int) async {
-        let delay = EventStreamSupervisor.backoffDelay(
-            attempt: attempt,
-            randomUnit: Double.random(in: 0...1))
+        let delay = reconnectDelay(attempt)
         guard delay > 0 else { return }
         try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
     }
@@ -2918,7 +3041,7 @@ final class AppState: ObservableObject {
               entry.identity?.id == configuration.identityID,
               identityState != .mismatch,
               capabilities.execution.events else { return false }
-        return (KeychainStore.token(for: configuration.environmentID) ?? "")
+        return (savedToken(configuration.environmentID) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines) == configuration.token
     }
 
@@ -2935,6 +3058,9 @@ final class AppState: ObservableObject {
         fallbackRefreshTask = nil
         quietBoardRefreshTask?.cancel()
         quietBoardRefreshTask = nil
+        connectionRetryTask?.cancel()
+        connectionRetryTask = nil
+        connectionRetryAttempt = 0
         eventBatchFlushTask?.cancel()
         eventBatchFlushTask = nil
         eventRefetchTask?.cancel()

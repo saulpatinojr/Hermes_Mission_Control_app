@@ -4,6 +4,7 @@ enum NativeHumanCopy {
     static func eventStreamTitle(_ state: EventStreamState) -> String? {
         switch state {
         case .off: return nil
+        case .connecting: return "Connecting…"
         case .live: return "Live updates connected"
         case .reconnecting: return "Reconnecting…"
         case .checkingRegularly: return "Checking for changes"
@@ -13,6 +14,7 @@ enum NativeHumanCopy {
     static func eventStreamDetail(_ state: EventStreamState) -> String? {
         switch state {
         case .off: return nil
+        case .connecting: return "Getting the latest from your agents."
         case .live: return "New changes will appear as they arrive."
         case .reconnecting:
             return "Live updates are paused. Reconnecting; showing the latest we have."
@@ -26,6 +28,10 @@ enum NativeHumanCopy {
         environmentName: String,
         eventStreamState: EventStreamState
     ) -> String {
+        if eventStreamState == .connecting, state != .simulated {
+            return "You're viewing \(environmentName). Connecting to your agents."
+        }
+        let keepsTrying = eventStreamState == .reconnecting ? " We'll keep trying." : ""
         switch state {
         case .live:
             switch eventStreamState {
@@ -35,11 +41,11 @@ enum NativeHumanCopy {
                 return "You're viewing \(environmentName). Live updates are paused. Reconnecting; showing the latest we have."
             case .checkingRegularly:
                 return "You're viewing \(environmentName). Live updates aren't available. We'll check for changes regularly."
-            case .off:
+            case .off, .connecting:
                 return "You're viewing \(environmentName). The latest board check succeeded."
             }
-        case .cached: return "Couldn't reach your agents. Showing the latest saved copy."
-        case .offline: return "Couldn't reach your agents. No saved copy is available yet."
+        case .cached: return "Couldn't reach your agents. Showing the latest saved copy.\(keepsTrying)"
+        case .offline: return "Couldn't reach your agents. No saved copy is available yet.\(keepsTrying)"
         case .simulated: return "Demo data — not your real board."
         }
     }
@@ -164,12 +170,14 @@ struct NativeStatusPresentation: Equatable {
     ) -> NativeStatusPresentation {
         let badge: (title: String, tone: NativeStatusTone)
         switch connection {
+        case _ where eventStream == .connecting && connection != .simulated:
+            badge = ("CONNECTING", .neutral)
         case .live:
             switch eventStream {
             case .live: badge = ("CONNECTED", .live)
             case .reconnecting: badge = ("RECONNECTING", .cached)
             case .checkingRegularly: badge = ("CHECKING FOR CHANGES", .neutral)
-            case .off: badge = ("CHECKED", .neutral)
+            case .off, .connecting: badge = ("CHECKED", .neutral)
             }
         case .cached:
             badge = ("SAVED COPY", .cached)
@@ -182,6 +190,7 @@ struct NativeStatusPresentation: Equatable {
         let bannerTone: NativeStatusTone?
         switch eventStream {
         case .off: bannerTone = nil
+        case .connecting: bannerTone = .neutral
         case .live: bannerTone = .live
         case .reconnecting: bannerTone = .cached
         case .checkingRegularly: bannerTone = .neutral
@@ -194,6 +203,15 @@ struct NativeStatusPresentation: Equatable {
                 detail = "Live updates are connected, but some board details may still be out of date."
             case .offline:
                 detail = "Live updates are connected, but no saved board is available yet."
+            case .live, .simulated:
+                break
+            }
+        } else if eventStream == .reconnecting {
+            switch connection {
+            case .cached:
+                detail = "Couldn't reach your agents. Showing the latest saved copy; we'll keep trying."
+            case .offline:
+                detail = "Couldn't reach your agents. Nothing has been saved here yet; we'll keep trying."
             case .live, .simulated:
                 break
             }

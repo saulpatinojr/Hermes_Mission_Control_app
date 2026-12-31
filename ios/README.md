@@ -175,6 +175,16 @@ loaded feeds; it does not treat notifications as historical task records.
 If the bridge does not support live updates or the connection is interrupted,
 the app checks regularly while it is open. No background updates are claimed.
 
+A normal start says **Connecting**. **Reconnecting** appears only after a
+connection was lost or an attempt failed. When the bridge does not answer,
+including when the app was opened while it was down, the app shows the saved
+copy and keeps asking the health address, waiting a random time of up to 30
+seconds between attempts. The first answer triggers one normal refresh and
+opens live updates again. A refused credential (401 or 403) stops the attempts,
+because the answer would not change. A short look at Control Center or a
+notification keeps the connection open; sending the app to the background
+closes it.
+
 ## Native push notifications
 
 Push is opt-in in Settings. The app asks for permission only after a person

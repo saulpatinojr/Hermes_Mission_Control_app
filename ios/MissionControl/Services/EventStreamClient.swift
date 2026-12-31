@@ -2,7 +2,10 @@ import Foundation
 
 enum EventStreamState: Equatable {
     case off
+    /// A normal start that has no answer yet.
+    case connecting
     case live
+    /// A lost connection, or an attempt that failed.
     case reconnecting
     case checkingRegularly
 }

@@ -99,6 +99,26 @@ enum EventStreamSupervisor {
         return ceiling * unit
     }
 
+    /// What to say while waiting: a normal start connects, and only something
+    /// that was interrupted or has failed reconnects.
+    static func waitingState(interrupted: Bool) -> EventStreamState {
+        interrupted ? .reconnecting : .connecting
+    }
+
+    /// A refusal, or an address that cannot be asked, gives the same answer
+    /// every time. Everything else may be a computer that is off or starting.
+    static func isWorthRetrying(_ error: Error) -> Bool {
+        guard let error = error as? BridgeError else { return true }
+        switch error {
+        case .http(let status, _):
+            return status != 401 && status != 403
+        case .invalidURL, .invalidRequest:
+            return false
+        case .malformed, .rejected, .partial:
+            return true
+        }
+    }
+
     static func isCurrentGeneration(_ captured: Int, current: Int) -> Bool {
         captured == current
     }
