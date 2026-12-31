@@ -20,7 +20,7 @@ database.
 
 | Method | Path | Auth | Behavior |
 |---|---|---|---|
-| GET | `/api/health` | **Public** (no token) | `200 {"ok": true, "service": "mission-control-bridge", "protocol_version": 1, "counts": {<status>: n, ...}}`. Counts are computed live from the board. `protocol_version` is the contract version (see **Protocol version**). This public contract is deliberate (ADR 0002). |
+| GET | `/api/health` | **Public** (no token) | `200 {"ok": true, "service": "mission-control-bridge", "protocol_version": 1, "task_verbs": [...], "counts": {<status>: n, ...}}`. Counts are computed live from the board. `protocol_version` is the contract version (see **Protocol version**). `task_verbs` lists what this bridge can do to an existing task, so an app offers only the answers it understands. This public contract is deliberate (ADR 0002). |
 | GET | `/api/board` | Token | `200 {"ok": true, "tasks": [...], "counts": {...}, "status_order": [...]}`. Tasks carry `id, title, status, assignee, tenant, created_at`, ordered by `created_at`. Statuses in order: `triage, todo, ready, running, blocked, review, done, archived`. |
 | POST | `/api/dispatch` | Token | Runs the dispatcher (90 s timeout). An optional `Idempotency-Key` makes repeats safe for 10 minutes; the first keyed response says `"idempotent_replay": false`, a replay says `true`. A replay whose result is not yet available returns `409`. Missing keys keep the existing response and behavior. |
 | POST | `/api/tasks` | Token | Phase 2 create (deliverable 15): body `{"title", "assignee", "tenant"?, "idempotency_key"}`. The idempotency key is **mandatory** — a create without one is `400`. Runs `hermes kanban create` with `--idempotency-key`; `201 {"ok": true, "task_id": ...}`. Replaying the same key returns `200` with the original task id and `"idempotent_replay": true` instead of creating a duplicate. |
@@ -32,6 +32,8 @@ database.
 | POST | `/api/tasks/<id>/assign` | Token | Body `{"assignee"}` → `hermes kanban assign` (`none` unassigns). `404`/`400` as above. |
 | POST | `/api/tasks/<id>/archive` | Token | → `hermes kanban archive` (Withdraw). `404` for an unknown id. |
 | POST | `/api/tasks/<id>/stop` | Token | **Stop** (deliverable 17): the composite for a *running* task, executed as ONE server-side sequence — `hermes kanban reclaim` (if reclaim does not confirm termination, the task's `worker_bound` pid is terminated via a host-side helper), then immediately `hermes kanban block <id> "stopped from Mission Control"` before the dispatcher's next tick can respawn the requeued task. Success is reported only after re-reading the task: status `blocked` and no new run beyond a `blocked`-outcome absorption record. The response carries the sequence's evidence under `"stop"` (`reclaim`, `termination`, `block`, `final_status`, `latest_run`); any step that fails or does not hold returns `ok: false` with the precise reason — a stop is never painted from board state alone. `404` for an unknown id; a task that is not running gets `ok: false` with the reason (use Hold/Withdraw for those states). |
+| POST | `/api/tasks/<id>/approve` | Token | Answers a task that waits in `review`: optional body `{"text"}` is saved with `hermes kanban comment`, then `hermes kanban complete` finishes the task. `409` when the task is not in `review` (a blocked task is answered with a comment and `unblock`), and nothing is written. `404` for an unknown id. |
+| POST | `/api/tasks/<id>/send-back` | Token | The other answer: body `{"text"}` (required) is saved as a comment, then `hermes kanban reopen-review` returns the task to the agent that did it. `400` without text; `404`/`409` as above. |
 
 There is deliberately **no `/cancel` endpoint**: no cancel verb exists in
 the Hermes kanban surface (deliverable 15). Hold is block, Withdraw is
@@ -460,7 +462,8 @@ served from.
   SQLite read-only URI (`mode=ro`). The bridge never writes to the database.
 - Writes happen only through the supported Hermes CLI: `POST /api/dispatch`
   → `hermes kanban dispatch`, and the Phase 2 endpoints → the `create`,
-  `comment`, `block`, `unblock`, `assign`, and `archive` verbs. Every one of
+  `comment`, `block`, `unblock`, `assign`, `archive`, `complete`, and
+  `reopen-review` verbs. Every one of
   them, dispatch included, starts the Hermes executable directly with an
   argument list; no command line is ever handed to a shell. The executable
   is `BRIDGE_HERMES_BIN` when set, otherwise the first `hermes` on `PATH`,

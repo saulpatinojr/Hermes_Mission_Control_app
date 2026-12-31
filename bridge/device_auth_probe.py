@@ -295,7 +295,10 @@ class DeviceAuthProbe(unittest.TestCase):
         finally:
             con.close()
 
-        for path, body in writes:
+        review_answers = tuple(
+            (f"/api/tasks/t_seed0001/{verb}", {"text": "device answer"})
+            for verb in ("approve", "send-back"))
+        for path, body in writes + review_answers:
             with self.subTest(role="read", path=path):
                 status, _, data = self.bridge.request(
                     "POST", path, headers=self._dev_hdr(self.read_dev), body=body)
