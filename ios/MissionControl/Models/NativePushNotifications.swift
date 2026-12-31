@@ -259,10 +259,13 @@ struct NativePushTapDestination: Identifiable {
 enum NativeAgentPictureCatalog {
     static let directoryName = "AgentPictures"
     static let fallbackAssetName = "agent-fallback"
+    /// The agents on the roster (`AgentRoster.profiles`). The notification
+    /// extension can't see the roster, so the names are repeated here and a
+    /// test keeps the two the same.
     static let knownAgentIDs: Set<String> = [
-        "xavier", "storm", "colossus", "sage", "dazzler", "magneto",
-        "nightcrawler", "rogue", "forge", "beast", "cyclops", "bishop",
-        "psylocke", "cap", "loki", "fury", "spidey",
+        "cap", "thor", "doctorstrange", "vision", "wanda", "panther",
+        "antman", "spidey", "ironman", "hulk", "hawkeye", "fury", "widow",
+        "captainmarvel", "xavier", "beast", "cyclops", "dazzler",
     ]
 
     static func assetName(forAgentID agentID: String) -> String {

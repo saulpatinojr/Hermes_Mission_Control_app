@@ -120,13 +120,24 @@ enum NativeHumanCopy {
     }
 
     static func agentDisplayName(_ callsign: String) -> String {
-        callsign.capitalized
+        switch callsign {
+        case "antman": "Ant-Man"
+        case "captainmarvel": "Captain Marvel"
+        case "doctorstrange": "Doctor Strange"
+        case "ironman": "Iron Man"
+        default: callsign.capitalized
+        }
+    }
+
+    /// "UP TO DATE" as "Up to date", for labels that sit beside other words.
+    static func sentenceCase(_ label: String) -> String {
+        label.prefix(1).uppercased() + label.dropFirst().lowercased()
     }
 
     static func assigneeDisplayName(_ rawName: String) -> String {
         let canonical = AgentRoster.canonicalAssignee(rawName)
         if canonical == "unassigned" { return "Unassigned" }
-        return AgentRoster.profile(callsign: canonical)?.callsign.capitalized ?? rawName
+        return AgentRoster.profile(callsign: canonical).map { agentDisplayName($0.callsign) } ?? rawName
     }
 
     static func taskAttentionCopy(_ count: Int) -> String {

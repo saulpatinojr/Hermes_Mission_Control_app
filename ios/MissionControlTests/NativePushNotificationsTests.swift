@@ -162,10 +162,12 @@ final class NativePushNotificationsTests: XCTestCase {
             title: "An agent finished a task",
             body: "The task is complete."))
         XCTAssertEqual(payload.agentID, "new-agent")
-        XCTAssertEqual(NativeAgentPictureCatalog.assetName(forAgentID: "storm"), "agent-storm")
+        XCTAssertEqual(NativeAgentPictureCatalog.assetName(forAgentID: "thor"), "agent-thor")
         XCTAssertEqual(NativeAgentPictureCatalog.assetName(forAgentID: "new-agent"), "agent-fallback")
         XCTAssertEqual(NativeAgentPictureCatalog.assetName(forAgentID: ""), "agent-fallback")
-        XCTAssertEqual(NativeAgentPictureCatalog.knownAgentIDs.count, 17)
+        XCTAssertEqual(
+            NativeAgentPictureCatalog.knownAgentIDs,
+            Set(AgentRoster.profiles.map(\.callsign)))
 
         let bundle = Bundle(for: NativePushNotificationsTests.self)
         for agentID in NativeAgentPictureCatalog.knownAgentIDs {

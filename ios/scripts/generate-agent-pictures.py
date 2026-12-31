@@ -1,101 +1,561 @@
 #!/usr/bin/env python3
-"""Generate the bundled notification pictures from the native roster's pixel style."""
+"""Draw the agents' robots and the office furniture, in pixels.
+
+This script is the only source of the drawings. It writes:
+
+- MissionControl/AgentPictures/agent-<callsign>.png, the notification pictures
+- MissionControl/Models/RobotArtData.swift, the same robots plus the desk
+  furniture, for the Office and the Overview
+
+Run it after changing a drawing, then commit what it wrote:
+
+    python3 ios/scripts/generate-agent-pictures.py
+
+It needs nothing beyond the Python standard library. Every robot is our own
+design and shows the job its agent does.
+"""
 
 from pathlib import Path
 import struct
 import zlib
 
 
-OUTPUT = Path(__file__).resolve().parents[1] / "MissionControl" / "AgentPictures"
-SCALE = 4
-WIDTH = 12
-HEIGHT = 16
-SKIN_PALETTE = [0xF0C8A0, 0xC68B59, 0x8D5524, 0xFFDBAC, 0xE0AC69, 0xA1665E]
-HAIR_PALETTE = [0x2B2B2B, 0x5A3825, 0xC9A227, 0x8A8A8A, 0x7A3030, 0x4A6741]
-SHIRT_PALETTE = [0x4FA4D8, 0xD84F6F, 0x5FCE7A, 0xC9A227, 0x9B6FD8, 0xD87F4F]
-LEGS = 0x2D2D3D
+ROOT = Path(__file__).resolve().parents[1] / "MissionControl"
+PICTURES = ROOT / "AgentPictures"
+SWIFT = ROOT / "Models" / "RobotArtData.swift"
+
+INK = "#0B1A30"
+FACE = "#0E1E3A"
+PICTURE_BACKGROUND = "#BFD8F6"
+PICTURE_CELLS = 32
+PICTURE_SCALE = 8
+
+# Bodies for agents the roster does not know, chosen by a hash of the name.
+PLAIN_TINTS = ["#4C8FC4", "#C65A74", "#3F9E63", "#B58A2A", "#8663C4", "#C27545"]
 
 
-def stable_hash(value):
-    result = 0
-    for character in value:
-        result = (result * 31 + ord(character)) & 0xFFFFFFFF
-    return result
+def rgb(color):
+    text = color[1:]
+    if len(text) == 3:
+        text = "".join(character * 2 for character in text)
+    return tuple(int(text[index:index + 2], 16) for index in (0, 2, 4))
 
 
-def fallback_colors(name):
-    value = stable_hash(name)
-    return (
-        SKIN_PALETTE[value % len(SKIN_PALETTE)],
-        HAIR_PALETTE[(value // 7) % len(HAIR_PALETTE)],
-        SHIRT_PALETTE[(value // 31) % len(SHIRT_PALETTE)],
-    )
+def mix(first, second, amount):
+    channels = zip(rgb(first), rgb(second))
+    return "#" + "".join(f"{int(a + (b - a) * amount + 0.5):02X}" for a, b in channels)
 
 
-def profile(skin, hair, shirt, **values):
-    return {
-        "skin": skin,
-        "hair": hair,
-        "shirt": shirt,
-        "secondary": None,
-        "orientation": "vertical",
-        "rows": [],
-        "glyphs": {},
-        "outline": None,
-        "feature": None,
-        "feature_color": None,
-        "highlight": None,
-        **values,
+def light(color, amount=0.32):
+    return mix(color, "#FFFFFF", amount)
+
+
+def dark(color, amount=0.26):
+    return mix(color, INK, amount)
+
+
+class Canvas:
+    """A small grid of colored cells."""
+
+    def __init__(self, width, height):
+        self.width = width
+        self.height = height
+        self.cells = {}
+
+    def dot(self, x, y, color):
+        if 0 <= x < self.width and 0 <= y < self.height:
+            self.cells[(x, y)] = mix(color, color, 0)
+
+    def rect(self, x, y, width, height, color):
+        for row in range(height):
+            for column in range(width):
+                self.dot(x + column, y + row, color)
+
+    def block(self, x, y, width, height, color, corner=1):
+        """A shaded block: light from the top left, corners cut by `corner`."""
+        for row in range(height):
+            for column in range(width):
+                if min(column, width - 1 - column) + min(row, height - 1 - row) < corner:
+                    continue
+                shade = color
+                if column == width - 1 or row == height - 1:
+                    shade = dark(color)
+                elif row == 0 or column == 0:
+                    shade = light(color)
+                self.dot(x + column, y + row, shade)
+
+    def art(self, x, y, rows, colors):
+        for row_index, row in enumerate(rows):
+            for column_index, key in enumerate(row):
+                if key in colors:
+                    self.dot(x + column_index, y + row_index, colors[key])
+
+    def outlined(self):
+        """The drawing with a one-cell ink outline, on a grid one cell larger."""
+        result = Canvas(self.width + 2, self.height + 2)
+        for (x, y) in self.cells:
+            for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                if (x + dx, y + dy) not in self.cells:
+                    result.dot(x + dx + 1, y + dy + 1, INK)
+        for (x, y), color in self.cells.items():
+            result.dot(x + 1, y + 1, color)
+        return result
+
+
+# --- Robots, on a 24 by 26 grid ---------------------------------------------
+
+
+class Robot(Canvas):
+    def __init__(self, body):
+        super().__init__(24, 26)
+        self.body = body
+        self.eye_color = "#FFFFFF"
+        self.eyes = {}
+        shade = dark(body, 0.35)
+        self.block(8, 20, 3, 5, shade, 0)
+        self.block(13, 20, 3, 5, shade, 0)
+        self.rect(7, 24, 4, 1, dark(body, 0.55))
+        self.rect(13, 24, 4, 1, dark(body, 0.55))
+        self.rect(10, 12, 4, 2, "#8A97AE")
+        self.block(4, 14, 3, 6, body)
+        self.block(17, 14, 3, 6, body)
+        self.block(7, 13, 10, 8, body)
+
+    def face(self, x, y, width, color, height=5):
+        self.rect(x, y, width, height, FACE)
+        self.eye_color = color
+        left, right = x + 1, x + width - 3
+        inset = 1 if width > 8 else 0
+        cross = ((0, 0), (2, 0), (1, 1), (0, 2), (2, 2))
+        self.eyes = {
+            "awake": square(left, y + 1) + square(right, y + 1),
+            "looking": square(left + 1, y + 1) + square(right + 1, y + 1),
+            "resting": [(left, y + 2), (left + 1, y + 2), (right, y + 2), (right + 1, y + 2)],
+            "stuck": [(start + dx, y + 1 + dy)
+                      for start in (x + inset, x + width - 3 - inset)
+                      for dx, dy in cross],
+        }
+
+    def hard_hat(self, color):
+        self.block(7, 2, 10, 4, color, 2)
+        self.rect(5, 5, 14, 1, dark(color, 0.12))
+        self.rect(11, 2, 2, 3, light(color, 0.6))
+
+
+def square(x, y):
+    return [(x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1)]
+
+
+def item():
+    return Canvas(10, 10)
+
+
+def cap():
+    body = "#2F6FDE"
+    r = Robot(body)
+    r.block(6, 4, 12, 9, body)
+    r.face(8, 6, 8, "#9BE1FF")
+    r.rect(7, 3, 10, 1, "#F4F7FC")
+    r.block(4, 6, 3, 5, "#F4F7FC")
+    r.block(17, 6, 3, 5, "#F4F7FC")
+    r.rect(18, 11, 1, 2, "#F4F7FC")
+    r.rect(15, 12, 3, 1, "#F4F7FC")
+    r.art(9, 15, [".WWWW.", "W....W", "W.CC.W", ".WWWW."], {"W": "#F4F7FC", "C": "#9BE1FF"})
+    i = item()
+    i.block(0, 0, 6, 8, "#C98B4E")
+    i.rect(1, 2, 4, 5, "#FFF")
+    i.rect(2, 3, 2, 1, "#7C8AA3")
+    i.rect(2, 5, 2, 1, "#7C8AA3")
+    i.rect(2, 0, 2, 1, "#7C8AA3")
+    return r, i
+
+
+def thor():
+    body = "#1C9CC4"
+    r = Robot(body)
+    r.block(7, 4, 10, 9, body)
+    r.face(8, 7, 8, "#CFF6FF")
+    r.hard_hat("#F4F7FC")
+    r.rect(9, 16, 6, 1, "#FFF")
+    r.rect(9, 18, 4, 1, "#FFF")
+    i = item()
+    i.block(0, 3, 8, 3, "#3E7BE8")
+    i.rect(0, 3, 1, 3, "#FFF")
+    i.rect(3, 3, 1, 2, "#A9C8FF")
+    return r, i
+
+
+def doctorstrange():
+    body = "#4A5C7C"
+    r = Robot(body)
+    r.block(6, 3, 12, 10, "#EE9A3A", 3)
+    r.face(8, 6, 8, "#FFE2B8")
+    r.rect(11, 1, 2, 2, body)
+    r.rect(10, 15, 4, 4, "#EE9A3A")
+    r.rect(11, 16, 2, 2, "#FFE2B8")
+    i = item()
+    for row in range(7):
+        i.rect(0, row, row + 1, 1, "#EE9A3A")
+    i.rect(2, 4, 2, 2, INK)
+    return r, i
+
+
+def vision():
+    body = "#DDE4F0"
+    r = Robot(body)
+    r.block(5, 5, 14, 8, body)
+    r.face(7, 7, 10, "#8FF0C8")
+    r.rect(8, 3, 1, 2, "#8A97AE")
+    r.rect(15, 3, 1, 2, "#8A97AE")
+    r.dot(8, 2, "#4C8DF6")
+    r.dot(15, 2, "#F2C037")
+    r.rect(9, 15, 2, 2, "#4C8DF6")
+    r.rect(13, 15, 2, 2, "#E9574A")
+    r.rect(9, 18, 2, 2, "#F2C037")
+    r.rect(13, 18, 2, 2, "#33A86B")
+    i = item()
+    i.rect(3, 0, 2, 2, "#8A97AE")
+    i.rect(2, 2, 1, 3, "#8A97AE")
+    i.rect(5, 2, 1, 3, "#8A97AE")
+    i.rect(1, 5, 1, 3, "#8A97AE")
+    i.rect(6, 5, 1, 3, "#8A97AE")
+    return r, i
+
+
+def wanda():
+    body = "#39B596"
+    r = Robot(body)
+    r.block(6, 5, 12, 8, body)
+    r.face(8, 7, 8, "#E6FFF7")
+    r.block(5, 2, 13, 3, "#F0715E")
+    r.rect(11, 1, 2, 1, "#F0715E")
+    r.dot(10, 16, "#F2C037")
+    r.dot(13, 15, "#F0715E")
+    r.dot(12, 18, "#4C8DF6")
+    r.dot(9, 18, "#FFF")
+    i = item()
+    i.block(0, 3, 8, 5, "#E2B27A")
+    i.dot(2, 4, "#F0715E")
+    i.dot(4, 4, "#4C8DF6")
+    i.dot(6, 5, "#F2C037")
+    i.dot(3, 6, INK)
+    i.rect(6, 0, 1, 4, "#8A97AE")
+    return r, i
+
+
+def panther():
+    body = "#7C5BDD"
+    r = Robot(body)
+    r.block(6, 6, 12, 7, body)
+    r.block(8, 2, 8, 4, "#A58BF0")
+    r.rect(11, 3, 2, 1, "#FFF")
+    r.face(8, 8, 8, "#EADFFF", 4)
+    r.rect(9, 15, 3, 3, "#A58BF0")
+    r.rect(13, 15, 2, 3, "#CDBDFB")
+    r.rect(9, 19, 6, 1, "#CDBDFB")
+    i = item()
+    i.block(0, 4, 4, 4, body, 0)
+    i.block(4, 4, 4, 4, "#CDBDFB", 0)
+    i.block(2, 0, 4, 4, "#A58BF0", 0)
+    return r, i
+
+
+def antman():
+    body = "#2B83DC"
+    r = Robot(body)
+    r.block(4, 4, 16, 9, body, 0)
+    for x in (5, 18):
+        r.rect(x, 5, 1, 7, dark(body))
+    r.face(7, 6, 10, "#D6ECFF")
+    r.rect(6, 2, 3, 2, "#F4F7FC")
+    r.rect(10, 2, 3, 2, "#A9D2FF")
+    r.rect(14, 2, 3, 2, "#F4F7FC")
+    r.rect(9, 16, 6, 1, "#FFF")
+    r.rect(9, 18, 6, 1, "#A9D2FF")
+    i = item()
+    i.block(0, 2, 8, 6, "#D89A55", 0)
+    i.rect(1, 4, 6, 1, dark("#D89A55"))
+    i.rect(3, 3, 2, 4, "#F4F7FC")
+    return r, i
+
+
+def spidey():
+    body = "#5E6B85"
+    r = Robot(body)
+    r.block(6, 5, 12, 8, body)
+    r.face(8, 7, 8, "#B9F5CB")
+    r.rect(9, 2, 1, 3, "#44BE74")
+    r.rect(9, 3, 5, 1, "#44BE74")
+    r.rect(14, 1, 1, 3, "#44BE74")
+    r.rect(8, 1, 3, 2, "#7FE3A2")
+    r.rect(13, 0, 3, 2, "#7FE3A2")
+    r.rect(10, 15, 2, 2, "#7FE3A2")
+    r.rect(10, 17, 1, 3, "#44BE74")
+    r.rect(13, 16, 2, 2, "#7FE3A2")
+    i = item()
+    i.art(0, 0, ["MM..MM", "MM..MM", ".MMMM.", "..MM..", "..MM..", "..MM..", "..MM..", "..MM.."],
+          {"M": "#A9B4C8"})
+    return r, i
+
+
+def laptop(screen):
+    i = item()
+    i.block(0, 1, 8, 5, "#3A4A66", 0)
+    i.rect(1, 2, 6, 3, screen)
+    i.rect(0, 6, 8, 1, "#8A97AE")
+    return i
+
+
+def ironman():
+    body = "#3C78B8"
+    r = Robot(body)
+    r.block(6, 4, 12, 9, "#F3CB45", 2)
+    r.face(8, 6, 8, "#FFF3C2")
+    r.rect(4, 7, 2, 3, body)
+    r.rect(18, 7, 2, 3, body)
+    r.rect(11, 2, 2, 2, body)
+    r.rect(9, 15, 6, 2, "#F3CB45")
+    r.rect(9, 18, 3, 1, "#F3CB45")
+    return r, laptop("#9BE1FF")
+
+
+def hulk():
+    body = "#B9784C"
+    r = Robot(body)
+    r.block(7, 2, 10, 11, body)
+    r.face(8, 5, 8, "#FFE6D2")
+    r.rect(6, 6, 1, 3, "#8A97AE")
+    r.rect(17, 6, 1, 3, "#8A97AE")
+    r.art(8, 15, [".WW..WW.", ".W....W.", "W......W", ".W....W.", ".WW..WW."], {"W": "#FFF"})
+    return r, laptop("#FFD9BE")
+
+
+def hawkeye():
+    body = "#24958D"
+    r = Robot(body)
+    r.block(6, 4, 12, 9, body)
+    r.face(8, 6, 8, "#C8FFF6")
+    r.rect(8, 2, 2, 2, "#F2C037")
+    r.rect(14, 2, 2, 2, "#F2C037")
+    r.art(9, 15, [".....W", "....WW", "W..WW.", "WWWW..", ".WW..."], {"W": "#FFF"})
+    i = item()
+    i.art(0, 0, [".MMMM..", "MGGGGM.", "MGWGGM.", "MGGGGM.", ".MMMM..", "....BB.", ".....BB"],
+          {"M": "#F2C037", "G": "#CFEBFF", "W": "#FFF", "B": "#C98B4E"})
+    return r, i
+
+
+def fury():
+    r = Robot("#2F9C68")
+    r.block(6, 4, 12, 9, "#DDE4F0")
+    r.face(8, 7, 8, "#C9FFE0")
+    r.rect(6, 3, 12, 2, "#2F9C68")
+    r.rect(5, 5, 14, 1, "#57C08D")
+    r.block(9, 15, 6, 5, "#F2C037")
+    r.rect(11, 16, 2, 3, "#B98A14")
+    i = item()
+    for coin in range(4):
+        i.rect(1, 1 + coin * 2, 6, 1, "#F7D766")
+        i.rect(1, 2 + coin * 2, 6, 1, "#C99A20")
+    return r, i
+
+
+def widow():
+    body = "#7E8BA4"
+    r = Robot(body)
+    r.block(6, 5, 12, 8, body)
+    r.face(8, 7, 8, "#FFE9A8")
+    r.rect(8, 1, 8, 1, "#D7DEEA")
+    r.rect(8, 1, 2, 4, "#D7DEEA")
+    r.rect(14, 1, 2, 4, "#AEB9CC")
+    r.block(9, 15, 6, 5, "#F2C037")
+    r.rect(11, 16, 2, 3, INK)
+    i = item()
+    i.art(0, 1, [".YYY...", "Y...Y..", "Y...YYYY", "Y...Y.Y.", ".YYY..Y."], {"Y": "#F2C037"})
+    return r, i
+
+
+def captainmarvel():
+    body = "#C98A3C"
+    r = Robot(body)
+    r.block(6, 5, 12, 8, body)
+    r.face(8, 7, 8, "#FFF0CF")
+    r.block(5, 2, 14, 2, "#3A4A66", 0)
+    r.rect(9, 4, 6, 1, "#3A4A66")
+    r.rect(18, 3, 1, 4, "#F0715E")
+    r.rect(8, 15, 8, 2, "#E8B871")
+    r.rect(8, 18, 8, 2, "#E8B871")
+    r.rect(11, 15, 2, 1, INK)
+    r.rect(11, 18, 2, 1, INK)
+    i = item()
+    i.block(0, 1, 8, 3, "#F0715E", 0)
+    i.block(1, 4, 7, 2, "#4C8DF6", 0)
+    i.block(0, 6, 8, 2, "#39B596", 0)
+    return r, i
+
+
+def xavier():
+    body = "#4F5BD0"
+    r = Robot(body)
+    r.block(6, 4, 12, 9, body, 2)
+    r.face(8, 6, 8, "#D9DDFF")
+    r.rect(11, 0, 1, 4, "#D7DEEA")
+    r.rect(12, 0, 4, 2, "#F0715E")
+    r.art(9, 15, [".WWWW.", "WRRRRW", "WRWWRW", "WRRRRW", ".WWWW."], {"W": "#FFF", "R": "#F0715E"})
+    i = item()
+    i.block(0, 1, 9, 6, "#F3E8CF", 0)
+    i.rect(1, 5, 2, 1, "#F0715E")
+    i.dot(3, 4, "#F0715E")
+    i.dot(4, 3, "#F0715E")
+    i.dot(5, 3, "#F0715E")
+    i.rect(6, 2, 2, 2, body)
+    return r, i
+
+
+def beast():
+    r = Robot("#4D7F78")
+    r.rect(8, 0, 8, 5, "#FFF")
+    r.rect(9, 1, 5, 1, "#8A97AE")
+    r.rect(9, 3, 3, 1, "#8A97AE")
+    r.block(5, 5, 14, 8, "#F0E2C2")
+    r.face(7, 7, 10, "#FFF6DE")
+    for key in range(3):
+        r.dot(9 + key * 2, 16, "#F0E2C2")
+        r.dot(10 + key * 2, 18, "#F0E2C2")
+    i = item()
+    i.block(0, 3, 8, 5, "#FFF", 0)
+    i.rect(1, 4, 5, 1, "#8A97AE")
+    i.rect(1, 6, 4, 1, "#8A97AE")
+    i.rect(6, 0, 1, 5, "#F2C037")
+    return r, i
+
+
+def cyclops():
+    body = "#CF5245"
+    r = Robot(body)
+    r.block(6, 4, 12, 9, "#EBC9A9")
+    r.rect(7, 6, 10, 5, "#EBC9A9")
+    r.rect(7, 6, 4, 4, "#3A4A66")
+    r.rect(13, 6, 4, 4, "#3A4A66")
+    r.rect(11, 7, 2, 1, "#3A4A66")
+    r.rect(10, 11, 4, 1, "#9C6B4C")
+    r.rect(6, 3, 12, 2, body)
+    r.rect(18, 3, 3, 1, "#F2C037")
+    r.rect(17, 4, 3, 1, "#F2C037")
+    r.rect(9, 16, 6, 1, "#FFF")
+    r.rect(9, 18, 6, 1, "#FFF")
+    r.eye_color = "#FFF6DE"
+    r.eyes = {
+        "awake": square(8, 7) + square(14, 7),
+        "looking": square(9, 7) + square(15, 7),
+        "resting": [(8, 8), (9, 8), (14, 8), (15, 8)],
+        "stuck": [(8, 7), (9, 8), (15, 7), (14, 8)],
     }
+    i = item()
+    i.block(0, 0, 7, 8, "#FFF", 0)
+    i.rect(1, 2, 4, 1, "#8A97AE")
+    i.rect(1, 4, 5, 1, body)
+    i.rect(1, 6, 3, 1, "#8A97AE")
+    return r, i
 
 
-def fallback_profile(name):
-    skin, hair, shirt = fallback_colors(name)
-    return profile(skin, hair, shirt)
+def dazzler():
+    body = "#DD62A6"
+    r = Robot(body)
+    r.block(6, 5, 12, 8, body, 2)
+    r.face(8, 7, 8, "#FFE1F2")
+    r.block(13, 0, 8, 4, "#FFF")
+    r.dot(14, 4, "#FFF")
+    for x in (15, 17, 19):
+        r.dot(x, 2, body)
+    r.rect(4, 7, 2, 4, "#FFD1E8")
+    r.rect(18, 7, 2, 4, "#FFD1E8")
+    r.art(9, 15, [".W..W.", "WWWWWW", "WWWWWW", ".WWWW.", "..WW.."], {"W": "#FFF"})
+    i = item()
+    i.art(0, 1, ["......FF", "...FFFFF", "FFFFFFFF", "FFFFFFFF", "...FFFFF", ".F....FF", ".F......"],
+          {"F": "#F2C037"})
+    return r, i
 
 
-def make_profiles():
-    skin_x, hair_x, _ = fallback_colors("xavier")
-    skin_storm, _, _ = fallback_colors("storm")
-    _, hair_colossus, _ = fallback_colors("colossus")
-    skin_sage, hair_sage, _ = fallback_colors("sage")
-    skin_dazzler, _, _ = fallback_colors("dazzler")
-    skin_magneto, _, _ = fallback_colors("magneto")
-    skin_nightcrawler, hair_nightcrawler, _ = fallback_colors("nightcrawler")
-    skin_rogue, _, _ = fallback_colors("rogue")
-    skin_forge, hair_forge, _ = fallback_colors("forge")
-    skin_beast, hair_beast, _ = fallback_colors("beast")
-    skin_cyclops, hair_cyclops, _ = fallback_colors("cyclops")
-    skin_bishop, hair_bishop, _ = fallback_colors("bishop")
-    skin_psylocke, _, _ = fallback_colors("psylocke")
-    skin_cap, hair_cap, _ = fallback_colors("cap")
-    skin_loki, hair_loki, _ = fallback_colors("loki")
-    skin_fury, hair_fury, _ = fallback_colors("fury")
-    skin_spidey, hair_spidey, _ = fallback_colors("spidey")
-
-    return {
-        "xavier": profile(skin_x, None, 0x1C1C22, rows=["X...X", ".X.X.", "..X..", ".X.X.", "X...X"], glyphs={"X": 0xE8C170}),
-        "storm": profile(skin_storm, 0xF2F2F2, 0x0078D4, rows=[".AAA.", "A...A", "AAAAA", "A...A", "A...A"], glyphs={"A": 0xFFFFFF}),
-        "colossus": profile(0xC0C6CE, hair_colossus, 0x23232A, rows=["O....O", ".O..O.", "..OO..", "......", "......"], glyphs={"O": 0xF4901E}),
-        "sage": profile(skin_sage, hair_sage, 0xF4F4F4, rows=["..yy..", ".ryyb.", "ryyybb", "ryyybb", "......"], glyphs={"r": 0xEA4335, "y": 0xFBBC05, "b": 0x4285F4}, outline=0x30343B),
-        "dazzler": profile(skin_dazzler, 0xFFE066, 0xF2D38A, rows=["..SS..", "..SS..", ".SSSS.", "..SS..", "......"], glyphs={"S": 0xD97706}),
-        "magneto": profile(skin_magneto, None, 0x5B2A86, rows=["TTTTT", "..T..", "..T..", "..T..", "..T.."], glyphs={"T": 0xFFFFFF}, feature="helmet", feature_color=0x7A1F2B),
-        "nightcrawler": profile(0x3B5BDB, hair_nightcrawler, 0x2496ED, rows=[".WWWW.", "WWWWWW", ".WWWW.", "WWWWWW", "......"], glyphs={"W": 0xFFFFFF}),
-        "rogue": profile(skin_rogue, 0x3A2A20, 0x17171C, rows=["W....W", "WW..WW", "WWWWWW", "WWWWWW", ".WWWW."], glyphs={"W": 0xFFFFFF}, feature="whiteStreak", feature_color=0xFFFFFF),
-        "forge": profile(skin_forge, hair_forge, 0x3776AB, secondary=0xFFD43B),
-        "beast": profile(skin_beast, hair_beast, 0x3178C6, rows=[".WWWW.", "W....W", "W....W", "W....W", ".WWWW."], glyphs={"W": 0xFFFFFF}),
-        "cyclops": profile(skin_cyclops, hair_cyclops, 0x7A1F1F, feature="visor", feature_color=0xD42A2A, highlight=0xFF6B5E),
-        "bishop": profile(skin_bishop, hair_bishop, 0x2E7D32, rows=[".GGGG.", "GGggGG", "GGggGG", "GGGGGG", ".GGGG."], glyphs={"G": 0xE8C170, "g": 0xC9A227}),
-        "psylocke": profile(skin_psylocke, 0x8E44AD, 0x2E1A47, rows=["..PP..", "..PP..", "..PP..", ".PPPP.", "..PP.."], glyphs={"P": 0xE84393}),
-        "cap": profile(skin_cap, hair_cap, 0x2456A6, feature="helmet", feature_color=0x2456A6),
-        "loki": profile(skin_loki, hair_loki, 0x1E5631, feature="horns", feature_color=0xE8C170),
-        "fury": profile(skin_fury, hair_fury, 0x2B2B33, feature="eyepatch", feature_color=0x101014),
-        "spidey": profile(skin_spidey, hair_spidey, 0xC0392B, secondary=0x2471A3, orientation="horizontal"),
-    }
+def plain(tint):
+    r = Robot(tint)
+    r.block(6, 4, 12, 9, tint)
+    r.face(8, 6, 8, "#E8F4FF")
+    r.rect(11, 2, 2, 2, "#8A97AE")
+    r.rect(4, 7, 2, 3, "#8A97AE")
+    r.rect(18, 7, 2, 3, "#8A97AE")
+    r.rect(9, 16, 6, 1, "#FFF")
+    r.rect(9, 18, 4, 1, "#FFF")
+    return r, laptop("#9BE1FF")
 
 
-def color_rgba(color):
-    return ((color >> 16) & 0xFF, (color >> 8) & 0xFF, color & 0xFF, 0xFF)
+AGENTS = [
+    cap, thor, doctorstrange, vision, wanda, panther, antman, spidey, ironman,
+    hulk, hawkeye, fury, widow, captainmarvel, xavier, beast, cyclops, dazzler,
+]
+
+
+# --- Furniture ---------------------------------------------------------------
+
+
+def monitor(state, night):
+    accents = {"working": "#5BE39A", "stuck": "#FFB057", "review": "#C2A6FF", "ready": "#86BDFF"}
+    accent = accents.get(state)
+    frame = "#33476B" if night else "#53637F"
+    foot = "#4A5F87" if night else "#6F7F9B"
+    asleep = "#1A2945" if night else "#2A3A57"
+    m = Canvas(17, 15)
+    m.block(0, 0, 17, 12, frame, 0)
+    m.rect(1, 1, 15, 9, FACE if accent else asleep)
+    if state == "working":
+        m.rect(2, 2, 6, 1, accent)
+        m.rect(4, 4, 9, 1, "#9BE1FF")
+        m.rect(4, 6, 5, 1, "#9BE1FF")
+        m.rect(2, 8, 8, 1, accent)
+    elif state == "stuck":
+        m.rect(8, 2, 1, 1, accent)
+        m.rect(7, 3, 3, 2, accent)
+        m.rect(6, 5, 5, 2, accent)
+        m.rect(5, 7, 7, 2, accent)
+        m.rect(8, 4, 1, 2, INK)
+        m.dot(8, 7, INK)
+    elif state == "review":
+        m.rect(3, 2, 7, 7, "#FFF")
+        m.rect(4, 3, 5, 1, "#8A97AE")
+        m.rect(4, 5, 4, 1, "#8A97AE")
+        m.rect(4, 7, 3, 1, "#8A97AE")
+        m.rect(11, 4, 3, 1, accent)
+        m.rect(11, 6, 3, 1, accent)
+    elif state == "ready":
+        m.rect(3, 2, 3, 2, accent)
+        m.rect(7, 2, 6, 1, accent)
+        for y in (5, 7):
+            m.rect(3, y, 3, 1, "#6E86AD")
+            m.rect(7, y, 6, 1, "#6E86AD")
+    m.rect(7, 12, 3, 2, foot)
+    m.rect(5, 14, 7, 1, foot)
+    return m
+
+
+def chair(night):
+    c = Canvas(18, 15)
+    c.block(0, 0, 18, 15, "#22355A" if night else "#8094B5", 2)
+    return c
+
+
+def coffee_machine():
+    c = Canvas(18, 21)
+    c.block(1, 0, 16, 20, "#8C9AB3")
+    c.rect(3, 3, 12, 3, FACE)
+    c.rect(4, 4, 3, 1, "#5BE39A")
+    c.rect(4, 8, 10, 8, FACE)
+    c.rect(7, 11, 4, 4, "#FFF")
+    c.rect(11, 12, 1, 2, "#FFF")
+    c.rect(8, 8, 2, 2, "#C98B4E")
+    c.rect(3, 17, 12, 1, "#5F6D86")
+    return c
+
+
+# --- Output ------------------------------------------------------------------
 
 
 def png_chunk(kind, data):
@@ -103,91 +563,100 @@ def png_chunk(kind, data):
     return struct.pack(">I", len(data)) + content + struct.pack(">I", zlib.crc32(content) & 0xFFFFFFFF)
 
 
-def render_png(look):
-    width = WIDTH * SCALE
-    height = HEIGHT * SCALE
-    pixels = [[(0, 0, 0, 0) for _ in range(width)] for _ in range(height)]
+def picture(robot):
+    """A square notification picture: the awake robot on a plain wall."""
+    drawing = Canvas(PICTURE_CELLS, PICTURE_CELLS)
+    drawing.rect(0, 0, PICTURE_CELLS, PICTURE_CELLS, PICTURE_BACKGROUND)
+    awake = robot.outlined()
+    for x, y in robot.eyes["awake"]:
+        awake.dot(x + 1, y + 1, robot.eye_color)
+    for (x, y), color in awake.cells.items():
+        drawing.dot(x + 3, y + 2, color)
+    raw = b""
+    for y in range(PICTURE_CELLS):
+        row = b"".join(bytes(rgb(drawing.cells[(x, y)])) * PICTURE_SCALE for x in range(PICTURE_CELLS))
+        raw += (b"\x00" + row) * PICTURE_SCALE
+    side = PICTURE_CELLS * PICTURE_SCALE
+    header = struct.pack(">IIBBBBB", side, side, 8, 2, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n" + png_chunk(b"IHDR", header)
+            + png_chunk(b"IDAT", zlib.compress(raw, 9)) + png_chunk(b"IEND", b""))
 
-    def pixel(x, y, color, pixel_width=1, pixel_height=1):
-        if color is None:
-            return
-        rgba = color_rgba(color)
-        for py in range(y * SCALE, (y + pixel_height) * SCALE):
-            if not 0 <= py < height:
+
+KEYS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+
+def swift_art(canvas, indent):
+    palette = []
+    rows = []
+    for y in range(canvas.height):
+        row = ""
+        for x in range(canvas.width):
+            color = canvas.cells.get((x, y))
+            if color is None:
+                row += "."
                 continue
-            for px in range(x * SCALE, (x + pixel_width) * SCALE):
-                if 0 <= px < width:
-                    pixels[py][px] = rgba
+            if color not in palette:
+                palette.append(color)
+            row += KEYS[palette.index(color)]
+        rows.append(row)
+    pad = " " * indent
+    colors = ", ".join("0x" + color[1:] for color in palette)
+    lines = [f"PixelArt(", f"{pad}    palette: [{colors}],", f"{pad}    rows: ["]
+    lines += [f'{pad}        "{row}",' for row in rows]
+    lines += [f"{pad}    ])"]
+    return "\n".join(lines)
 
-    shirt = look["shirt"]
-    secondary = look["secondary"]
-    pixel(3, 11, LEGS, 2, 4)
-    pixel(7, 11, LEGS, 2, 4)
-    pixel(2, 7, shirt, 1, 4)
-    right_arm = secondary if look["orientation"] == "vertical" and secondary is not None else shirt
-    pixel(9, 7, right_arm, 1, 4)
-    if secondary is None:
-        pixel(3, 6, shirt, 6, 5)
-    elif look["orientation"] == "vertical":
-        pixel(3, 6, shirt, 3, 5)
-        pixel(6, 6, secondary, 3, 5)
-    else:
-        pixel(3, 6, shirt, 6, 2)
-        pixel(3, 8, secondary, 6, 3)
-    pixel(3, 2, look["skin"], 6, 4)
 
-    hair = look["hair"]
-    if hair is not None:
-        pixel(3, 1, hair, 6, 1)
-        pixel(2, 2, hair, 1, 3)
-        pixel(9, 2, hair, 1, 3)
+def swift_robot(name, robot, thing):
+    lines = [f"    static let {name}: RobotArt = RobotArt("]
+    lines.append(f"        body: {swift_art(robot.outlined(), 8)},")
+    lines.append(f"        eyeColor: 0x{mix(robot.eye_color, robot.eye_color, 0)[1:]},")
+    for mood in ("awake", "looking", "resting", "stuck"):
+        cells = ", ".join(f"[{x + 1}, {y + 1}]" for x, y in robot.eyes[mood])
+        lines.append(f"        {mood}: [{cells}],")
+    lines.append(f"        deskItem: {swift_art(thing.outlined(), 8)})")
+    return "\n".join(lines)
 
-    feature = look["feature"]
-    feature_color = look["feature_color"]
-    if feature == "helmet":
-        pixel(2, 1, feature_color, 8, 2)
-        pixel(3, 3, feature_color)
-        pixel(8, 3, feature_color)
-    elif feature == "whiteStreak":
-        pixel(5, 1, feature_color, 2, 2)
-    elif feature == "visor":
-        pixel(3, 3, feature_color, 6, 1)
-        pixel(4, 3, look["highlight"], 2, 1)
-    elif feature == "horns":
-        pixel(2, 0, feature_color, 2, 2)
-        pixel(8, 0, feature_color, 2, 2)
-    elif feature == "eyepatch":
-        pixel(6, 3, feature_color, 2, 1)
-        pixel(7, 3, feature_color, 1, 2)
 
-    rows = look["rows"]
-    glyph_width = max((len(row) for row in rows), default=0)
-    start_x = max(3, (12 - glyph_width) // 2)
-    outline = look["outline"]
-    if outline is not None:
-        for row_index, row in enumerate(rows):
-            for column_index, glyph in enumerate(row):
-                if glyph not in look["glyphs"]:
-                    continue
-                for dy in range(-1, 2):
-                    for dx in range(-1, 2):
-                        pixel(start_x + column_index + dx, 6 + row_index + dy, outline)
-    for row_index, row in enumerate(rows):
-        for column_index, glyph in enumerate(row):
-            pixel(start_x + column_index, 6 + row_index, look["glyphs"].get(glyph))
-
-    raw = b"".join(b"\x00" + bytes(channel for rgba in row for channel in rgba) for row in pixels)
-    header = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
-    return b"\x89PNG\r\n\x1a\n" + png_chunk(b"IHDR", header) + png_chunk(b"IDAT", zlib.compress(raw, 9)) + png_chunk(b"IEND", b"")
+def swift_source():
+    parts = [
+        "// Written by scripts/generate-agent-pictures.py. Change the drawing there",
+        "// and run the script again; edits made here are lost.",
+        "",
+        "enum RobotArtData {",
+        f"    static let plainCount = {len(PLAIN_TINTS)}",
+        "",
+        "    static func robot(_ id: String) -> RobotArt? {",
+        "        switch id {",
+    ]
+    names = [agent.__name__ for agent in AGENTS] + [f"plain{index}" for index in range(len(PLAIN_TINTS))]
+    parts += [f'        case "{name}": {name}' for name in names]
+    parts += ["        default: nil", "        }", "    }", ""]
+    drawings = [(agent.__name__, *agent()) for agent in AGENTS]
+    drawings += [(f"plain{index}", *plain(tint)) for index, tint in enumerate(PLAIN_TINTS)]
+    for name, robot, thing in drawings:
+        parts += [swift_robot(name, robot, thing), ""]
+    for state in ("working", "stuck", "review", "ready", "asleep"):
+        for night in (False, True):
+            name = f"monitor{state.capitalize()}{'Night' if night else 'Day'}"
+            parts += [f"    static let {name}: PixelArt = {swift_art(monitor(state, night).outlined(), 4)}", ""]
+    parts += [f"    static let chairDay: PixelArt = {swift_art(chair(False), 4)}", ""]
+    parts += [f"    static let chairNight: PixelArt = {swift_art(chair(True), 4)}", ""]
+    parts += [f"    static let coffeeMachine: PixelArt = {swift_art(coffee_machine().outlined(), 4)}", "}", ""]
+    return "\n".join(parts)
 
 
 def main():
-    OUTPUT.mkdir(parents=True, exist_ok=True)
-    profiles = make_profiles()
-    for agent_id, look in profiles.items():
-        (OUTPUT / f"agent-{agent_id}.png").write_bytes(render_png(look))
-    (OUTPUT / "agent-fallback.png").write_bytes(render_png(fallback_profile("unknown")))
-    print(f"Generated {len(profiles) + 1} bundled agent pictures.")
+    PICTURES.mkdir(parents=True, exist_ok=True)
+    expected = {f"agent-{agent.__name__}.png" for agent in AGENTS} | {"agent-fallback.png"}
+    for old in PICTURES.glob("agent-*.png"):
+        if old.name not in expected:
+            old.unlink()
+    for agent in AGENTS:
+        (PICTURES / f"agent-{agent.__name__}.png").write_bytes(picture(agent()[0]))
+    (PICTURES / "agent-fallback.png").write_bytes(picture(plain(PLAIN_TINTS[0])[0]))
+    SWIFT.write_text(swift_source(), encoding="utf-8")
+    print(f"Drew {len(expected)} pictures and {SWIFT.name}.")
 
 
 if __name__ == "__main__":
