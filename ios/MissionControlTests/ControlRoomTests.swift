@@ -12,6 +12,34 @@ final class ControlRoomTests: XCTestCase {
         }
     }
 
+    func testEveryAgentHasAShortJobOfItsOwn() {
+        let jobs = AgentRoster.profiles.map(\.job)
+        XCTAssertEqual(Set(jobs).count, jobs.count)
+        for profile in AgentRoster.profiles {
+            XCTAssertEqual(profile.job.split(separator: " ").count, 2, profile.callsign)
+            XCTAssertEqual(LivingOfficeCopy.roleLabel(profile.source), profile.job)
+        }
+    }
+
+    /// Agents must be told apart by shape, not only by color.
+    func testNoTwoAgentsShareASilhouette() {
+        func outline(_ art: PixelArt) -> [[Int]] {
+            var cells: [[Int]] = []
+            for run in art.runs {
+                for x in run.x..<(run.x + run.length) { cells.append([run.y, x]) }
+            }
+            return cells.sorted { $0[0] == $1[0] ? $0[1] < $1[1] : $0[0] < $1[0] }
+        }
+        var seen: [String: [[Int]]] = [:]
+        for profile in AgentRoster.profiles {
+            let shape = outline(profile.look.art.body)
+            for (callsign, other) in seen {
+                XCTAssertNotEqual(shape, other, "\(profile.callsign) and \(callsign)")
+            }
+            seen[profile.callsign] = shape
+        }
+    }
+
     func testEveryRobotHasTheSameSizeAndEyesForEveryMood() throws {
         let known = AgentRoster.profiles.map(\.callsign)
         let plain = (0..<RobotArtData.plainCount).map { "plain\($0)" }

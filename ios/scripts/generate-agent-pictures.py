@@ -12,7 +12,9 @@ Run it after changing a drawing, then commit what it wrote:
     python3 ios/scripts/generate-agent-pictures.py
 
 It needs nothing beyond the Python standard library. Every robot is our own
-design and shows the job its agent does.
+design. It holds the tool of its job, so agents can be told apart by shape and
+not only by color, and it wears the uniform of its team: a work vest for the
+builders, a striped scarf for the storytellers.
 """
 
 from pathlib import Path
@@ -102,12 +104,25 @@ class Canvas:
         return result
 
 
-# --- Robots, on a 24 by 26 grid ---------------------------------------------
+# --- Robots, on a 28 by 26 grid ---------------------------------------------
+
+VEST = "#D8F04E"
+VEST_DARK = "#8FA61F"
+SCARF = "#FFFFFF"
+SCARF_STRIPE = "#23407A"
+STEEL = "#D7DEEA"
+STEEL_DARK = "#8A97AE"
+WOOD = "#C98B4E"
 
 
 class Robot(Canvas):
+    """The body stands in columns 0 to 23. The tool is held up beside it, in
+    columns -4 to 3."""
+
+    TOOL_ROOM = 4
+
     def __init__(self, body):
-        super().__init__(24, 26)
+        super().__init__(24 + self.TOOL_ROOM, 26)
         self.body = body
         self.eye_color = "#FFFFFF"
         self.eyes = {}
@@ -120,6 +135,37 @@ class Robot(Canvas):
         self.block(4, 14, 3, 6, body)
         self.block(17, 14, 3, 6, body)
         self.block(7, 13, 10, 8, body)
+
+    def dot(self, x, y, color):
+        super().dot(x + self.TOOL_ROOM, y, color)
+
+    def hold(self, rows, colors, x=-4, y=0):
+        """Raise the arm on the left and put the tool in its hand."""
+        for row in range(13, 21):
+            for column in range(3, 7):
+                self.cells.pop((column + self.TOOL_ROOM, row), None)
+        self.block(3, 14, 4, 3, self.body)
+        self.art(x, y, rows, colors)
+        self.block(1, 11, 3, 5, self.body)
+        self.rect(1, 10, 3, 2, light(self.body, 0.55))
+
+    def wear_vest(self):
+        """The builders' work vest, with a square nut as the badge."""
+        for x in (7, 15):
+            self.rect(x, 13, 2, 8, VEST)
+        self.rect(7, 19, 2, 1, VEST_DARK)
+        self.rect(15, 19, 2, 1, VEST_DARK)
+        self.rect(17, 15, 3, 3, VEST)
+        self.dot(18, 16, INK)
+
+    def wear_scarf(self):
+        """The storytellers' striped scarf, with a round badge."""
+        for x in range(7, 17):
+            color = SCARF_STRIPE if x % 3 == 0 else SCARF
+            self.rect(x, 13, 1, 2, color)
+        for y in range(15, 19):
+            self.rect(7, y, 2, 1, SCARF_STRIPE if y == 17 else SCARF)
+        self.art(17, 15, [".W.", "WBW", ".W."], {"W": SCARF, "B": SCARF_STRIPE})
 
     def face(self, x, y, width, color, height=5):
         self.rect(x, y, width, height, FACE)
@@ -160,7 +206,13 @@ def cap():
     r.block(17, 6, 3, 5, "#F4F7FC")
     r.rect(18, 11, 1, 2, "#F4F7FC")
     r.rect(15, 12, 3, 1, "#F4F7FC")
-    r.art(9, 15, [".WWWW.", "W....W", "W.CC.W", ".WWWW."], {"W": "#F4F7FC", "C": "#9BE1FF"})
+    r.rect(10, 15, 1, 1, "#9BE1FF")
+    r.rect(12, 15, 2, 1, "#F4F7FC")
+    r.rect(10, 17, 1, 1, "#9BE1FF")
+    r.rect(12, 17, 2, 1, "#F4F7FC")
+    r.wear_vest()
+    r.hold(["PPPPPPP", "PCCCCCP", "PWWWWWP", "PWKKKWP", "PWWWWWP", "PWKKWWP", "PWWWWWP", "PWKKKWP", "PWWWWWP", "PPPPPPP"],
+           {"P": WOOD, "C": STEEL_DARK, "W": "#FFF", "K": "#2F6FDE"}, x=-3, y=1)
     i = item()
     i.block(0, 0, 6, 8, "#C98B4E")
     i.rect(1, 2, 4, 5, "#FFF")
@@ -178,6 +230,9 @@ def thor():
     r.hard_hat("#F4F7FC")
     r.rect(9, 16, 6, 1, "#FFF")
     r.rect(9, 18, 4, 1, "#FFF")
+    r.wear_vest()
+    r.hold(["BBBBBBBB", "BWWWWWWB", "BWBBWBWB", "BWBBWBWB", "BWWWWBBB", "BWBBBBWB", "BWWWWWWB", "BBBBBBBB", "CCCCCCCC"],
+           {"B": "#2C62D6", "W": "#E3EDFF", "C": "#F4F7FC"}, x=-4, y=1)
     i = item()
     i.block(0, 3, 8, 3, "#3E7BE8")
     i.rect(0, 3, 1, 3, "#FFF")
@@ -193,6 +248,9 @@ def doctorstrange():
     r.rect(11, 1, 2, 2, body)
     r.rect(10, 15, 4, 4, "#EE9A3A")
     r.rect(11, 16, 2, 2, "#FFE2B8")
+    r.wear_vest()
+    r.hold(["O......", "OO.....", "OOO....", "OOOO...", "OO.OO..", "OO..OO.", "OO...OO", "OOOOOOO", "OKOKOKO"],
+           {"O": "#FFB45C", "K": INK}, x=-3, y=2)
     i = item()
     for row in range(7):
         i.rect(0, row, row + 1, 1, "#EE9A3A")
@@ -213,6 +271,9 @@ def vision():
     r.rect(13, 15, 2, 2, "#E9574A")
     r.rect(9, 18, 2, 2, "#F2C037")
     r.rect(13, 18, 2, 2, "#33A86B")
+    r.wear_vest()
+    r.hold(["...S...", "...S...", "..SGS..", "..SSS..", ".SS.SS.", ".S...S.", "SS...SS", "S.....S", "S.....R"],
+           {"S": STEEL_DARK, "G": "#F2C037", "R": "#E9574A"}, x=-3, y=1)
     i = item()
     i.rect(3, 0, 2, 2, "#8A97AE")
     i.rect(2, 2, 1, 3, "#8A97AE")
@@ -233,6 +294,9 @@ def wanda():
     r.dot(13, 15, "#F0715E")
     r.dot(12, 18, "#4C8DF6")
     r.dot(9, 18, "#FFF")
+    r.wear_vest()
+    r.hold(["...R...", "..RRR..", "..RRR..", ".RRRRR.", ".RRRRR.", ".SSSSS.", "..SSS..", "...W...", "...W...", "...W..."],
+           {"R": "#F0715E", "S": STEEL, "W": WOOD}, x=-2, y=1)
     i = item()
     i.block(0, 3, 8, 5, "#E2B27A")
     i.dot(2, 4, "#F0715E")
@@ -253,6 +317,9 @@ def panther():
     r.rect(9, 15, 3, 3, "#A58BF0")
     r.rect(13, 15, 2, 3, "#CDBDFB")
     r.rect(9, 19, 6, 1, "#CDBDFB")
+    r.wear_vest()
+    r.hold(["...S...", "..SSS..", "..SSS..", ".SSSSS.", ".SSSSS.", "SSSSSSS", "...K...", "...K...", "...W...", "...W..."],
+           {"S": STEEL, "K": STEEL_DARK, "W": WOOD}, x=-2, y=1)
     i = item()
     i.block(0, 4, 4, 4, body, 0)
     i.block(4, 4, 4, 4, "#CDBDFB", 0)
@@ -272,6 +339,9 @@ def antman():
     r.rect(14, 2, 3, 2, "#F4F7FC")
     r.rect(9, 16, 6, 1, "#FFF")
     r.rect(9, 18, 6, 1, "#A9D2FF")
+    r.wear_vest()
+    r.hold(["BBBBTBBB", "BLLLTLLB", "BBBBTBBB", "BDDDTDDB", "BBBBTBBB", "BBBBBBBB", "BWWBBBBB", "BBBBBBBB"],
+           {"B": "#D89A55", "L": "#E9BB85", "D": "#B57B3B", "T": "#F4F7FC", "W": "#FFF"}, x=-4, y=3)
     i = item()
     i.block(0, 2, 8, 6, "#D89A55", 0)
     i.rect(1, 4, 6, 1, dark("#D89A55"))
@@ -292,6 +362,9 @@ def spidey():
     r.rect(10, 15, 2, 2, "#7FE3A2")
     r.rect(10, 17, 1, 3, "#44BE74")
     r.rect(13, 16, 2, 2, "#7FE3A2")
+    r.wear_vest()
+    r.hold(["SS...SS", "SS...SS", "SSS.SSS", ".SSSSS.", "..SSS..", "..SDS..", "..SDS..", "..SDS..", "..SDS..", "..SSS.."],
+           {"S": STEEL, "D": STEEL_DARK}, x=-2, y=1)
     i = item()
     i.art(0, 0, ["MM..MM", "MM..MM", ".MMMM.", "..MM..", "..MM..", "..MM..", "..MM..", "..MM.."],
           {"M": "#A9B4C8"})
@@ -316,6 +389,9 @@ def ironman():
     r.rect(11, 2, 2, 2, body)
     r.rect(9, 15, 6, 2, "#F3CB45")
     r.rect(9, 18, 3, 1, "#F3CB45")
+    r.wear_vest()
+    r.hold(["...S...", "...S...", "...S...", "...S...", "...S...", "..SSS..", "..RRR..", "..RDR..", "..RDR..", "..RRR.."],
+           {"S": STEEL_DARK, "R": "#E9574A", "D": "#B93E33"}, x=-2, y=1)
     return r, laptop("#9BE1FF")
 
 
@@ -326,7 +402,10 @@ def hulk():
     r.face(8, 5, 8, "#FFE6D2")
     r.rect(6, 6, 1, 3, "#8A97AE")
     r.rect(17, 6, 1, 3, "#8A97AE")
-    r.art(8, 15, [".WW..WW.", ".W....W.", "W......W", ".W....W.", ".WW..WW."], {"W": "#FFF"})
+    r.art(9, 15, [".W..W.", "W....W", "W....W", ".W..W."], {"W": "#FFF"})
+    r.wear_vest()
+    r.hold(["..S.S..", ".SSSSS.", "SSDDDSS", ".SD.DS.", "SSDDDSS", ".SSSSS.", "..S.S.."],
+           {"S": STEEL, "D": STEEL_DARK}, x=-2, y=3)
     return r, laptop("#FFD9BE")
 
 
@@ -338,6 +417,9 @@ def hawkeye():
     r.rect(8, 2, 2, 2, "#F2C037")
     r.rect(14, 2, 2, 2, "#F2C037")
     r.art(9, 15, [".....W", "....WW", "W..WW.", "WWWW..", ".WW..."], {"W": "#FFF"})
+    r.wear_vest()
+    r.hold([".YYYY..", "YGGGGY.", "YGWGGGY", "YGGGGGY", "YGGGGGY", ".YGGGY.", "..YYY..", "...W...", "...W...", "...W..."],
+           {"Y": "#F2C037", "G": "#D6EEFF", "W": WOOD}, x=-2, y=1)
     i = item()
     i.art(0, 0, [".MMMM..", "MGGGGM.", "MGWGGM.", "MGGGGM.", ".MMMM..", "....BB.", ".....BB"],
           {"M": "#F2C037", "G": "#CFEBFF", "W": "#FFF", "B": "#C98B4E"})
@@ -352,6 +434,9 @@ def fury():
     r.rect(5, 5, 14, 1, "#57C08D")
     r.block(9, 15, 6, 5, "#F2C037")
     r.rect(11, 16, 2, 3, "#B98A14")
+    r.wear_vest()
+    r.hold(["KKKKKKK", "KGGGGGK", "KGGGGGK", "KKKKKKK", "KWKWKRK", "KKKKKKK", "KWKWKRK", "KKKKKKK", "KWKWKYK", "KKKKKKK"],
+           {"K": "#3A4A66", "G": "#A9F0C4", "W": "#FFF", "R": "#F0715E", "Y": "#F2C037"}, x=-3, y=1)
     i = item()
     for coin in range(4):
         i.rect(1, 1 + coin * 2, 6, 1, "#F7D766")
@@ -369,6 +454,9 @@ def widow():
     r.rect(14, 1, 2, 4, "#AEB9CC")
     r.block(9, 15, 6, 5, "#F2C037")
     r.rect(11, 16, 2, 3, INK)
+    r.wear_vest()
+    r.hold([".YYYYY.", "YYYYYYY", "YY...YY", "YY...YY", "YYYYYYY", ".YYYYY.", "...Y...", "...YYY.", "...Y...", "...YYY."],
+           {"Y": "#F2C037"}, x=-2, y=1)
     i = item()
     i.art(0, 1, [".YYY...", "Y...Y..", "Y...YYYY", "Y...Y.Y.", ".YYY..Y."], {"Y": "#F2C037"})
     return r, i
@@ -386,6 +474,9 @@ def captainmarvel():
     r.rect(8, 18, 8, 2, "#E8B871")
     r.rect(11, 15, 2, 1, INK)
     r.rect(11, 18, 2, 1, INK)
+    r.wear_vest()
+    r.hold(["RRRRRRR", "RYYYYYR", "RRRRRRR", "RRYYYRR", "RRRRRRR", "RRRRRRR", "RRRRRRR", "RWWWWWW", "RRRRRRR"],
+           {"R": "#B8453A", "Y": "#FFE08A", "W": "#FFF"}, x=-3, y=2)
     i = item()
     i.block(0, 1, 8, 3, "#F0715E", 0)
     i.block(1, 4, 7, 2, "#4C8DF6", 0)
@@ -401,6 +492,9 @@ def xavier():
     r.rect(11, 0, 1, 4, "#D7DEEA")
     r.rect(12, 0, 4, 2, "#F0715E")
     r.art(9, 15, [".WWWW.", "WRRRRW", "WRWWRW", "WRRRRW", ".WWWW."], {"W": "#FFF", "R": "#F0715E"})
+    r.wear_scarf()
+    r.hold([".GG.....", "GGGG....", "GGGYY...", ".GYBBB..", "..YBBBB.", "...BBBYY", "....BYYS", ".....YSS", "......SS"],
+           {"G": "#D6EEFF", "Y": "#F2C037", "B": "#8A5A2B", "S": STEEL}, x=-4, y=2)
     i = item()
     i.block(0, 1, 9, 6, "#F3E8CF", 0)
     i.rect(1, 5, 2, 1, "#F0715E")
@@ -421,6 +515,9 @@ def beast():
     for key in range(3):
         r.dot(9 + key * 2, 16, "#F0E2C2")
         r.dot(10 + key * 2, 18, "#F0E2C2")
+    r.wear_scarf()
+    r.hold(["..K..", ".PPP.", ".PPP.", "YYYYY", "YOYOY", "YOYOY", "YOYOY", "YOYOY", "SSSSS", "RRRRR"],
+           {"K": INK, "P": "#F3D9B1", "Y": "#F2C037", "O": "#D79C1C", "S": STEEL, "R": "#F0715E"}, x=-1, y=1)
     i = item()
     i.block(0, 3, 8, 5, "#FFF", 0)
     i.rect(1, 4, 5, 1, "#8A97AE")
@@ -450,6 +547,9 @@ def cyclops():
         "resting": [(8, 8), (9, 8), (14, 8), (15, 8)],
         "stuck": [(8, 7), (9, 8), (15, 7), (14, 8)],
     }
+    r.wear_scarf()
+    r.hold(["S.....S", "SS...SS", ".SS.SS.", "..SSS..", "...K...", "..SSS..", ".CC.CC.", "C..C..C", "C..C..C", ".CC.CC."],
+           {"S": STEEL_DARK, "K": INK, "C": "#2C62D6"}, x=-3, y=1)
     i = item()
     i.block(0, 0, 7, 8, "#FFF", 0)
     i.rect(1, 2, 4, 1, "#8A97AE")
@@ -470,6 +570,9 @@ def dazzler():
     r.rect(4, 7, 2, 4, "#FFD1E8")
     r.rect(18, 7, 2, 4, "#FFD1E8")
     r.art(9, 15, [".W..W.", "WWWWWW", "WWWWWW", ".WWWW.", "..WW.."], {"W": "#FFF"})
+    r.wear_scarf()
+    r.hold(["Y......", "YYY....", "YOYYY..", "YOYYYYR", "YOYYYYR", "YOYYY..", "YYY.W..", "Y...W..", "....W.."],
+           {"Y": "#F2C037", "O": "#D79C1C", "R": "#FFF", "W": STEEL_DARK}, x=-4, y=2)
     i = item()
     i.art(0, 1, ["......FF", "...FFFFF", "FFFFFFFF", "FFFFFFFF", "...FFFFF", ".F....FF", ".F......"],
           {"F": "#F2C037"})
@@ -569,9 +672,9 @@ def picture(robot):
     drawing.rect(0, 0, PICTURE_CELLS, PICTURE_CELLS, PICTURE_BACKGROUND)
     awake = robot.outlined()
     for x, y in robot.eyes["awake"]:
-        awake.dot(x + 1, y + 1, robot.eye_color)
+        awake.dot(x + robot.TOOL_ROOM + 1, y + 1, robot.eye_color)
     for (x, y), color in awake.cells.items():
-        drawing.dot(x + 3, y + 2, color)
+        drawing.dot(x + 1, y + 2, color)
     raw = b""
     for y in range(PICTURE_CELLS):
         row = b"".join(bytes(rgb(drawing.cells[(x, y)])) * PICTURE_SCALE for x in range(PICTURE_CELLS))
@@ -612,7 +715,7 @@ def swift_robot(name, robot, thing):
     lines.append(f"        body: {swift_art(robot.outlined(), 8)},")
     lines.append(f"        eyeColor: 0x{mix(robot.eye_color, robot.eye_color, 0)[1:]},")
     for mood in ("awake", "looking", "resting", "stuck"):
-        cells = ", ".join(f"[{x + 1}, {y + 1}]" for x, y in robot.eyes[mood])
+        cells = ", ".join(f"[{x + robot.TOOL_ROOM + 1}, {y + 1}]" for x, y in robot.eyes[mood])
         lines.append(f"        {mood}: [{cells}],")
     lines.append(f"        deskItem: {swift_art(thing.outlined(), 8)})")
     return "\n".join(lines)
