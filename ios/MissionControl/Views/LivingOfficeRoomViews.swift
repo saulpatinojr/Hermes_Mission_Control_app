@@ -49,6 +49,9 @@ struct OfficeFloorView: View {
 
             breakRoom
         }
+        // Agents move between the break room and their desks only when the
+        // board says something changed.
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.45), value: model.floor)
     }
 
     /// The team's size as the person knows it, with the coordinator counted.
@@ -387,6 +390,9 @@ struct DeskScene: View {
     let state: LivingOfficeState
     let isMoving: Bool
     @State private var isRaised = false
+    /// A small jump when the work changes, never without a change.
+    @State private var hop: CGFloat = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private static let cell: CGFloat = 3
     private static let rows = 36
@@ -408,6 +414,7 @@ struct DeskScene: View {
                     cell: Self.cell)
             }
             .offset(y: isRaised ? -2 : 0)
+            .offset(y: hop)
             Canvas { context, size in
                 drawInFront(in: context, columns: columns(size), width: size.width)
             }
@@ -420,6 +427,14 @@ struct DeskScene: View {
         .animation(
             isMoving ? .easeInOut(duration: 1.35).repeatForever(autoreverses: true) : nil,
             value: isRaised)
+        .onChange(of: state) { _, _ in
+            guard !reduceMotion else { return }
+            withAnimation(.easeOut(duration: 0.16)) {
+                hop = -8
+            } completion: {
+                withAnimation(.easeIn(duration: 0.16)) { hop = 0 }
+            }
+        }
     }
 
     private func columns(_ size: CGSize) -> Int {

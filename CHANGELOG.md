@@ -13,6 +13,10 @@ once, merge one before rebasing the next.
 
 ### Changed
 
+- “While you were away” on the History page plays the real changes since you last looked, one after the other, in the Office. It replaces the slider that looked back at recent activity.
+
+- Agents move between the break room and their desks, and make a small jump, when their work really changes. With Reduce Motion on, nothing moves.
+
 - A connection page says what the app can see right now, since when it has been running, and which interruptions it saw before. Tap the tag at the top of any page to open it. While the board can’t be reached, the work board and the Office say why, from when the shown board is, and dim the room.
 
 - When nothing runs and nothing waits for you, the Office shows a quiet moment: what got finished today on a shelf, what can start next, and everyone resting.

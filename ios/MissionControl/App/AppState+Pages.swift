@@ -62,6 +62,30 @@ extension AppState {
         await loadPressure(force: true)
     }
 
+    // MARK: While you were away
+
+    /// How far back the replay goes; at most as far as History shows days.
+    var replaySince: Date? {
+        guard source != .demo, let awaySince else { return nil }
+        return max(awaySince, HistoryDay.lastDays(5).last?.start ?? awaySince)
+    }
+
+    func replay(now: Date = Date()) -> Replay? {
+        guard let since = replaySince, connection == .live else { return nil }
+        return Replay.derive(requests: requests, events: boardEvents, since: since, now: now)
+    }
+
+    /// Remembers when the person last looked. Coming back within a few
+    /// minutes changes nothing.
+    func noteLook(isLooking: Bool, hasLeft: Bool) {
+        let store = LastLookStore()
+        if hasLeft {
+            store.leave()
+        } else if isLooking, let since = store.comeBack() {
+            awaySince = since
+        }
+    }
+
     // MARK: Connection
 
     var connectionWatch: ConnectionWatch {

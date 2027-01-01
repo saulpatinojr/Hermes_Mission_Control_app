@@ -42,6 +42,8 @@ final class AppState: ObservableObject {
     @Published private(set) var connection: ConnectionState = .offline
     /// What this device saw of each connection, by its id.
     @Published var connectionWatches: [String: ConnectionWatch] = [:]
+    /// When the person last looked, set when they come back after a while.
+    @Published var awaySince: Date?
     @Published private(set) var identityState: IdentityState = .unverified {
         didSet {
             if oldValue != identityState { invalidateOfficeScreenModel() }
@@ -85,10 +87,6 @@ final class AppState: ObservableObject {
     @Published private(set) var addonsLoadState: NativeAddonsLoadState = .idle
     @Published private(set) var addonsFetchedAt: String?
     @Published private(set) var addonsMessage: String?
-    @Published private(set) var recordedActivityWindow: RecordedActivityWindow?
-    @Published private(set) var recordedActivitySupport: RecordedActivitySupport = .unchecked
-    @Published private(set) var recordedActivityLoadState: RecordedActivityLoadState = .idle
-    @Published private(set) var recordedActivityMessage: String?
     @Published private(set) var boardEvents: [HermesBoardEvent] = [] {
         didSet {
             if oldValue != boardEvents {
@@ -152,7 +150,6 @@ final class AppState: ObservableObject {
     private var pressureGeneration = 0
     private var addonsGeneration = 0
     private var outputProvenanceGeneration = 0
-    private var recordedActivityGeneration = 0
     private var outputProvenanceRequestGenerations: [String: Int] = [:]
     private var applicationIsActive = false
     private var pushDeviceToken: String?
@@ -320,12 +317,6 @@ final class AppState: ObservableObject {
         // still needs the checking and explicit enablement above.
         return HermesCapabilities.applyingPairedAccess(
             entry.pairing?.scope, to: effective)
-    }
-
-    var canOpenRecordedActivity: Bool {
-        source != .demo
-            && capabilities.execution.events
-            && recordedActivitySupport != .unsupported
     }
 
     func canWrite(_ action: NativeWriteAction) -> Bool {
@@ -1123,7 +1114,6 @@ final class AppState: ObservableObject {
         outputProvenanceRequestGenerations = [:]
         outputProvenances = [:]
         outputProvenanceStates = [:]
-        clearRecordedActivityWindow()
     }
 
     private func clearScopedContent() {
@@ -1473,116 +1463,6 @@ final class AppState: ObservableObject {
         addonsLoadState = .idle
         addonsFetchedAt = nil
         addonsMessage = nil
-    }
-
-    func loadRecordedActivityWindow() async {
-        guard recordedActivityLoadState != .loading else { return }
-        guard recordedActivitySupport != .unsupported else {
-            recordedActivityLoadState = .unsupported
-            return
-        }
-        guard source != .demo, capabilities.execution.events else {
-            recordedActivityLoadState = .unavailable
-            recordedActivityMessage = "Recent activity isn’t available for this connection."
-            return
-        }
-        recordedActivityGeneration += 1
-        let generation = recordedActivityGeneration
-        recordedActivityWindow = nil
-        recordedActivityMessage = nil
-        guard let configuration = nativeReadConfiguration(requiresOutputList: false) else {
-            recordedActivityLoadState = .unavailable
-            recordedActivityMessage = "Connect to your agents to see recent activity."
-            return
-        }
-
-        recordedActivityLoadState = .loading
-        do {
-            let client = try BridgeClient(bridgeUrl: configuration.bridgeURL, authKind: configuration.authKind)
-            var didResync = false
-            while true {
-                try Task.checkCancellation()
-                let snapshot = try await client.fetchSpineSnapshot(token: configuration.token)
-                guard isCurrentRecordedActivityRead(configuration, generation: generation) else { return }
-
-                let windowWidth = Int64(max(1, min(1_000, snapshot.buffer)))
-                let afterOldest = snapshot.oldestSeq > 0 ? snapshot.oldestSeq - 1 : 0
-                let afterRecent = max(0, snapshot.headSeq - windowWidth)
-                let after = max(afterOldest, afterRecent)
-                do {
-                    let page = try await client.fetchSpineEvents(
-                        token: configuration.token,
-                        after: after,
-                        limit: 1_000,
-                        streamID: snapshot.streamId)
-                    guard isCurrentRecordedActivityRead(configuration, generation: generation) else { return }
-                    guard page.streamId == snapshot.streamId,
-                          page.events.allSatisfy({ $0.streamId == snapshot.streamId }) else {
-                        throw BridgeError.http(status: 409, detail: nil)
-                    }
-                    recordedActivityWindow = RecordedActivityWindow.derive(
-                        events: page.events,
-                        streamId: page.streamId)
-                    recordedActivitySupport = .available
-                    recordedActivityLoadState = .loaded
-                    return
-                } catch {
-                    guard isCurrentRecordedActivityRead(configuration, generation: generation) else { return }
-                    if bridgeHTTPStatus(error) == 409, !didResync {
-                        recordedActivityMessage = "That activity is no longer in the recent history available from this connection."
-                        didResync = true
-                        continue
-                    }
-                    throw error
-                }
-            }
-        } catch {
-            guard !Task.isCancelled,
-                  isCurrentRecordedActivityRead(configuration, generation: generation) else { return }
-            switch RecordedActivityFailure.classify(statusCode: bridgeHTTPStatus(error) ?? 0) {
-            case .historyExpired:
-                recordedActivityLoadState = .failed
-                recordedActivityMessage = "That activity is no longer in the recent history available from this connection."
-            case .unsupported:
-                recordedActivitySupport = .unsupported
-                recordedActivityLoadState = .unsupported
-                recordedActivityMessage = "Recent activity isn’t available from this connection."
-            case .unauthorized:
-                recordedActivityLoadState = .unauthorized
-                recordedActivityMessage = "This connection didn’t allow access to recent activity."
-            case .transient:
-                recordedActivityLoadState = .failed
-                recordedActivityMessage = "Couldn't load recent activity."
-            }
-        }
-    }
-
-    func cancelRecordedActivityWindowLoad() {
-        recordedActivityGeneration += 1
-        if recordedActivityLoadState == .loading {
-            recordedActivityLoadState = recordedActivityWindow == nil ? .idle : .loaded
-        }
-    }
-
-    private func isCurrentRecordedActivityRead(
-        _ configuration: NativeReadConfiguration,
-        generation: Int
-    ) -> Bool {
-        generation == recordedActivityGeneration
-            && capabilities.execution.events
-            && isCurrentNativeRead(
-                configuration,
-                generation: generation,
-                currentGeneration: recordedActivityGeneration,
-                requiresOutputList: false)
-    }
-
-    private func clearRecordedActivityWindow() {
-        recordedActivityGeneration += 1
-        recordedActivityWindow = nil
-        recordedActivitySupport = .unchecked
-        recordedActivityLoadState = .idle
-        recordedActivityMessage = nil
     }
 
     func loadOutputProvenance(taskID: String, outputID: String) async {

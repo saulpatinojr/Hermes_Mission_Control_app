@@ -4,6 +4,7 @@ import SwiftUI
 struct RootView: View {
     @EnvironmentObject private var state: AppState
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.scenePhase) private var scenePhase
     @State private var selectedDestination: RootDestination? = .board
     @State private var presentedPushDestination: NativePushTapDestination?
 
@@ -21,6 +22,7 @@ struct RootView: View {
             presentPendingPushDestination()
         }
         .task { presentPendingPushDestination() }
+        .task(id: scenePhase) { state.noteLook(isLooking: scenePhase == .active, hasLeft: scenePhase == .background) }
         .sheet(item: $presentedPushDestination) { destination in
             pushDestinationView(destination)
         }

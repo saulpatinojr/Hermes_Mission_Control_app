@@ -7,6 +7,13 @@ struct HistoryPage: View {
     /// How many days back the chosen day is; 0 is today.
     @State private var daysBack = 0
     @State private var isLoadingDay = false
+    /// Kept as it was when it started, so a new change doesn't restart it.
+    @State private var playing: PlayingReplay?
+
+    private struct PlayingReplay: Identifiable {
+        let id = UUID()
+        var replay: Replay
+    }
 
     private static let shownDays = 5
     /// A busy board has many small changes; stop asking after this many pages.
@@ -22,6 +29,9 @@ struct HistoryPage: View {
             hasOlderEvents: state.notificationsNextBefore != nil,
             pressure: state.pressureSnapshot)
         ControlRoomPage {
+            if let replay = state.replay() {
+                ReplayCard(replay: replay) { playing = PlayingReplay(replay: replay) }
+            }
             dayPicker(days)
             PageSection(day.title) {
                 ScreenCounts(counts: [
@@ -57,6 +67,10 @@ struct HistoryPage: View {
             await state.loadPressure()
             state.markNotificationsRead()
             await loadChosenDay()
+        }
+        .fullScreenCover(item: $playing) { playing in
+            ReplayView(replay: playing.replay)
+                .environmentObject(state)
         }
         .onChange(of: daysBack) { _, _ in
             Task { await loadChosenDay() }
@@ -121,7 +135,6 @@ struct HistoryPage: View {
         }
         if !model.isWholeDay, !model.entries.isEmpty || !isLoadingDay {
             Button(isLoadingDay ? "Loading…" : "Load the rest of this day") {
-                let day = HistoryDay.lastDays(Self.shownDays)[daysBack]
                 Task { await loadChosenDay() }
             }
             .buttonStyle(PanelButtonStyle())
@@ -169,7 +182,9 @@ struct HistoryPage: View {
         for _ in 0..<Self.mostPages {
             let before = state.notificationsNextBefore
             let oldest = state.boardEvents.compactMap { HumanTimeFormatter.date(from: $0.createdAt) }.min()
-            let start = HistoryDay.lastDays(Self.shownDays)[daysBack].start
+            // The replay needs everything since the last look, also yesterday.
+            let day = HistoryDay.lastDays(Self.shownDays)[daysBack].start
+            let start = daysBack == 0 ? min(day, state.replaySince ?? day) : day
             guard before != nil, !Task.isCancelled, oldest.map({ $0 >= start }) ?? true else { return }
             await state.loadMoreNotifications()
             // The same place again means the page didn't load.
