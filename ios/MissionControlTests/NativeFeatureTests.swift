@@ -20,7 +20,7 @@ final class NativeFeatureTests: XCTestCase {
     func testRosterContainsAllProfilesAndMapsEverySourceAndLegacyAlias() {
         let cards = AgentRoster.makeCards(agents: [], requests: [], isDemo: false)
         XCTAssertEqual(cards.compactMap(\.callsign), AgentRoster.profiles.map(\.callsign))
-        XCTAssertEqual(AgentRoster.profiles.count, 18)
+        XCTAssertEqual(AgentRoster.profiles.count, 19)
         let expected: [(String, String, String)] = [
             ("cap", "Avengers", "agentic-orchestrator"),
             ("thor", "Avengers", "azure-cloud-architect"),
@@ -40,6 +40,7 @@ final class NativeFeatureTests: XCTestCase {
             ("cyclops", "X-Men", "editor"),
             ("dazzler", "X-Men", "social"),
             ("captainmarvel", "Avengers", "icm-knowledge-architect"),
+            ("watcher", "Hermes", "main-orchestrator"),
         ]
         XCTAssertEqual(
             AgentRoster.profiles.map(\.callsign),
@@ -194,18 +195,22 @@ final class NativeFeatureTests: XCTestCase {
         XCTAssertNil(older.idleSince)
     }
 
-    func testDefaultAndUnknownProfilesUseStableFallbackWithoutInventedTeamOrCallsign() throws {
+    func testTheMainProfileIsTheWatcherAndUnknownOnesUseAStableFallback() throws {
         let records = [
             agent("default", role: "Bridge default"),
             agent("unknown-sentinel", role: "Custom source"),
         ]
         let cards = AgentRoster.makeCards(agents: records, requests: [], isDemo: false)
-        let defaultCard = try XCTUnwrap(cards.first { $0.displayName == "default" })
+        let mainCard = try XCTUnwrap(cards.first { $0.callsign == "watcher" })
         let unknownCard = try XCTUnwrap(cards.first { $0.displayName == "unknown-sentinel" })
 
-        XCTAssertNil(defaultCard.callsign)
-        XCTAssertNil(defaultCard.team)
-        XCTAssertEqual(defaultCard.look, AgentRoster.fallbackLook(for: "default"))
+        XCTAssertFalse(cards.contains { $0.displayName == "default" })
+        XCTAssertEqual(mainCard.activityNames, ["default"])
+        XCTAssertEqual(AgentRoster.canonicalAssignee("Default"), "watcher")
+        XCTAssertEqual(AgentRoster.boardName(for: "watcher"), "default")
+        for profile in AgentRoster.profiles {
+            XCTAssertEqual(AgentRoster.canonicalAssignee(AgentRoster.boardName(for: profile.callsign)), profile.callsign)
+        }
         XCTAssertEqual(unknownCard.look, AgentRoster.fallbackLook(for: "unknown-sentinel"))
         XCTAssertEqual(
             AgentRoster.stableHash("unknown-sentinel"),

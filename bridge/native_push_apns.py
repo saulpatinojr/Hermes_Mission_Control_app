@@ -74,6 +74,7 @@ AGENT_NAMES = {
     "cyclops": "Cyclops",
     "dazzler": "Dazzler",
     "captainmarvel": "Captain Marvel",
+    "watcher": "Watcher",
 }
 AGENT_ALIASES = {
     "agentic-orchestrator": "cap",
@@ -94,6 +95,7 @@ AGENT_ALIASES = {
     "editor": "cyclops",
     "social": "dazzler",
     "icm-knowledge-architect": "captainmarvel",
+    "main-orchestrator": "watcher",
     "storm": "thor",
     "colossus": "doctorstrange",
     "sage": "vision",
@@ -104,6 +106,7 @@ AGENT_ALIASES = {
     "bishop": "fury",
     "psylocke": "widow",
     "loki": "beast",
+    "default": "watcher",
 }
 
 
