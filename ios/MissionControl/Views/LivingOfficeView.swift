@@ -95,13 +95,13 @@ struct LivingOfficeView: View {
                     HandOverSheet()
                         .environmentObject(state)
                 case .triage:
-                    DraftingFloorTriageSheet()
+                    OfficeTaskSheet(content: .needsYou)
                         .environmentObject(state)
                 case .inTray:
-                    DraftingFloorInTraySheet(tasks: model.floor.unassignedTasks)
+                    OfficeTaskSheet(content: .unassigned(model.floor.unassignedTasks))
                         .environmentObject(state)
                 case .workload(let counter):
-                    WorkloadTaskListSheet(counter: counter)
+                    OfficeTaskSheet(content: .counter(counter))
                         .environmentObject(state)
                 case .document(let output):
                     DocumentSheet(output: output)

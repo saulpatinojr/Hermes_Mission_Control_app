@@ -1872,24 +1872,6 @@ final class AppState: ObservableObject {
 
     // MARK: - Verified bridge writes
 
-    func createRequest(
-        title: String,
-        assignee: String,
-        tenant: String?,
-        idempotencyKey: String,
-        environmentID: String
-    ) async {
-        await performWrite(.create, environmentID: environmentID) { client, token, environmentName in
-            _ = try await client.createTask(
-                title: title,
-                assignee: assignee,
-                tenant: tenant,
-                idempotencyKey: idempotencyKey,
-                token: token)
-            return "Task created for \(environmentName)."
-        }
-    }
-
     /// Puts a new task on the board and returns its number there, or nil when
     /// it didn't go through. The draft's key makes a second try safe.
     func handOver(_ draft: HandOver, environmentID: String) async -> String? {
@@ -1920,13 +1902,6 @@ final class AppState: ObservableObject {
         }
     }
 
-    func approveAndResume(taskID: String, comment: String, environmentID: String) async {
-        await performWrite(.approveAndResume, environmentID: environmentID) { client, token, environmentName in
-            try await client.approveAndResume(taskID: taskID, comment: comment, token: token)
-            return "Task approved and continued for \(environmentName)."
-        }
-    }
-
     /// Sends the person's answer. The task is read again first, and nothing
     /// is sent when it is no longer the one they saw.
     func answerTask(_ answer: TaskAnswer, to task: HermesRequest, seen: TaskSeen, environmentID: String) async {
@@ -1953,13 +1928,6 @@ final class AppState: ObservableObject {
     /// close or return it; everything else works with any version.
     func canAnswerReview(_ task: HermesRequest) -> Bool {
         source == .demo || task.status != .review || TaskAnswer.reviewVerbs.isSubset(of: taskVerbs)
-    }
-
-    func reassignTask(taskID: String, assignee: String, environmentID: String) async {
-        await performWrite(.reassign, environmentID: environmentID) { client, token, environmentName in
-            try await client.reassignTask(taskID: taskID, assignee: assignee, token: token)
-            return "Task assigned to a different agent for \(environmentName)."
-        }
     }
 
     func withdrawTask(taskID: String, environmentID: String) async {

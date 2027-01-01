@@ -93,7 +93,9 @@ struct BoardView: View {
                             : "Nothing is waiting for you.",
                         isQuiet: true)
                 } else {
-                    PanelRows(needsYou) { waitingRow($0) }
+                    PanelRows(needsYou) { waiting in
+                        WaitingRow(waiting: waiting) { answerRequest = $0 }
+                    }
                 }
             }
             if chip == .all || chip == .today {
@@ -176,33 +178,6 @@ struct BoardView: View {
     }
 
     // MARK: Rows
-
-    private func waitingRow(_ waiting: WaitingTask) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            NavigationLink {
-                RequestDetailView(task: waiting.task)
-            } label: {
-                TaskRow(
-                    task: waiting.task,
-                    tag: waiting.tag(),
-                    tone: waiting.kind.tone,
-                    words: waiting.line)
-            }
-            .buttonStyle(.plain)
-            PanelButtonRow {
-                ForEach(TaskAnswerKind.choices(for: waiting)) { kind in
-                    Button(kind.label) {
-                        state.clearWriteFeedback()
-                        answerRequest = TaskAnswerRequest(kind: kind, task: waiting.task)
-                    }
-                    .buttonStyle(PanelButtonStyle(isMain: kind == .approve || kind == .reply))
-                    .accessibilityLabel("\(kind.label), \(waiting.task.title)")
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.bottom, 12)
-        }
-    }
 
     private func lineLink(_ line: BoardLine) -> some View {
         NavigationLink {

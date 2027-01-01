@@ -1,19 +1,13 @@
 import SwiftUI
 
 enum NativeWriteFormKind: Equatable {
-    case newRequest
     case comment
     case hold
-    case approveAndResume
-    case reassign
 
     var action: NativeWriteAction {
         switch self {
-        case .newRequest: return .create
         case .comment: return .comment
         case .hold: return .hold
-        case .approveAndResume: return .approveAndResume
-        case .reassign: return .reassign
         }
     }
 
@@ -21,21 +15,15 @@ enum NativeWriteFormKind: Equatable {
 
     var confirmationTitle: String {
         switch self {
-        case .newRequest: return "Create this task"
         case .comment: return "Add this note"
         case .hold: return "Mark this task stuck"
-        case .approveAndResume: return "Approve and continue this task"
-        case .reassign: return "Change this task’s assignee"
         }
     }
 
     var confirmationButtonTitle: String {
         switch self {
-        case .newRequest: return "Create task"
         case .comment: return "Add note"
         case .hold: return "Mark stuck"
-        case .approveAndResume: return "Approve and continue"
-        case .reassign: return "Change assignee"
         }
     }
 
@@ -62,12 +50,7 @@ struct TaskWriteFormView: View {
 
     let form: NativeWriteForm
 
-    @State private var requestTitle = ""
-    @State private var assignee = ""
-    @State private var tenant = ""
     @State private var text = ""
-    @State private var idempotencyKey = UUID().uuidString
-    @State private var hasAttemptedSubmission = false
     @State private var showingConfirmation = false
 
     var body: some View {
@@ -78,14 +61,6 @@ struct TaskWriteFormView: View {
                 }
 
                 inputFields
-
-                if form.kind == .newRequest && hasAttemptedSubmission {
-                    Section {
-                        Text("If you try again, the same task details are used.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
 
                 if !state.canWrite(form.kind.action) {
                     Section {
@@ -139,7 +114,6 @@ struct TaskWriteFormView: View {
                     form.kind.confirmationButtonTitle,
                     role: form.kind.isDestructive ? .destructive : nil
                 ) {
-                    hasAttemptedSubmission = true
                     Task { await submit() }
                 }
                 Button("Close", role: .cancel) { showingConfirmation = false }
@@ -155,19 +129,6 @@ struct TaskWriteFormView: View {
     @ViewBuilder
     private var inputFields: some View {
         switch form.kind {
-        case .newRequest:
-            Section("New task") {
-                TextField("Title", text: $requestTitle)
-                    .disabled(hasAttemptedSubmission)
-                TextField("Assignee", text: $assignee)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .disabled(hasAttemptedSubmission)
-                TextField("Workspace (optional)", text: $tenant)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .disabled(hasAttemptedSubmission)
-            }
         case .comment:
             Section("Note") {
                 TextEditor(text: $text)
@@ -183,58 +144,22 @@ struct TaskWriteFormView: View {
                     .frame(minHeight: 100)
                     .accessibilityLabel("Why mark it stuck?")
             }
-        case .approveAndResume:
-            Section("Review note") {
-                TextEditor(text: $text)
-                    .frame(minHeight: 120)
-                    .accessibilityLabel("Review note")
-                Text("The comment is recorded before the task is resumed.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-        case .reassign:
-            Section("New agent") {
-                TextField("Agent", text: $assignee)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-            }
         }
     }
 
     private var inputIsValid: Bool {
-        switch form.kind {
-        case .newRequest:
-            return !requestTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                && !assignee.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        case .comment, .hold, .approveAndResume:
-            return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        case .reassign:
-            return !assignee.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        }
+        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     @MainActor
     private func submit() async {
         switch form.kind {
-        case .newRequest:
-            await state.createRequest(
-                title: requestTitle,
-                assignee: assignee,
-                tenant: tenant,
-                idempotencyKey: idempotencyKey,
-                environmentID: form.environmentID)
         case .comment:
             guard let task = form.task else { return }
             await state.addComment(taskID: task.id, text: text, environmentID: form.environmentID)
         case .hold:
             guard let task = form.task else { return }
             await state.holdTask(taskID: task.id, reason: text, environmentID: form.environmentID)
-        case .approveAndResume:
-            guard let task = form.task else { return }
-            await state.approveAndResume(taskID: task.id, comment: text, environmentID: form.environmentID)
-        case .reassign:
-            guard let task = form.task else { return }
-            await state.reassignTask(taskID: task.id, assignee: assignee, environmentID: form.environmentID)
         }
     }
 }

@@ -132,17 +132,6 @@ final class DraftingFloorTests: XCTestCase {
         XCTAssertEqual(triage.items[2].event?.eventId, 3)
         XCTAssertNil(triage.items[1].reason)
         XCTAssertNil(triage.items[1].timestampLabel)
-        XCTAssertEqual(
-            DraftingFloorTriageKind.blocked.actions,
-            [.approveAndResume, .comment, .reassign, .open])
-        XCTAssertEqual(
-            DraftingFloorTriageKind.approvalRequired.actions,
-            [.approveAndResume, .comment, .reassign, .open])
-        XCTAssertEqual(
-            DraftingFloorTriageKind.stoppedUnexpectedly.actions,
-            [.open, .comment])
-        XCTAssertEqual(DraftingFloorTriageKind.review.actions, [.open, .comment])
-        XCTAssertFalse(triage.items.flatMap(\.actions).contains { $0.rawValue == "retry" })
     }
 
     func testTriageFallsBackToBoardFactsWhenEventsAreNotLoaded() {
