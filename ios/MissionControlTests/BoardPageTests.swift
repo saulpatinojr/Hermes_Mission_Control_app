@@ -446,6 +446,9 @@ final class BoardPageTests: XCTestCase {
             AnyView(SettingsView()),
             AnyView(NavigationStack { TechnicalDetailsPage() }),
             AnyView(LivingOfficeView()),
+            AnyView(OfficeTaskSheet(content: .needsYou)),
+            AnyView(OfficeTaskSheet(content: .counter(.linedUp))),
+            AnyView(OfficeTaskSheet(content: .unassigned([waiting.task]))),
             AnyView(NavigationStack { QuietOffice(
                 finished: state.boardPageModel().finishedEarlier,
                 next: state.boardPageModel().nextUp,
