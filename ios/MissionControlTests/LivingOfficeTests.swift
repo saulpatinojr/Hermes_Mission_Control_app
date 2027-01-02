@@ -132,8 +132,8 @@ final class LivingOfficeTests: XCTestCase {
         let office = LivingOfficeSnapshot.derive(cards: cards, requests: [])
         let xMen = try XCTUnwrap(office.teamSummaries.first { $0.team == "X-Men" })
 
-        XCTAssertEqual(xMen.memberCount, 4)
-        XCTAssertEqual(xMen.idleCount, 4)
+        XCTAssertEqual(xMen.memberCount, 6)
+        XCTAssertEqual(xMen.idleCount, 6)
         XCTAssertEqual(office.alsoHere.map(\.card.displayName), ["unlisted"])
     }
 

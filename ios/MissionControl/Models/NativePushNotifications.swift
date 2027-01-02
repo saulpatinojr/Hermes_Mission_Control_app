@@ -272,6 +272,7 @@ enum NativeAgentPictureCatalog {
         "cap", "thor", "doctorstrange", "vision", "wanda", "panther",
         "antman", "spidey", "ironman", "hulk", "hawkeye", "fury", "widow",
         "captainmarvel", "xavier", "beast", "cyclops", "dazzler",
+        "forge", "tutor",
         "watcher",
     ]
 

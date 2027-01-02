@@ -133,8 +133,9 @@ struct AgentRequestIndex: Equatable {
 enum AgentRoster {
     // The live fleet, reconciled December 30, 2026 (see
     // docs/delivery/22-agent-map-reconciliation.md): 13 Avengers holding
-    // the architecture seats, 4 X-Men holding the HCW content seats, and
-    // Captain Marvel, adopted alongside the Avengers. The Watcher is Hermes
+    // the architecture seats, 6 X-Men — 4 holding the HCW content seats,
+    // plus forge and tutor, the two newest fleet profiles — and Captain
+    // Marvel, adopted alongside the Avengers. The Watcher is Hermes
     // itself and stands beside the teams.
     static let profiles: [AgentRosterProfile] = [
         profile("cap", team: "Avengers", source: "agentic-orchestrator", job: "Team lead"),
@@ -154,6 +155,8 @@ enum AgentRoster {
         profile("beast", team: "X-Men", source: "writer", job: "Article writer"),
         profile("cyclops", team: "X-Men", source: "editor", job: "Content editor"),
         profile("dazzler", team: "X-Men", source: "social", job: "Social writer"),
+        profile("forge", team: "X-Men", source: "finops-analyst", job: "FinOps analyst"),
+        profile("tutor", team: "X-Men", source: "training-teaching-lead", job: "Training lead"),
         profile("captainmarvel", team: "Avengers", source: "icm-knowledge-architect", job: "Knowledge keeper"),
         // Hermes itself. The board calls it "default"; see `boardName(for:)`.
         profile("watcher", team: "Hermes", source: "main-orchestrator", job: "Main assistant"),
@@ -178,8 +181,9 @@ enum AgentRoster {
     // is held today. Live callsigns are matched before this table is ever
     // consulted (see canonicalName(for:)), so the seven callsigns that
     // changed meaning in the December 26, 2026 rename (cap, spidey, fury,
-    // xavier, beast, cyclops, dazzler) can never be stolen by an alias:
-    // they always bind to the live profile, and their retired meanings are
+    // xavier, beast, cyclops, dazzler), plus forge, which the FinOps seat
+    // took on January 1, 2027, can never be stolen by an alias: they
+    // always bind to the live profile, and their retired meanings are
     // reachable only through the retired names below.
     private static let legacyAliases: [String: String] = [
         // Retired callsigns → the live agent holding that seat now.
@@ -189,7 +193,6 @@ enum AgentRoster {
         "magneto": "panther",
         "nightcrawler": "antman",
         "rogue": "spidey",
-        "forge": "ironman",
         "bishop": "fury",
         "psylocke": "widow",
         "loki": "beast",

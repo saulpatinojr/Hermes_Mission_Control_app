@@ -61,6 +61,12 @@ struct AgentStory: Equatable {
         "dazzler": AgentStory(
             purpose: "Turns finished work into posts people want to read.",
             goodAt: ["Launch posts", "Short versions", "Headlines", "Post series"]),
+        "forge": AgentStory(
+            purpose: "Reads the cloud bill and finds the savings hiding in it.",
+            goodAt: ["Spend reviews", "Subscription audits", "Budget alerts", "Savings plans"]),
+        "tutor": AgentStory(
+            purpose: "Plans the lessons and study tracks, and keeps the deadlines in sight.",
+            goodAt: ["Lesson plans", "Study tracks", "Deadline boards", "Teaching notes"]),
         "captainmarvel": AgentStory(
             purpose: "Keeps what the team has learned in order, so it can be found again.",
             goodAt: ["Runbooks", "Sorting notes", "Finding past answers", "Handovers"]),
