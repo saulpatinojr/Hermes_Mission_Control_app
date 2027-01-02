@@ -579,6 +579,51 @@ def dazzler():
     return r, i
 
 
+def forge():
+    body = "#B0562A"
+    r = Robot(body)
+    r.block(6, 5, 12, 8, body, 2)
+    r.face(8, 7, 8, "#FFE3C9")
+    r.rect(4, 8, 2, 3, light(body, 0.4))
+    r.rect(18, 8, 2, 3, light(body, 0.4))
+    r.art(10, 16, ["G....", ".G...", "..G.."], {"G": "#F2C037"})
+    r.wear_scarf()
+    r.hold(["..SSS..", ".SWWWS.", "SWWNWWS", "SWWWNWS", "SWWWWWS", ".SWWWS.", "..SSS..", "....S..", "....S..", "....S.."],
+           {"S": STEEL_DARK, "W": "#FFF", "N": "#E9574A"}, x=-4, y=1)
+    i = item()
+    i.art(1, 1, [
+        ".OOOOO.",
+        "OYYYYYO",
+        "OYYRYYO",
+        "OYRRRYO",
+        "OYYRYYO",
+        "OYYYYYO",
+        ".OOOOO.",
+    ], {"O": "#C99A20", "Y": "#F2C037", "R": "#B0342A"})
+    return r, i
+
+
+def tutor():
+    body = "#8E3B54"
+    r = Robot(body)
+    r.block(6, 4, 12, 9, body, 2)
+    r.face(8, 6, 8, "#FFE9D6")
+    r.rect(5, 2, 14, 2, "#33384A")
+    r.rect(10, 1, 4, 1, "#33384A")
+    r.rect(18, 4, 1, 3, "#F2C037")
+    r.art(10, 16, ["T..", ".T.", "..T"], {"T": "#F2C037"})
+    r.wear_scarf()
+    r.hold(["BBB..BBB", "BWWBBWWB", "BWWBBWWB", "BWWBBWWB", ".BBBBBB."],
+           {"B": "#8A5A2B", "W": "#FFF"}, x=-4, y=6)
+    i = item()
+    i.block(0, 0, 9, 7, "#8A5A2B", 1)
+    i.rect(1, 1, 7, 5, "#2F5D46")
+    i.rect(2, 2, 5, 1, "#FFF")
+    i.rect(2, 4, 3, 1, "#FFF")
+    i.dot(6, 4, "#F2C037")
+    return r, i
+
+
 def watcher():
     """A small lighthouse: the lamp room is the face, the stripes the coat."""
     r = Robot("#C8463C")
@@ -617,7 +662,7 @@ def plain(tint):
 AGENTS = [
     cap, thor, doctorstrange, vision, wanda, panther, antman, spidey, ironman,
     hulk, hawkeye, fury, widow, captainmarvel, xavier, beast, cyclops, dazzler,
-    watcher,
+    forge, tutor, watcher,
 ]
 
 

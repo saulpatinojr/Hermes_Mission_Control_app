@@ -20,7 +20,7 @@ final class NativeFeatureTests: XCTestCase {
     func testRosterContainsAllProfilesAndMapsEverySourceAndLegacyAlias() {
         let cards = AgentRoster.makeCards(agents: [], requests: [], isDemo: false)
         XCTAssertEqual(cards.compactMap(\.callsign), AgentRoster.profiles.map(\.callsign))
-        XCTAssertEqual(AgentRoster.profiles.count, 19)
+        XCTAssertEqual(AgentRoster.profiles.count, 21)
         let expected: [(String, String, String)] = [
             ("cap", "Avengers", "agentic-orchestrator"),
             ("thor", "Avengers", "azure-cloud-architect"),
@@ -39,6 +39,8 @@ final class NativeFeatureTests: XCTestCase {
             ("beast", "X-Men", "writer"),
             ("cyclops", "X-Men", "editor"),
             ("dazzler", "X-Men", "social"),
+            ("forge", "X-Men", "finops-analyst"),
+            ("tutor", "X-Men", "training-teaching-lead"),
             ("captainmarvel", "Avengers", "icm-knowledge-architect"),
             ("watcher", "Hermes", "main-orchestrator"),
         ]
@@ -69,7 +71,6 @@ final class NativeFeatureTests: XCTestCase {
             ("magneto", "panther"),
             ("nightcrawler", "antman"),
             ("rogue", "spidey"),
-            ("forge", "ironman"),
             ("bishop", "fury"),
             ("psylocke", "widow"),
             ("loki", "beast"),
@@ -83,9 +84,10 @@ final class NativeFeatureTests: XCTestCase {
 
     func testCollisionCallsignsBindToTheLiveProfileNeverTheRetiredSeat() {
         // These seven callsigns changed meaning in the December 26, 2026
-        // rename. A callsign-only match must land on the live agent; the
-        // retired meaning is reachable only through history (the retired
-        // names above), never through the callsign itself.
+        // rename, and forge joined them on January 1, 2027, when the FinOps
+        // seat took the name. A callsign-only match must land on the live
+        // agent; the retired meaning is reachable only through history (the
+        // retired names above), never through the callsign itself.
         let collisions: [(String, String, String)] = [
             ("cap", "Avengers", "agentic-orchestrator"),
             ("spidey", "Avengers", "github-expert-engineer"),
@@ -94,6 +96,7 @@ final class NativeFeatureTests: XCTestCase {
             ("beast", "X-Men", "writer"),
             ("cyclops", "X-Men", "editor"),
             ("dazzler", "X-Men", "social"),
+            ("forge", "X-Men", "finops-analyst"),
         ]
         for (callsign, team, source) in collisions {
             XCTAssertEqual(AgentRoster.canonicalAssignee(callsign), callsign, callsign)

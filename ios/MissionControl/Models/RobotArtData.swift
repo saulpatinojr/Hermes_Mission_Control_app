@@ -24,6 +24,8 @@ enum RobotArtData {
         case "beast": beast
         case "cyclops": cyclops
         case "dazzler": dazzler
+        case "forge": forge
+        case "tutor": tutor
         case "watcher": watcher
         case "plain0": plain0
         case "plain1": plain1
@@ -1021,6 +1023,116 @@ enum RobotArtData {
                 ".abaaaabba..",
                 ".aba...aa...",
                 "..a.........",
+                "............",
+                "............",
+            ]))
+
+    static let forge: RobotArt = RobotArt(
+        body: PixelArt(
+            palette: [0x0B1A30, 0x8A97AE, 0xFFFFFF, 0xE9574A, 0xC98C6E, 0xB0562A, 0x0E1E3A, 0x85462C, 0xD09A7F, 0xDBB39F, 0x23407A, 0xF2C037, 0xA27E70, 0x76412C, 0x5A372D, 0x55352D],
+            rows: [
+                "..............................",
+                "...aaa........................",
+                "..abbba.......................",
+                ".abcccba......................",
+                "abccdccba.....................",
+                "abcccdcba....aaaaaaaa.........",
+                "abcccccba...aeeeeeeeea........",
+                ".abcccba...affffffffffa.......",
+                "..abbba..aaefggggggggfhaa.....",
+                "...aaba.aiiefggggggggfhiia....",
+                "....abaaaiiefggggggggfhiia....",
+                "....abjjjiiefggggggggfhiia....",
+                ".....ajjjaaafggggggggfaaa.....",
+                ".....aefha..ahhhhhhhha........",
+                ".....aefhaaacckcckcckcaa......",
+                ".....aefheeacckcckcckcaea.....",
+                "......aheffhccfffffffhecha....",
+                ".......aahhaccflfffffhckca....",
+                ".........aaakkfflffffhecha....",
+                "...........accffflfffhefha....",
+                "...........aeffffffffhaha.....",
+                "............ahhhhhhhha.a......",
+                "............amnoaamnoa........",
+                "............amnoaamnoa........",
+                "............amnoaamnoa........",
+                "...........appppaappppa.......",
+                "............aaaa..aaaa........",
+                "..............................",
+            ]),
+        eyeColor: 0xFFE3C9,
+        awake: [[14, 9], [15, 9], [14, 10], [15, 10], [18, 9], [19, 9], [18, 10], [19, 10]],
+        looking: [[15, 9], [16, 9], [15, 10], [16, 10], [19, 9], [20, 9], [19, 10], [20, 10]],
+        resting: [[14, 10], [15, 10], [18, 10], [19, 10]],
+        stuck: [[13, 9], [15, 9], [14, 10], [13, 11], [15, 11], [18, 9], [20, 9], [19, 10], [18, 11], [20, 11]],
+        deskItem: PixelArt(
+            palette: [0x0B1A30, 0xC99A20, 0xF2C037, 0xB0342A],
+            rows: [
+                "............",
+                "...aaaaa....",
+                "..abbbbba...",
+                ".abcccccba..",
+                ".abccdccba..",
+                ".abcdddcba..",
+                ".abccdccba..",
+                ".abcccccba..",
+                "..abbbbba...",
+                "...aaaaa....",
+                "............",
+                "............",
+            ]))
+
+    static let tutor: RobotArt = RobotArt(
+        body: PixelArt(
+            palette: [0x0B1A30, 0x33384A, 0xB27A8B, 0xF2C037, 0x8E3B54, 0x8A5A2B, 0x0E1E3A, 0x6C324B, 0xFFFFFF, 0xCCA7B2, 0x23407A, 0x937282, 0x602F47, 0x4A2A41, 0x462940],
+            rows: [
+                "..............................",
+                "...............aaaa...........",
+                "..........aaaaabbbbaaaaa......",
+                ".........abbbbbbbbbbbbbba.....",
+                ".........abbbbbbbbbbbbbba.....",
+                "..........aaaccccccccaada.....",
+                ".aaa..aaa..aeeeeeeeeeeada.....",
+                "afffaafffaaceggggggggehda.....",
+                "afiiffiifaaceggggggggeha......",
+                "afiiffiifaaceggggggggeha......",
+                "afiiffiifaaceggggggggeha......",
+                ".affffjjjaaceggggggggeha......",
+                "..aaaajjja.aeeeeeeeeeea.......",
+                ".....aceha..ahhhhhhhha........",
+                ".....acehaaaiikiikiikiaa......",
+                ".....acehccaiikiikiikiaca.....",
+                "......ahceehiieeeeeeehciha....",
+                ".......aahhaiiedeeeeehikia....",
+                ".........aaakkeedeeeehciha....",
+                "...........aiieeedeeehceha....",
+                "...........aceeeeeeeehaha.....",
+                "............ahhhhhhhha.a......",
+                "............almnaalmna........",
+                "............almnaalmna........",
+                "............almnaalmna........",
+                "...........aooooaaooooa.......",
+                "............aaaa..aaaa........",
+                "..............................",
+            ]),
+        eyeColor: 0xFFE9D6,
+        awake: [[14, 8], [15, 8], [14, 9], [15, 9], [18, 8], [19, 8], [18, 9], [19, 9]],
+        looking: [[15, 8], [16, 8], [15, 9], [16, 9], [19, 8], [20, 8], [19, 9], [20, 9]],
+        resting: [[14, 9], [15, 9], [18, 9], [19, 9]],
+        stuck: [[13, 8], [15, 8], [14, 9], [13, 10], [15, 10], [18, 8], [20, 8], [19, 9], [18, 10], [20, 10]],
+        deskItem: PixelArt(
+            palette: [0x0B1A30, 0xAF8F6F, 0x2F5D46, 0x69492C, 0xFFFFFF, 0xF2C037],
+            rows: [
+                "..aaaaaaa...",
+                ".abbbbbbba..",
+                "abcccccccda.",
+                "abceeeeecda.",
+                "abcccccccda.",
+                "abceeecfcda.",
+                "abcccccccda.",
+                ".addddddda..",
+                "..aaaaaaa...",
+                "............",
                 "............",
                 "............",
             ]))
