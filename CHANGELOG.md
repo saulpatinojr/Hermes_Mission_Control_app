@@ -13,6 +13,8 @@ once, merge one before rebasing the next.
 
 ### Changed
 
+- A home screen widget in two sizes shows how many tasks are being worked on, stuck, waiting for you and ready, and always the time the numbers are from. It never shows a task name.
+
 - The lists behind the Office’s numbers and “needs you” look like the work board, and waiting tasks can be answered right there. The two older forms for approving and changing the agent are gone.
 
 - The Watcher, the agent the board calls “default”, has a place of its own: a lighthouse robot, a job line, an agent page and its name in notifications. Handing it a task sends the board the name it knows.

@@ -1,14 +1,5 @@
 import SwiftUI
 
-extension Color {
-    init(rgb: UInt32) {
-        self.init(
-            red: Double((rgb >> 16) & 0xff) / 255,
-            green: Double((rgb >> 8) & 0xff) / 255,
-            blue: Double(rgb & 0xff) / 255)
-    }
-}
-
 extension NativeStatusTone {
     var color: Color {
         switch self {

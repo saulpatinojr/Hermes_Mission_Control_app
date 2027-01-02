@@ -246,6 +246,7 @@ jobs:
           CHECK_PROFILE_IOS: ${{ secrets.PROVISIONING_PROFILE_IOS }}
           CHECK_PROFILE_VISIONOS: ${{ secrets.PROVISIONING_PROFILE_VISIONOS }}
           CHECK_PROFILE_NOTIFICATION_SERVICE_IOS: ${{ secrets.PROVISIONING_PROFILE_NOTIFICATION_SERVICE_IOS }}
+          CHECK_PROFILE_WIDGET_IOS: ${{ secrets.PROVISIONING_PROFILE_WIDGET_IOS }}
           CHECK_PROFILE_NOTIFICATION_SERVICE_VISIONOS: ${{ secrets.PROVISIONING_PROFILE_NOTIFICATION_SERVICE_VISIONOS }}
         run: |
           missing=""
@@ -263,6 +264,7 @@ jobs:
           fi
           if [ "$TARGETS" != "visionos" ]; then
             [ -n "$CHECK_PROFILE_NOTIFICATION_SERVICE_IOS" ] || missing="$missing PROVISIONING_PROFILE_NOTIFICATION_SERVICE_IOS"
+            [ -n "$CHECK_PROFILE_WIDGET_IOS" ] || missing="$missing PROVISIONING_PROFILE_WIDGET_IOS"
           fi
           if [ "$TARGETS" != "ios" ]; then
             [ -n "$CHECK_PROFILE_NOTIFICATION_SERVICE_VISIONOS" ] || missing="$missing PROVISIONING_PROFILE_NOTIFICATION_SERVICE_VISIONOS"
@@ -310,6 +312,7 @@ jobs:
           PROFILE_IOS_B64: ${{ secrets.PROVISIONING_PROFILE_IOS }}
           PROFILE_VISIONOS_B64: ${{ secrets.PROVISIONING_PROFILE_VISIONOS }}
           PROFILE_NOTIFICATION_SERVICE_IOS_B64: ${{ secrets.PROVISIONING_PROFILE_NOTIFICATION_SERVICE_IOS }}
+          PROFILE_WIDGET_IOS_B64: ${{ secrets.PROVISIONING_PROFILE_WIDGET_IOS }}
           PROFILE_NOTIFICATION_SERVICE_VISIONOS_B64: ${{ secrets.PROVISIONING_PROFILE_NOTIFICATION_SERVICE_VISIONOS }}
         run: |
           PP_DIR="$HOME/Library/MobileDevice/Provisioning Profiles"
@@ -349,6 +352,8 @@ jobs:
           if [ "$TARGETS" != "visionos" ]; then
             UUID_NOTIFICATION_SERVICE_IOS="$(install_profile "$PROFILE_NOTIFICATION_SERVICE_IOS_B64" notification-service-ios)"
             echo "PROFILE_UUID_NOTIFICATION_SERVICE_IOS=$UUID_NOTIFICATION_SERVICE_IOS" >> "$GITHUB_ENV"
+            UUID_WIDGET_IOS="$(install_profile "$PROFILE_WIDGET_IOS_B64" widget-ios)"
+            echo "PROFILE_UUID_WIDGET_IOS=$UUID_WIDGET_IOS" >> "$GITHUB_ENV"
           fi
           if [ "$TARGETS" != "ios" ]; then
             UUID_NOTIFICATION_SERVICE_VISIONOS="$(install_profile "$PROFILE_NOTIFICATION_SERVICE_VISIONOS_B64" notification-service-visionos)"
@@ -380,6 +385,7 @@ jobs:
             CODE_SIGN_IDENTITY="Apple Distribution" \
             RELEASE_PROFILE_APP="Mission Control App Store" \
             RELEASE_PROFILE_EXTENSION="Mission Control Notification Service App Store" \
+            RELEASE_PROFILE_WIDGET="Mission Control Widget App Store" \
             CURRENT_PROJECT_VERSION="${{ github.run_number }}"
 
       - name: Upload the iOS app to TestFlight
@@ -437,6 +443,7 @@ jobs:
           [ -n "$PROFILE_UUID_IOS" ] && rm -f "$PP_DIR/$PROFILE_UUID_IOS.mobileprovision" || true
           [ -n "$PROFILE_UUID_VISIONOS" ] && rm -f "$PP_DIR/$PROFILE_UUID_VISIONOS.mobileprovision" || true
           [ -n "$PROFILE_UUID_NOTIFICATION_SERVICE_IOS" ] && rm -f "$PP_DIR/$PROFILE_UUID_NOTIFICATION_SERVICE_IOS.mobileprovision" || true
+          [ -n "$PROFILE_UUID_WIDGET_IOS" ] && rm -f "$PP_DIR/$PROFILE_UUID_WIDGET_IOS.mobileprovision" || true
           [ -n "$PROFILE_UUID_NOTIFICATION_SERVICE_VISIONOS" ] && rm -f "$PP_DIR/$PROFILE_UUID_NOTIFICATION_SERVICE_VISIONOS.mobileprovision" || true
           [ -n "$ASC_KEY_PATH" ] && rm -f "$ASC_KEY_PATH" || true
           rm -f "$RUNNER_TEMP/distribution.p12" || true

@@ -19,6 +19,7 @@ settings:
     # apply to every target and fail on the extension.
     RELEASE_PROFILE_APP: ""
     RELEASE_PROFILE_EXTENSION: ""
+    RELEASE_PROFILE_WIDGET: ""
 targets:
   MissionControl:
     type: application
@@ -30,6 +31,7 @@ targets:
           - Info-visionOS.plist
           - VisionAssets.xcassets
           - NotificationService
+          - Widget
           - Entitlements
           - AgentPictures
       - path: MissionControl/AgentPictures
@@ -44,12 +46,14 @@ targets:
         GENERATE_INFOPLIST_FILE: NO
         TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: "AppIcon"
-        CODE_SIGN_ENTITLEMENTS: MissionControl/Entitlements/PushDebug.entitlements
+        CODE_SIGN_ENTITLEMENTS: MissionControl/Entitlements/AppDebug.entitlements
       configs:
         Release:
-          CODE_SIGN_ENTITLEMENTS: MissionControl/Entitlements/PushRelease.entitlements
+          CODE_SIGN_ENTITLEMENTS: MissionControl/Entitlements/AppRelease.entitlements
     dependencies:
       - target: MissionControlNotificationService
+        embed: true
+      - target: MissionControlWidget
         embed: true
   MissionControlVision:
     type: application
@@ -60,6 +64,7 @@ targets:
           - Info.plist
           - Assets.xcassets
           - NotificationService
+          - Widget
           - Entitlements
           - AgentPictures
       - path: MissionControl/AgentPictures
@@ -97,6 +102,28 @@ targets:
         PROVISIONING_PROFILE_SPECIFIER: $(RELEASE_PROFILE_EXTENSION)
         INFOPLIST_FILE: MissionControl/NotificationService/Info.plist
         GENERATE_INFOPLIST_FILE: NO
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+  # The home screen widget, iPhone and iPad only. It shares the drawings and
+  # the counts with the app and nothing else.
+  MissionControlWidget:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: MissionControl/Models/WidgetCounts.swift
+      - path: MissionControl/Models/RobotArt.swift
+      - path: MissionControl/Models/RobotArtData.swift
+      - path: MissionControl/Views/PixelViews.swift
+      - path: MissionControl/Widget/CountsWidget.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.hybridcloudworks.missioncontrol.widget
+        PRODUCT_NAME: MissionControlWidget
+        PROVISIONING_PROFILE_SPECIFIER: $(RELEASE_PROFILE_WIDGET)
+        INFOPLIST_FILE: MissionControl/Widget/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_ENTITLEMENTS: MissionControl/Entitlements/Widget.entitlements
         APPLICATION_EXTENSION_API_ONLY: YES
         SKIP_INSTALL: YES
   MissionControlNotificationServiceVision:
